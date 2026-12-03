@@ -1,11 +1,50 @@
-import { getVisitGuess } from "../api.js";
-import { avatar, closeSheet, h, openSheet, row, segmented } from "../ui.js";
+import { getDishPresence, getVisitGuess } from "../api.js";
+import { avatar, closeSheet, group, h, imageURL, openSheet, row, segmented, when } from "../ui.js";
 import { caseDishes, disclosure, write } from "./claims.js";
 
 /** @typedef {import("../types.js").Visit} Visit */
 /** @typedef {import("../types.js").Week} Week */
 /** @typedef {import("../types.js").ScreenContext} ScreenContext */
 /** @typedef {import("../types.js").NamingBasis} NamingBasis */
+
+/**
+ * Show the same earlier activity wherever a resident reviews this dish.
+ * @param {string|number} dish @param {string} location @param {Week} data
+ * @param {(at:number)=>void} watch @param {boolean} offline
+ */
+export function priorPresence(dish, location, data, watch, offline) {
+  const status = h("p", { class: "presence-status", role: "status" }, "Checking earlier activity…");
+  const title = (/** @type {string} */ place) => place ? `Near ${place} before this` : "Earlier activity near this spot";
+  const section = group(title(location), status);
+  section.classList.add("prior-presence");
+  const latest = offline ? Promise.resolve(null) : getDishPresence(dish).then(({ location: spot, moments }) => {
+    const heading = section.querySelector(".group-title");
+    if (heading && spot) heading.textContent = title(spot);
+    if (!moments.length) {
+      status.textContent = "No one was seen near it in the hour before.";
+      return null;
+    }
+    const rows = moments.map((moment) => {
+      const seconds = Math.floor(moment.seconds);
+      const duration = seconds >= 60 ? `${Math.floor(seconds / 60)} min` : seconds > 0 ? `${seconds} sec` : "Brief sighting";
+      return row({
+        label: when(new Date(moment.start * 1000).toISOString(), data.week.timezone),
+        detail: duration,
+        thumb: imageURL(moment.thumbnail_url),
+        leading: "film", tile: "gray",
+        run: () => watch(moment.at),
+      });
+    });
+    status.replaceWith(...rows);
+    section.append(h("p", { class: "group-note" }, "Watch what happened before naming anyone."));
+    return moments[0].at;
+  }).catch(() => {
+    status.textContent = "Earlier activity couldn’t be loaded. Reopen the dish to try again.";
+    return null;
+  });
+  if (offline) status.textContent = "Reconnect to see earlier activity.";
+  return { section, latest };
+}
 
 /** How the resident knows, best first: what the proof shows, or what they saw. @param {boolean} hasProof @returns {{value:NamingBasis,label:string}[]} */
 function bases(hasProof) {

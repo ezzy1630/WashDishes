@@ -95,10 +95,35 @@ try {
     await page.locator("#cleanup-102").getByText("Put away", { exact: true }).waitFor();
     assert.equal(await page.getByText("Dish detection is paused", { exact: true }).count(), 0);
     await audit(page, `${size}-01-now`);
+    await page.locator("#cleanup-102").click();
+    await page.getByRole("button", { name: /^When the Camera Noticed It ·/ }).waitFor();
+    await page.getByRole("button", { name: /^Still There ·/ }).waitFor();
+    await page.getByText("No one was seen near it in the hour before.", { exact: true }).waitFor();
+    await page.locator(".navbar-back").click();
     await page.locator("#cleanup-101").click();
     await page.getByRole("heading", { name: "Pan", exact: true }).waitFor();
     await page.getByRole("button", { name: "Send to House Chat" }).waitFor();
+    const presence = page.locator(".prior-presence");
+    await presence.getByRole("heading", { name: "Near Kitchen island before this" }).waitFor();
+    await presence.locator(".row-thumb").last().waitFor();
+    assert.equal(await presence.locator(".row-thumb").count(), 3);
+    await presence.getByText("45 sec", { exact: true }).waitFor();
     await audit(page, `${size}-01b-dish`);
+    assert.deepEqual(await presence.locator(".row-thumb").evaluateAll((images) =>
+      images.map((img) => img.naturalWidth > 0)), [true, true, true]);
+    if (mobile) {
+      await page.emulateMedia({ colorScheme: "dark" });
+      await audit(page, "phone-01b-dish-dark");
+      await page.emulateMedia({ colorScheme: "light" });
+    }
+    const api = `${origin}/house/api/dishes/101/prior-presence`;
+    assert.equal((await fetch(api)).status, 401);
+    const early = await (await fetch(api, { headers: { Authorization: "Bearer mock:ezzy" } })).json();
+    const requestedPresence = page.waitForRequest((r) => r.url().includes("/footage/chunk?"));
+    await presence.getByRole("button").nth(1).click();
+    assert.equal(Number(new URL((await requestedPresence).url()).searchParams.get("at")), early.moments[1].at);
+    assert.equal(new URL(page.url()).searchParams.get("from"), "cleanup");
+    await page.locator(".navbar-back").click();
     await page.locator(".dish-media").click();
     const receipt = page.getByRole("dialog", { name: "Pan at Island sink" });
     await receipt.locator("img:visible").waitFor();
@@ -122,6 +147,12 @@ try {
     assert.equal((await week()).cleanup_items[0].cleanup_status, "reported_washed");
 
     await selectedCase(page);
+    await presence.getByText("45 sec", { exact: true }).waitFor();
+    const requestedLatest = page.waitForRequest((r) => r.url().includes("/footage/chunk?"));
+    await page.getByRole("button", { name: "Watch the Video" }).click();
+    assert.equal(Number(new URL((await requestedLatest).url()).searchParams.get("at")), early.moments[0].at);
+    await page.getByRole("link", { name: "Back to this case" }).click();
+    await presence.getByText("45 sec", { exact: true }).waitFor();
     await page.getByText("See the Case Timeline", { exact: true }).click();
     await page.getByText("Carried toward the sink", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Wren", exact: true }).count(), 0);

@@ -1,6 +1,8 @@
 /** @typedef {Awaited<ReturnType<import('./api.js').getWeek>>} Week */
 /** @typedef {Week['visits'][number]} Visit */
 /** @typedef {Visit['claims'][number]} Claim */
+/** @typedef {{start:number,end:number,at:number,seconds:number,thumbnail_url:string}} PresenceMoment */
+/** @typedef {{location:string,moments:PresenceMoment[]}} DishPresence */
 /** @typedef {'evidence'|'firsthand'} NamingBasis */
 /** @typedef {{dish_id: string|number, resident_id: number|null, basis:NamingBasis}} SplitItem */
 /** @typedef {[number,number,number,number]} InvestigationBox */

@@ -13,14 +13,18 @@ import { selectDish } from "./investigation.js";
 let dispose = null;
 export function stopFootage() { dispose?.(); dispose = null; }
 
-/** @param {import('../types.js').Visit} visit @param {import('../types.js').ScreenContext} context @param {'name'|'mine'} [from] @param {import('../types.js').Claim} [proof] */
-export function watchFootage(visit, context, from = "name", proof) {
-  const at = Date.parse(proof?.at ?? visit.at) / 1000;
-  const query = new URLSearchParams({ at: String(at), from, case: String(visit.id) });
-  const dish = proof?.dish_id ?? visit.item_id;
-  if (dish !== null) query.set("dish", String(dish));
-  if (context.state.selected) query.set("start", context.state.selected);
-  return button("Watch the video", () => context.navigate(`/footage?${query}`, "tab"), "secondary watch-footage");
+/** @param {import('../types.js').Visit} visit @param {import('../types.js').ScreenContext} context @param {'name'|'mine'} [from] @param {import('../types.js').Claim} [proof] @param {{dish:string|number,latest:Promise<number|null>}} [earlier] */
+export function watchFootage(visit, context, from = "name", proof, earlier) {
+  const link = button("Watch the video", async () => {
+    const at = (await earlier?.latest) ?? Date.parse(proof?.at ?? visit.at) / 1000;
+    if (!link.isConnected) return;
+    const query = new URLSearchParams({ at: String(at), from, case: String(visit.id) });
+    const dish = earlier?.dish ?? proof?.dish_id ?? visit.item_id;
+    if (dish !== null) query.set("dish", String(dish));
+    if (context.state.selected) query.set("start", context.state.selected);
+    context.navigate(`/footage?${query}`, "tab");
+  }, "secondary watch-footage");
+  return link;
 }
 
 /**

@@ -1454,8 +1454,10 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
 
     from .house_footage import install as install_footage
     from .house_investigations import install as install_investigations
+    from .house_presence import install as install_presence
     install_footage(router, house)
     install_investigations(router, house)
+    install_presence(router, house)
     app.include_router(router)
     operator = APIRouter(prefix='/api/league', dependencies=[Depends(authenticated)])
 

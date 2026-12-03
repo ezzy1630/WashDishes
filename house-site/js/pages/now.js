@@ -2,6 +2,7 @@ import { flagSighting, getCleanupPhoto, getProofJPEG, getSightings, reportWashed
 import { button, empty, group, h, heading, icon, imageURL, openSheet, row, segmented, when } from "../ui.js";
 import { caseDishes, casePath, reviewCases } from "./claims.js";
 import { verifiedProof } from "./proof.js";
+import { priorPresence } from "./attribution.js";
 
 /** @typedef {import("../types.js").Week} Week */
 /** @typedef {Week["cleanup_items"][number]} Item */
@@ -306,9 +307,10 @@ export function dishPage(context) {
     row({ label: "Used by", value: item.resident_name || "No one named", chevron: false, static: true }),
   ];
 
+  /** @param {number} at */
+  const openRecording = (at) => context.navigate(`/footage?${new URLSearchParams({ at: String(at), from: "cleanup", dish: String(item.id) })}`, "tab");
   /** @param {string} label @param {number} at */
-  const watch = (label, at) => row({ label, leading: "film", tile: "gray",
-    run: () => context.navigate(`/footage?${new URLSearchParams({ at: String(at), from: "cleanup", dish: String(item.id) })}`, "tab") });
+  const watch = (label, at) => row({ label, leading: "film", tile: "gray", run: () => openRecording(at) });
   const actions = [
     out ? row({ label: "I Washed It", leading: "check", tile: "green", chevron: false, run: async (event) => {
       const self = /** @type {HTMLButtonElement} */ (event.currentTarget);
@@ -325,7 +327,9 @@ export function dishPage(context) {
     naming && !item.resident_name ? row({ label: "Name Who Used It", leading: "person", tile: "blue",
       run: () => context.navigate(casePath("name", naming.id, item.id)) }) : null,
     item.handling_at ? watch("Watch Clip", item.handling_at) : null,
-    ...item.sightings.map(({ at }, index) => watch(index ? "Watch Later Sighting" : "Watch First Sighting", Date.parse(at) / 1000)),
+    ...item.sightings.map(({ at }, index) => watch(
+      `${index ? "Still There" : "When the Camera Noticed It"} · ${when(at, zone).replace(/^Today /, "")}`,
+      Date.parse(at) / 1000)),
     // Weaker evidence stays one tap away behind the strongest picture.
     ...others.map((other) => row({ label: other.key.startsWith("evidence-") ? "See Cleanup Photo"
       : other.key.startsWith("sightings-") ? "See Sighting Photos" : "See Kitchen Photos", leading: "expand", tile: "gray",
@@ -343,6 +347,7 @@ export function dishPage(context) {
     status,
     group("", info),
     actions.some(Boolean) ? group("", actions, out ? "Tap I Washed It once it’s clean. The camera checks that it’s gone." : "") : null,
+    priorPresence(item.id, item.location, data, openRecording, context.state.offline).section,
     out && item.sightings[1]?.id && !context.state.offline
       ? group("", row({ label: "Report Wrong Object", tone: "danger", chevron: false, run: () => flagWrong(item, status) }))
       : null,

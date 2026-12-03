@@ -114,6 +114,25 @@ export const getWeek = (start = "") =>
     request(`/week?compact=true&include_guess=false${start ? `&start=${encodeURIComponent(start)}` : ""}`),
     parse.week,
   );
+/** @param {string|number} dish @returns {Promise<import("./types.js").DishPresence>} */
+export const getDishPresence = (dish) =>
+  parsed(request(`/dishes/${encodeURIComponent(dish)}/prior-presence`), (value) => {
+    if (!value || typeof value !== "object" || !("location" in value) || typeof value.location !== "string"
+      || !("moments" in value) || !Array.isArray(value.moments))
+      throw new Error("Invalid earlier camera activity");
+    return { location: value.location, moments: value.moments.map((/** @type {unknown} */ moment) => {
+      if (!moment || typeof moment !== "object" || !("start" in moment) || !("end" in moment)
+        || !("at" in moment) || !("seconds" in moment) || !("thumbnail_url" in moment))
+        throw new Error("Invalid activity moment");
+      const { start, end, at, seconds, thumbnail_url } = moment;
+      if (typeof start !== "number" || typeof end !== "number" || typeof at !== "number"
+        || typeof seconds !== "number" || ![start, end, at, seconds].every(Number.isFinite)
+        || start <= 0 || at < start || at > end || seconds < 0 || seconds > end - start
+        || typeof thumbnail_url !== "string")
+        throw new Error("Invalid activity moment");
+      return { start, end, at, seconds, thumbnail_url };
+    }) };
+  });
 /** @param {string|number} id @param {"pair"|"collage"} view @param {AbortSignal} [signal] */
 export async function getProofJPEG(id, view, signal) {
   const image = await request(`/dishes/${encodeURIComponent(id)}/proof.jpg?view=${view}`, { jpeg: true, signal });

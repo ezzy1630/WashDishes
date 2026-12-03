@@ -47,6 +47,11 @@ execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-loop", "1", "-i",
   "-vf", "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
   "-pix_fmt", "yuv420p", "-movflags", "+faststart", auditClip]);
 const footageStart = Math.floor(Date.now() / 1000) - 3600;
+const priorMoments = [
+  { start: 281, end: 329, at: 305, seconds: 45, photo: "101" },
+  { start: 196, end: 227, at: 210, seconds: 29, photo: "104" },
+  { start: 103, end: 115, at: 108, seconds: 12, photo: "105" },
+];
 const at = "2026-11-03T01:00:00-08:00";
 let closesAt = null,
   dutyMode = "carry",
@@ -376,6 +381,7 @@ function week(start, user, includeGuess = true) {
           cleanup_status: washed.has(101) ? "reported_washed" : "out" },
         { id: 102, title: "Pot on the counter", location: "Counter",
           last_seen_at: new Date((footageStart + 380) * 1000).toISOString(), due_at: null,
+          sightings: [180, 380].map((offset) => ({ at: new Date((footageStart + offset) * 1000).toISOString() })),
           cleanup_status: "verified_removed" },
       ],
     } : { coverage: { state: "ready", message: "The camera is recording and checking for dishes.", since: null } }),
@@ -668,6 +674,22 @@ const server = http.createServer(async (req, res) => {
         json(res, 200, { resident: lookup(user.id), house: "Highest House" });
         return;
       }
+      const presence = route.match(/^\/dishes\/(\d+)\/prior-presence$/);
+      if (presence && req.method === "GET") {
+        const dish = dishes.find(({ id }) => id === Number(presence[1]));
+        if (!dish) {
+          json(res, 404, { detail: "This dish is no longer available." });
+          return;
+        }
+        json(res, 200, {
+          location: auditMode && dish.id === 101 ? "Kitchen island" : dish.location,
+          moments: auditMode && dish.id === 101 ? priorMoments.map(({ start, end, at, seconds, photo }) => ({
+            start: footageStart + start, end: footageStart + end, at: footageStart + at, seconds,
+            thumbnail_url: `http://127.0.0.1:${port}/dev/photos/${fixtureInfo[photo].photo}`,
+          })) : [],
+        });
+        return;
+      }
       if (route === "/learning") {
         if (learningState === "loading")
           await new Promise((resolve) => setTimeout(resolve, 12000));
@@ -751,7 +773,7 @@ const server = http.createServer(async (req, res) => {
         );
         return;
       }
-      if (auditMode && ["/dishes/101/proof.jpg", "/dishes/101/cleanup-photos/sink-observation"].includes(route)) {
+      if (auditMode && ["/dishes/101/proof.jpg", "/dishes/101/cleanup-photos/sink-observation", "/dishes/102/sightings.jpg"].includes(route)) {
         res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" });
         res.end(await readFile(path.join(fixtureRoot, fixtureInfo["101"].photo)));
         return;

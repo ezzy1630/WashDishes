@@ -301,7 +301,7 @@ async function workerSightingsJourney() {
   for (const [index, frame] of item.frames.entries()) {
     const at = Date.parse(frame.at) / 1000;
     const response = page.waitForResponse(r => new URL(r.url()).pathname === '/house/api/footage/chunk');
-    await card.getByRole('button', {name: index ? 'Watch Later Sighting' : 'Watch First Sighting'}).click();
+    await card.getByRole('button', {name: index ? /^Still There ·/ : /^When the Camera Noticed It ·/}).click();
     const recording = await response;
     assert.equal(Number(new URL(recording.url()).searchParams.get('at')), at);
     assert.ok(recording.ok(), `Original sighting video returned HTTP ${recording.status()}`);
@@ -522,18 +522,20 @@ async function workerReadyJourney() {
   }
   checks.push({ check: 'native file share exposed', available: await sheet.getByRole('button', { name: 'Share JPEG' }).isVisible() });
   await sheet.getByRole('button', { name: 'Close' }).click();
+  const earlier = await ok(`/house/api/dishes/${proof.id}/prior-presence`, { token });
+  const opening = earlier.moments[0]?.at ?? proof.at;
   const requested = page.waitForResponse(response => new URL(response.url()).pathname === '/house/api/footage/chunk');
   await card.getByRole('button', { name: 'Watch the video' }).click();
   const response = await requested;
-  assert(Math.abs(Number(new URL(response.url()).searchParams.get('at')) - proof.at) < 0.0011);
-  assert(response.ok(), `Original use moment must open retained video, got HTTP ${response.status()}`);
+  assert(Math.abs(Number(new URL(response.url()).searchParams.get('at')) - opening) < 0.0011);
+  assert(response.ok(), `The selected moment must open retained video, got HTTP ${response.status()}`);
   const clip = await response.json();
   const selector = '.footage-stage video[data-active]';
   await page.waitForFunction(({ offset, selector }) => {
     const video = document.querySelector(selector);
     return video?.videoWidth > 0 && video.readyState >= 2 && !video.seeking && Math.abs(video.currentTime - offset) < 1;
   }, { offset: clip.offset, selector });
-  checks.push({ check: 'original use recording decoded', status: response.status(), at: proof.at, offset: clip.offset });
+  checks.push({ check: 'case recording decoded', status: response.status(), at: opening, offset: clip.offset });
   await screenshot(page, 'worker-proof-recording-decoded');
   await page.getByRole('link', { name: 'Back to this case' }).click();
   await card.locator('.verified-proof img').waitFor();

@@ -1,6 +1,6 @@
 import { correctionLink, caseFeedback } from "./help.js";
-import { attribution, cameraSuggestion } from "./attribution.js";
-import { caseDishes, caseFor, casePath, claimPanels, disclosure, linkRow, reviewCases, write } from "./claims.js";
+import { attribution, cameraSuggestion, priorPresence } from "./attribution.js";
+import { caseDishes, caseFor, casePath, claimPanels, disclosure, linkRow, reviewCases, rowParts, write } from "./claims.js";
 import { verifiedProof } from "./proof.js";
 import {
   button,
@@ -363,6 +363,23 @@ export function namePage(context) {
   const naming = attribution(visit, data, context).filter(Boolean);
   const offTarget = visit.item_id === null && visit.can_name;
   const claims = claimPanels(visit, data, context, "name");
+  const dishes = caseDishes(visit, data);
+  const focusDish = dishes.find((dish) => String(dish.id) === targetDish)
+    ?? proof ?? dishes.find((dish) => dish.out_since === visit.at) ?? dishes[0];
+  const focusId = focusDish?.id ?? visit.dish_ids[0];
+  const selectedWeek = state.selected;
+  /** @param {number} at */
+  const openRecording = (at) => {
+    const query = new URLSearchParams({ at: String(at), from: "name", case: String(visit.id), dish: String(focusId) });
+    if (selectedWeek) query.set("start", selectedWeek);
+    context.navigate(`/footage?${query}`, "tab");
+  };
+  const earlier = focusId === undefined ? null
+    : priorPresence(focusId, focusDish?.location || visit.area, data, openRecording, state.offline);
+  const watch = watchFootage(visit, context, "name", proof?.claims.find((claim) => claim.panel === "using1"),
+    earlier ? { dish: focusId, latest: earlier.latest } : undefined);
+  watch.className = "row watch-footage";
+  watch.replaceChildren(...rowParts("Watch the Video", { leading: "film", tile: "gray" }));
   return h(
     "div",
     { class: "name-page" },
@@ -385,6 +402,7 @@ export function namePage(context) {
         h("header", { class: "name-caption" },
           h("h2", {}, visit.title),
           h("p", {}, `${visit.area} · ${when(visit.at, data.week.timezone)} · ${proof ? "Unnamed" : `${visit.points} ${visit.points === 1 ? "point" : "points"} · ${evidenceLabels[visit.evidence]}`}`)),
+        earlier?.section,
       ),
       h(
         "section",
@@ -401,7 +419,7 @@ export function namePage(context) {
         "section",
         { class: "name-more", "aria-label": "More evidence" },
         group("", [
-          footageRow(visit, context, "name", proof?.claims.find((claim) => claim.panel === "using1")),
+          watch,
           claims ? disclosure("See the Case Timeline", () => claims, { leading: "clock", tile: "gray", className: "later-photo" }) : null,
           visit.filmstrip_url && proof
             ? disclosure("See All Saved Case Photos", () => photo(visit.filmstrip_url, `${visit.title}: saved case photos`,

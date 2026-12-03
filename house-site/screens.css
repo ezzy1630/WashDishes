@@ -124,6 +124,15 @@
   min-width: 0;
   align-content: start;
 }
+.prior-presence .row-thumb {
+  width: 94px;
+  height: 54px;
+}
+.presence-status {
+  margin: 0;
+  padding: 14px 16px;
+  color: var(--label-2);
+}
 .name-media {
   overflow: hidden;
   border-radius: var(--radius-media);
