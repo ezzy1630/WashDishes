@@ -9,16 +9,18 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SCRATCH = Path(os.getenv("HOUSE_E2E_SCRATCH", "/Volumes/Neural/dishwatch-scratch/houseleague/laneE"))
-PYTHON = Path("/Volumes/Neural/WashDishes/.venv/bin/python")
+PYTHON = Path(sys.executable)
 
 
 def require(value, message):
@@ -32,13 +34,13 @@ def port():
         return sock.getsockname()[1]
 
 
-def ready(url, ca, process=None):
+def ready(url, ca, process=None, *, timeout=40):
     import httpx
 
-    deadline = time.monotonic() + 40
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process and process.poll() is not None:
-            raise RuntimeError("Jetson app exited during startup; inspect app.log")
+            raise RuntimeError("Isolated app exited during startup; inspect app.log")
         try:
             if httpx.get(url, timeout=1, trust_env=False, verify=ssl.create_default_context(cafile=ca)).status_code == 200:
                 return
@@ -68,27 +70,63 @@ def main():
     from tls import certificates
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--foundation", action="store_true", help="Run only currently available infrastructure checks")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--foundation", action="store_true", help="Run only currently available infrastructure checks")
+    mode.add_argument("--recorded", type=Path, help="Replay a private recording and acceptance manifest")
+    mode.add_argument("--worker-replay", type=Path, help="Private output directory containing history.db, proofs and buffer")
+    parser.add_argument("--proof-id", type=int, help="Obligation ID to check in the worker replay")
+    expectation = parser.add_mutually_exclusive_group()
+    expectation.add_argument("--expect-withheld", action="store_true", help="Check that this specific terminal worker decision stays unshared and unnamed")
+    expectation.add_argument("--expect-sightings", action="store_true", help="Open a fresh replay's two retained cleanup sightings at the recording clock")
+    parser.add_argument("--require-activity", action="store_true", help="Require two earlier handling photos from the unmodified worker output")
+    parser.add_argument("--flag-wrong-object", action="store_true", help="Exercise resident feedback for a visually reviewed false detection in the private copy")
+    parser.add_argument("--worker-log", type=Path, help="Log from the replay that produced the proof")
+    parser.add_argument("--replay-timeout", type=float, default=900,
+                        help="Seconds allowed for recorded worker startup")
     parser.add_argument("--playwright", default=os.getenv("HOUSE_E2E_PLAYWRIGHT"), help="Existing playwright-core package directory")
     parser.add_argument("--supabase-js", default=os.getenv("HOUSE_E2E_SUPABASE_JS"), help="Existing supabase-js browser ES module")
     parser.add_argument("--site-config", help="Scratch JS config template; substitutes AUTH_URL, API_URL and ANON_KEY")
     parser.add_argument("--config-path", default="/config.js")
     parser.add_argument("--ui-contract", help="JSON selector overrides for the merged site's accessible labels")
     args = parser.parse_args()
+    if (args.expect_withheld or args.expect_sightings) and (not args.worker_replay or args.proof_id is None):
+        parser.error("A specific worker expectation requires --worker-replay and --proof-id")
+    if args.flag_wrong_object and not args.expect_sightings:
+        parser.error("--flag-wrong-object requires a reviewed pair of sightings")
+    if args.require_activity and not args.expect_sightings:
+        parser.error("--require-activity needs --expect-sightings")
     os.umask(0o077)
     SCRATCH.mkdir(parents=True, exist_ok=True)
     run = SCRATCH / (time.strftime("run-%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3))
     run.mkdir()
     report = {"checkout": str(REPO), "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip(),
               "harness_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(__file__).parent.iterdir() if p.suffix in (".py", ".mjs")},
-              "mode": "foundation" if args.foundation else "full", "executed": [], "pending": [], "result": "failed"}
+              "mode": "worker-sightings" if args.expect_sightings else "worker-withheld" if args.expect_withheld else "worker-ready" if args.worker_replay else "recorded" if args.recorded else "foundation" if args.foundation else "full",
+              "executed": [], "pending": [], "result": "failed"}
     product = None
     auth_server = None
     static = None
     threads = []
     try:
+        if args.worker_replay:
+            from worker_output import copy_replay, copy_sightings, copy_transfer
+
+            output = (copy_sightings(args.worker_replay, run / "data", args.proof_id) if args.expect_sightings else
+                      copy_replay(args.worker_replay, run / "data", args.proof_id, withheld=args.expect_withheld))
+            (run / "worker-output.json").write_text(json.dumps(output, indent=2) + "\n")
+            report["worker_output"] = output
+            if args.require_activity:
+                require(output['sightings'].get('activity'), "The worker produced no earlier handling packet for this case")
+            if args.worker_log:
+                report["worker_log"] = {"path": str(args.worker_log.resolve()),
+                                        "sha256": hashlib.sha256(args.worker_log.read_bytes()).hexdigest()}
+            if args.expect_withheld:
+                require(output["negative"], "This replay has no matching unnamed terminal negative case")
+                report["transfer"] = copy_transfer(args.worker_replay, run / "data")
+            elif not args.expect_sightings:
+                require(output["proof"], "Copied replay contains no retained, unnamed, worker-reviewed ready case")
         playwright = locate(args.playwright, sorted(Path("/Volumes/Neural/NexaRad/node_modules/.pnpm").glob("playwright-core@*/node_modules/playwright-core")),
-                            "No existing playwright-core. Set HOUSE_E2E_PLAYWRIGHT to an installed package under /Volumes/Neural.")
+                            "No existing playwright-core. Set HOUSE_E2E_PLAYWRIGHT to an installed playwright-core package directory.")
         sdk = locate(args.supabase_js, [REPO / "house-site/vendor/supabase-js-2.118.0.js"],
                      "No vendored supabase-js ES module. Set HOUSE_E2E_SUPABASE_JS to an existing browser module.")
         ports = set()
@@ -123,7 +161,11 @@ def main():
             raise RuntimeError("Throwaway certificate was trusted without the harness CA")
         report["executed"].append("HTTPS with throwaway CA; untrusted client refuses certificate; no production origin exception")
         clock_file = run / "clock-offset-seconds"
-        clock_file.write_text("0")
+        if args.expect_sightings:
+            from wash_dishes.store import parse_stamp
+            clock_file.write_text(str(parse_stamp(report['worker_output']['sightings']['as_of']).timestamp() - time.time()))
+        else:
+            clock_file.write_text("0")
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(run),
                "HOUSE_E2E_CLOCK_FILE": str(clock_file),
                "HOUSE_E2E_TLS_CERT": tls["cert"], "HOUSE_E2E_TLS_KEY": tls["key"],
@@ -135,13 +177,23 @@ def main():
                "SUPABASE_ANON_KEY": auth.anon_key, "HOUSE_SITE_ORIGIN": site_url, "HOUSE_PUBLIC_ORIGIN": tunnel_url}
         # Exclude inherited proxy settings; both harness and app only contact loopback.
         env = {k: v for k, v in env.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
+        if args.recorded:
+            env["HOUSE_E2E_RECORDED"] = str(args.recorded.resolve())
+        else:
+            env.pop("HOUSE_E2E_RECORDED", None)
+        env["HOUSE_E2E_WORKER_REPLAY"] = "1" if args.worker_replay else "0"
         with (run / "app.log").open("w") as log:
             product = subprocess.Popen([str(PYTHON), "-B", str(Path(__file__).with_name("boot.py"))], cwd=REPO, env=env, stdout=log, stderr=log)
-        ready(app_url + "/api/health", tls["ca"], product)
+        ready(app_url + "/api/health", tls["ca"], product, timeout=args.replay_timeout if args.recorded else 40)
         fixture = json.loads((run / "fixture.json").read_text())
-        require(len(fixture["residents"]) == 10, "Seed must contain ten residents")
-        require(fixture["visits"][0]["points"] == 4, "Multi-dish fixture must score four points")
-        report["executed"].extend(["real app started with workers disabled", "10 residents, 3 current visits, 1 closed-week visit and synthetic JPEGs seeded"])
+        if args.worker_replay:
+            report["executed"].append("copied private worker database and hashed original evidence")
+        elif args.recorded:
+            report["executed"].append("real recording replayed into an initially empty history, journal and buffer")
+        else:
+            require(len(fixture["residents"]) == 10, "Seed must contain ten residents")
+            require(fixture["visits"][0]["points"] == 4, "Multi-dish fixture must score four points")
+            report["executed"].extend(["real app started with workers disabled", "10 residents, 3 current visits, 1 closed-week visit and synthetic JPEGs seeded"])
         with httpx.Client(base_url=app_url, trust_env=False, verify=verify) as client:
             login = client.post("/api/login", json={"password": env["WASHDISHES_ACCESS_KEY"]})
             require(login.status_code == 200, "Operator session login failed: " + login.text)
@@ -149,23 +201,26 @@ def main():
             dashboard = client.get("/api/dashboard")
             require(dashboard.status_code == 200, "Operator dashboard unavailable")
             data = dashboard.json()
-            require(len(data["residents"]) == 10, "Dashboard must read back ten seeded residents")
-            require(len(data["obligations"]) == 6, "Dashboard must read back six seeded dishes")
-            for visit in fixture["visits"]:
-                evidence = client.get("/api/evidence/" + visit["evidence_id"])
-                require(evidence.status_code == 200 and evidence.headers.get("content-type", "").startswith("image/"),
-                        "Seeded arrival JPEG did not round-trip through the real media endpoint")
-            clock_file.write_text("120")
-            try:
-                shifted = client.get("/api/dashboard").json()["server_time"]
-                from datetime import datetime
-                require((datetime.fromisoformat(shifted) - datetime.fromisoformat(data["server_time"])).total_seconds() >= 120,
-                        "Isolated product clock did not advance")
-            finally:
-                clock_file.write_text("0")
+            if not args.worker_replay:
+                require(len(data["residents"]) == len(fixture["residents"]), "Dashboard resident count changed")
+            if not (args.recorded or args.worker_replay):
+                require(len(data["obligations"]) == 6, "Dashboard must read back six seeded dishes")
+                for visit in fixture["visits"]:
+                    evidence = client.get("/api/evidence/" + visit["evidence_id"])
+                    require(evidence.status_code == 200 and evidence.headers.get("content-type", "").startswith("image/"),
+                            "Seeded arrival JPEG did not round-trip through the real media endpoint")
+                clock_file.write_text("120")
+                try:
+                    shifted = client.get("/api/dashboard").json()["server_time"]
+                    from datetime import datetime
+                    require((datetime.fromisoformat(shifted) - datetime.fromisoformat(data["server_time"])).total_seconds() >= 120,
+                            "Isolated product clock did not advance")
+                finally:
+                    clock_file.write_text("0")
             operator_cookie = "; ".join(f"{k}={v}" for k, v in client.cookies.items())
         report["executed"].append("operator cookie login and dashboard read")
-        report["executed"].append("synthetic JPEGs served through authenticated media; isolated server wall clock advanced/restored")
+        if not (args.recorded or args.worker_replay):
+            report["executed"].append("synthetic JPEGs served through authenticated media; isolated server wall clock advanced/restored")
         with httpx.Client(base_url=auth_url, trust_env=False, verify=verify) as client:
             admin = {"Authorization": "Bearer " + auth.admin_key, "apikey": auth.admin_key}
             created = client.post("/auth/v1/admin/users", headers=admin,
@@ -187,6 +242,10 @@ def main():
         browser_config = {"run": str(run), "playwright": str(playwright), "site": site_url, "auth": auth_url, "api": tunnel_url, "privateApi": app_url,
                           "anon": auth.anon_key, "fixture": fixture, "operatorCookie": operator_cookie, "csrf": csrf,
                           "privateKey": str(private_key), "clockFile": str(clock_file), "kid": auth.kid, "ui": ui, "tlsSpki": tls["spki"]}
+        if args.worker_replay:
+            browser_config["workerOutput"] = report["worker_output"]
+            browser_config["transfer"] = report.get("transfer")
+            browser_config["flagWrongObject"] = args.flag_wrong_object
         config = run / "browser.json"
         config.write_text(json.dumps(browser_config))
 
@@ -214,6 +273,26 @@ def main():
                     os.killpg(driver.pid, signal.SIGKILL)
                     driver.wait()
 
+        if args.worker_replay:
+            from worker_output import provenance, sighting_provenance
+
+            browser(report["mode"])
+            with closing(sqlite3.connect(run / "data" / "history.db")) as conn:
+                after = ({'sightings': sighting_provenance(conn, run/'data', args.proof_id, output['sightings']['as_of'])}
+                         if args.expect_sightings else provenance(conn, run / "data", args.proof_id, withheld=args.expect_withheld))
+            require(after == report["worker_output"], "Resident flow changed worker proof, files or attribution")
+            report["executed"].append("resident opened both recorded cleanup sightings at the replay clock" if args.expect_sightings else
+                                      "resident Home and Dishes keep the case unnamed and withhold both JPEGs" if args.expect_withheld else
+                                      "resident home, Dishes, original recording playback and actual JPEG downloads without naming")
+            report["result"] = "passed"
+            print(f"PASS {report['mode']} case to resident phone", flush=True)
+            return 0
+        if args.recorded:
+            browser("recorded")
+            report["executed"].append("matched, opened, named and skipped reviewed recorded cases on the mobile site; checked scores")
+            report["result"] = "passed"
+            print("PASS recorded kitchen to phone", flush=True)
+            return 0
         browser("foundation")
         report["executed"].append("real supabase-js in 390×844 Chrome over CDP: login, getUser, refresh, wrong-password refusal, logout; screenshots")
         missing = []

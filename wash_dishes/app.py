@@ -3,7 +3,6 @@ from __future__ import annotations
 import hmac
 import json
 import os
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -19,12 +18,14 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import checks, demo, ledger
 from . import house as house_api
 from .config import Config, camera_url
+from .coverage import coverage
 from .house_auth import HouseConfig
 from .incidents import ReviewConflict
 from .media import Media
 from .proof import proof_archive
 from .runtime import Runtime
 from .security import SESSION_SECONDS, Access
+from .service_runtime import AnalysisUnavailable, SplitRuntime
 from .store import NOT_A_DISH_NOTES, Store, parse_stamp, stamp, utcnow
 from .vision import VisionError
 
@@ -163,7 +164,7 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
     store = Store(config.root)
     media = Media(config.root, store)
     access = Access(config.root, config.password, config.demo)
-    runtime = Runtime(config, store, media)
+    runtime = (SplitRuntime if config.external_analysis else Runtime)(config, store, media)
     if config.demo:
         demo.seed(store, media)
 
@@ -228,13 +229,22 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
     async def vision_unavailable(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
+    @app.exception_handler(AnalysisUnavailable)
+    async def analysis_unavailable(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
+
     @app.exception_handler(LookupError)
     async def missing(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=404)
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "mode": "snapshot" if config.snapshot else "demo" if config.demo else "live"}
+        return {"ok": True, "coverage": coverage(store)["state"], "mode": "snapshot" if config.snapshot else "demo" if config.demo else "live"}
+
+    @app.get("/api/ready")
+    def ready():
+        state = coverage(store)["state"]
+        return JSONResponse({"coverage": state}, status_code=200 if state == "ready" else 503)
 
     @app.get("/api/session")
     def session(request: Request):
@@ -345,12 +355,10 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
             if not sequence["stale"]:
                 item["stages"] = [{k: stage[k] for k in ("key", "title", "url", "at")} for stage in sequence["stages"]]
         settings = store.settings()
-        with runtime.live_lock:
-            live = runtime.live
-            fresh = bool(live and time.monotonic() - live["monotonic"] <= 10
-                         and settings["vision_enabled"] and not config.demo)
-            kitchen = {"available": fresh, "counts": live["counts"] if fresh else None,
-                       "observed_at": live["frame_at"] if fresh else None}
+        state = runtime.live_state()
+        live = state['live']
+        kitchen = {"available": state['fresh'], "counts": live["counts"] if live else None,
+                   "observed_at": live["frame_at"] if live else None}
         return {"items": items, "out": out, "kitchen": kitchen, "deadline_minutes": settings["deadline_minutes"],
                 **runtime.proofs.progress(), "people": ledger.tally(store),
                 "guesses": {"checked": learning["suggestions_checked"], "correct": learning["suggestions_correct"]}}
@@ -359,8 +367,15 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
     def operator_status():
         from .filmstrip import footage_segments
         settings = store.settings()
-        with runtime.live_lock:
-            analyzed_at = runtime.live.get('analyzed_at') if runtime.live else None
+        if config.external_analysis:
+            state = runtime.live_state()
+            live = state['live']
+            analyzed_at = live.get('analyzed_at') if live else None
+            camera = state['camera']
+        else:
+            with runtime.live_lock:
+                analyzed_at = runtime.live.get('analyzed_at') if runtime.live else None
+            camera = runtime.camera_status()
         # Recorder intervals are approximate; gaps must not count as saved footage.
         try:
             intervals = footage_segments(media.buffer)
@@ -368,9 +383,10 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
         except OSError:
             seconds = None
         return {'mode': 'snapshot' if config.snapshot else 'demo' if config.demo else 'live',
-                'server_time': stamp(), 'camera': runtime.camera_status(),
+                'server_time': stamp(), 'camera': camera,
                 'vision_enabled': settings['vision_enabled'], 'analyzed_at': analyzed_at,
-                'footage_hours': seconds / 3600 if seconds is not None else None}
+                'footage_hours': seconds / 3600 if seconds is not None else None,
+                'coverage': coverage(store, diagnostics=True)}
 
     @app.get("/api/proofs/{obligation_id}/image", dependencies=[Depends(authenticated)])
     def proof_image(obligation_id: int):
@@ -568,6 +584,8 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
 
     @app.patch("/api/settings", dependencies=[Depends(authenticated)])
     def settings(body: dict):
+        if config.external_analysis and ('areas' in body or 'zones' in body):
+            return runtime.update_areas(body)
         saved = store.set_settings(body)
         if "areas" in body or "zones" in body:
             # Zones are drawn on the current snapshot, so that picture becomes the reference view.
@@ -646,10 +664,11 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
 
     @app.post("/api/view/confirm", dependencies=[Depends(authenticated)])
     def confirm_view():
-        if config.demo or not runtime.confirm_view():
+        confirmed = not config.demo and runtime.confirm_view()
+        if not confirmed:
             raise HTTPException(503, "Connect the camera before confirming its view.")
         store.event("camera_view_confirmed", "Current camera view confirmed as the reference for the zones")
-        return runtime.alignment.status()
+        return confirmed if config.external_analysis else runtime.alignment.status()
 
     @app.get("/api/dataset", dependencies=[Depends(authenticated)])
     def dataset_summary():

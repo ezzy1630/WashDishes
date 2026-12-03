@@ -7,6 +7,7 @@ class Element extends EventTarget {
   constructor(tag) {
     super(); this.tagName = tag; this.children = []; this.attributes = new Map();
     this.currentTime = 0; this.duration = 10; this.paused = true;
+    this.style = { setProperty() {} };
   }
   append(...children) { this.children.push(...children); for (const child of children) child.parent = this; }
   setAttribute(key, value) { this.attributes.set(key, value); }
@@ -14,12 +15,14 @@ class Element extends EventTarget {
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); }
   load() {}
   pause() { this.paused = true; }
+  replaceChildren(...children) { this.children = children; for (const child of children) child.parent = this; }
 }
 
 const videos = [];
 globalThis.Node = Element;
 globalThis.document = {
   createElement(tag) { const el = new Element(tag); if (tag === 'video') videos.push(el); return el; },
+  createElementNS(namespaceURI, tag) { return Object.assign(new Element(tag), {namespaceURI}); },
   createTextNode(text) { return Object.assign(new Element('#text'), { textContent: text }); },
 };
 globalThis.location = { hostname: 'localhost', origin: 'http://localhost', search: '?mock=1' };
@@ -36,7 +39,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 for (const failure of ['timeout', 'media error']) test(`the same recording can be retried after ${failure}`, async t => {
   videos.length = 0;
   const statuses = [];
-  const player = recordedPlayer({ status: text => statuses.push(text), clock() {}, changed() {} });
+  const player = recordedPlayer({ status: text => statuses.push(text), clock: () => "", changed() {} });
   t.after(() => player.stop());
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = player.load(102);
@@ -61,7 +64,7 @@ for (const failure of ['timeout', 'media error']) test(`the same recording can b
   assert.equal(player.current.start, 100);
   assert.equal(retryButton.hidden, true);
   assert.equal(videos[1].currentTime, 2);
-  assert.match(statuses.at(-1), /Drag/);
+  assert.equal(statuses.at(-1), '', 'a ready recording shows no slider instructions');
 });
 
 test('retry returns to the failed time jump instead of the previous recording', async t => {
@@ -75,7 +78,7 @@ test('retry returns to the failed time jump instead of the previous recording', 
     const start = at < 200 ? 100 : 200;
     return new Response(JSON.stringify({ ...chunk, start, end: start + 10, url: `http://localhost/house/footage/${start}.mp4` }));
   };
-  const player = recordedPlayer({ status: text => statuses.push(text), clock() {}, changed() {} });
+  const player = recordedPlayer({ status: text => statuses.push(text), clock: () => "", changed() {} });
   t.after(() => player.stop());
   const initial = player.load(102);
   await settle();
@@ -94,13 +97,13 @@ test('retry returns to the failed time jump instead of the previous recording', 
   await settle();
   assert.equal(requests.at(-1), 202);
   assert.equal(player.current.start, 200);
-  assert.match(statuses.at(-1), /Drag/, 'a manual time jump must not be described as a recording gap');
+  assert.equal(statuses.at(-1), '', 'a manual time jump is not described as a recording gap');
 });
 
 test('a media error during playback can reload the current recording', async t => {
   videos.length = 0;
   const statuses = [];
-  const player = recordedPlayer({ status: text => statuses.push(text), clock() {}, changed() {} });
+  const player = recordedPlayer({ status: text => statuses.push(text), clock: () => "", changed() {} });
   t.after(() => player.stop());
   const initial = player.load(102);
   await settle();
@@ -116,5 +119,23 @@ test('a media error during playback can reload the current recording', async t =
   videos[1].dispatchEvent(new Event('loadeddata'));
   await settle();
   assert.equal(retry.hidden, true);
-  assert.match(statuses.at(-1), /Drag/);
+  assert.equal(statuses.at(-1), '', 'a ready recording shows no slider instructions');
+});
+
+test('an expired Camera link opens on the most recent day with video', async () => {
+  const { openingDay } = await import('../house-site/js/pages/footage.js');
+  const days = [
+    { key: '2026-11-27', enabled: false },
+    { key: '2026-11-30', enabled: true },
+    { key: '2026-12-01', enabled: true },
+    { key: '2026-12-02', enabled: false },
+  ];
+  // Requested time is older than anything kept, or newer than what has been saved.
+  assert.equal(openingDay(days, '', '2026-11-03'), '2026-12-01');
+  assert.equal(openingDay(days, '', '2026-12-02'), '2026-12-01');
+  // A requested day with video wins; a refresh keeps the day already showing.
+  assert.equal(openingDay(days, '', '2026-11-30'), '2026-11-30');
+  assert.equal(openingDay(days, '2026-11-30', '2026-12-01'), '2026-11-30');
+  // With no video at all there is nothing better than the request.
+  assert.equal(openingDay([{ key: '2026-12-02', enabled: false }], '', '2026-11-03'), '2026-11-03');
 });

@@ -308,6 +308,34 @@ def run(args) -> None:
             print(json.dumps(result), flush=True)
 
 
+def motion(args):
+    from contextlib import closing
+    from tempfile import TemporaryDirectory
+
+    from wash_dishes.proof_motion import score_motion, trace
+
+    if args.out.resolve().is_relative_to(args.replay.resolve()):
+        raise ValueError("Choose a new output directory outside the replay")
+    with closing(database(args.replay)) as conn:
+        row = conn.execute("SELECT data FROM proofs WHERE obligation_id=?", (args.id,)).fetchone()
+    data = json.loads(row["data"]) if row else {}
+    if not data.get("left_at") or not data.get("box"):
+        raise ValueError("This case has no checked left picture and box")
+    if args.out.exists():
+        raise ValueError("Motion output already exists")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=args.out.parent) as tmp:
+        packet = Path(tmp) / "packet"
+        try:
+            result = trace(args.replay, args.id, data, args.model_dir, packet, args.device)
+            if args.use_model is not None:
+                score_motion(args.replay, result, args.use_model, packet, args.device)
+        except ImportError as error:
+            raise RuntimeError(f"Motion replay needs the local Transformers video runtime ({error})") from error
+        packet.rename(args.out)
+    print(json.dumps({"frames": len(result["frames"]), "stop": result["stop"], "output": str(args.out)}))
+
+
 def main() -> None:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--repo', type=Path, default=argparse.SUPPRESS)
@@ -336,6 +364,12 @@ def main() -> None:
     p.add_argument('--finder', required=True)
     p.add_argument('--ids', nargs='+')
     p.add_argument('--out', type=Path, default=SCRATCH / 'run')
+    p = sub.add_parser('motion', parents=[common], help="Trace a checked object backwards on retained footage")
+    p.add_argument('--id', type=int, required=True)
+    p.add_argument('--model-dir', type=Path, required=True, help="Local SAM 2 video model")
+    p.add_argument('--use-model', type=Path, help="Score moving views with these local Qwen weights and the replay's adopted head")
+    p.add_argument('--device', choices=['cpu', 'cuda'], default='cpu')
+    p.add_argument('--out', type=Path, required=True, help="New private directory for mask proposals and timestamps")
     args = parser.parse_args()
     args.repo = getattr(args, 'repo', Path(__file__).resolve().parents[1]).resolve()
     args.replay = getattr(args, 'replay', REPLAY)

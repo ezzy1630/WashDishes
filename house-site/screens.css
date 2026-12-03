@@ -1,0 +1,805 @@
+/* Screens with layout of their own, built on the components in style.css: naming,
+   dish case records, sign-in forms, the photo viewer, Help the camera, and case
+   evidence. Loaded after style.css. */
+
+/* Photos keep the JPEG's own shape inside a rounded frame; tap one to enlarge it. */
+.photo {
+  position: relative;
+  overflow: hidden;
+  background: var(--fill);
+}
+.photo > p {
+  display: grid;
+  place-items: center;
+  min-height: 140px;
+  padding: 16px;
+  color: var(--label-2);
+  font-size: 15px;
+  text-align: center;
+}
+.photo-open {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+}
+.photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.arrival-photo {
+  overflow: hidden;
+  border-radius: 14px;
+  background: #000;
+}
+.zoom-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.zoom-hint svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
+}
+
+/* Rows that open in place, like a DisclosureGroup in an inset list */
+.disclosure > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.disclosure > summary:active {
+  background: var(--cell-pressed);
+  transition: none;
+}
+.disclosure > summary .row-chevron svg {
+  transition: transform 0.25s var(--ease);
+}
+.disclosure[open] > summary .row-chevron svg {
+  transform: rotate(90deg);
+}
+.disclosure-body {
+  display: grid;
+  gap: 10px;
+  padding: 2px 12px 12px;
+}
+.disclosure-body .photo {
+  border-radius: 14px;
+}
+.disclosure-body > .quiet {
+  justify-self: start;
+  padding-inline: 6px;
+}
+.row + .disclosure > summary::before,
+.disclosure + .row::before,
+.disclosure + .disclosure > summary::before,
+.disclosure-list > .row::before,
+.disclosure-list > .disclosure > summary::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 18px;
+  border-top: 0.5px solid var(--separator);
+}
+.row:has(.row-icon) + .disclosure > summary::before,
+.disclosure:has(> summary > .row-icon) + .row::before,
+.disclosure:has(> summary > .row-icon) + .disclosure > summary::before,
+.disclosure-list > .row::before,
+.disclosure-list > .disclosure > summary::before {
+  left: 62px;
+}
+/* Rows inside an open group line up under the group's label. */
+.disclosure-list > .row,
+.disclosure-list > .disclosure > summary {
+  padding-left: 62px;
+}
+
+/* Naming: the question, the evidence large, then the answers as rows. */
+.name-page > .case-feedback {
+  margin-bottom: 22px;
+}
+.naming {
+  display: grid;
+  gap: 26px;
+  min-width: 0;
+}
+.name-evidence {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  align-content: start;
+}
+.name-media {
+  overflow: hidden;
+  border-radius: var(--radius-media);
+  background: var(--cell);
+}
+.name-media .arrival-photo {
+  border-radius: 0;
+}
+.name-caption {
+  margin: 0 4px;
+}
+.name-caption h2 {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 28px;
+  letter-spacing: 0.012em;
+}
+.name-caption p {
+  margin-top: 2px;
+  color: var(--label-2);
+  font-size: 15px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.name-answers,
+.name-more {
+  display: grid;
+  gap: 22px;
+  min-width: 0;
+  align-content: start;
+}
+.name-answers > .group,
+.name-more > .group {
+  margin-top: 0;
+}
+.name-more .correction-link {
+  justify-self: start;
+  margin: -14px 0 0 20px;
+  font-size: 15px;
+}
+.camera-guess-result {
+  padding: 0 6px;
+  color: var(--label-2);
+  font-size: 15px;
+}
+.camera-guess-result strong {
+  color: var(--label);
+  font-weight: 600;
+}
+.name-footer {
+  display: flex;
+  justify-content: center;
+  margin-top: 18px;
+}
+.name-page > .group,
+.name-done > .group {
+  margin-top: 30px;
+}
+.name-done > .case-feedback + .group {
+  margin-top: 0;
+}
+.unavailable-icon.muted {
+  background: var(--fill);
+  color: var(--label-2);
+}
+.unavailable-actions {
+  display: grid;
+  justify-items: center;
+  margin-top: 12px;
+}
+.unavailable-actions .quiet {
+  padding-inline: 12px;
+}
+
+/* Sheets used while naming */
+.sheet-caption {
+  display: block;
+  margin-inline: 4px;
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+.sheet-body > .sheet-caption + .basis-picker {
+  margin-top: 6px;
+}
+.sheet-body > .name-chips {
+  margin-top: 20px;
+}
+.person-row {
+  gap: 12px;
+}
+.name-chips .row + .row::before {
+  left: 62px;
+}
+.split-form {
+  display: grid;
+  gap: 22px;
+}
+.split-form > .primary {
+  margin-top: 4px;
+}
+.split-item {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.split-item > legend {
+  float: left;
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 0 4px;
+  color: var(--label);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.split-item > legend + * {
+  clear: both;
+}
+/* A row whose value is a native menu, like a picker row in an iOS form. */
+.picker-row {
+  gap: 10px;
+}
+.picker-row .row-label {
+  flex: 1;
+  min-width: 0;
+}
+.picker-row::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: -4px 4px 0 -22px;
+  border-right: 2px solid var(--label-3);
+  border-bottom: 2px solid var(--label-3);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+select.row-picker {
+  flex: none;
+  width: auto;
+  max-width: 58%;
+  min-height: 44px;
+  padding: 0 24px 0 8px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--label-2);
+  text-align: right;
+  text-align-last: right;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+select.row-picker:disabled {
+  opacity: 0.5;
+}
+/* Write rows wait while offline; they shouldn't flash as if they were tapped. */
+button.row:disabled:active {
+  background: none;
+}
+.duplicate-more {
+  justify-self: center;
+  width: 100%;
+}
+
+/* Proof photos: one tappable frame that opens the preview and share sheet */
+.proof-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 160px;
+  padding: 0;
+  background: #111316;
+}
+.proof-frame:active {
+  opacity: 0.9;
+}
+.proof-use {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.media-cell .proof-frame {
+  overflow: hidden;
+  border-radius: 14px;
+}
+.proof-views + .proof-collage {
+  margin-top: 4px;
+}
+
+/* Case timeline: each saved moment with its time and a link to the footage */
+.claim-panels {
+  display: grid;
+  gap: 16px;
+}
+.claim-panel {
+  min-width: 0;
+  margin: 0;
+}
+.claim-panel .photo {
+  border-radius: 14px;
+}
+.claim-panel figcaption {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 4px 0 6px;
+}
+.claim-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+.claim-text strong {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.claim-text span {
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+.claim-playback {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--tint);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Me: each dish case is its own inset section: the picture and who's on the record,
+   the evidence, then what you can do about it. */
+.settlement-list .group-lead {
+  margin: -4px 4px 12px;
+}
+.record-list {
+  display: grid;
+  gap: 34px;
+}
+.case-record {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.record-media {
+  padding-bottom: 2px;
+}
+.record-media .photo {
+  border-radius: 14px;
+}
+.record-title {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.record-paused {
+  color: var(--warn);
+  font-weight: 600;
+}
+.dispute-row .row-detail q {
+  color: var(--label);
+}
+.record-question {
+  margin: 4px 20px -8px;
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+.case-record > .group-note {
+  margin-top: -6px;
+}
+.action-error:empty,
+.form-error:empty {
+  display: none;
+}
+.action-error,
+.form-error {
+  color: var(--danger-text);
+  font-size: 15px;
+}
+.case-record > .action-error,
+.name-answers > .action-error {
+  margin: -8px 20px 0;
+  font-size: 13px;
+}
+.dispute-form {
+  display: grid;
+  gap: 16px;
+}
+.dispute-form .group {
+  margin-top: 0;
+}
+.dispute-form .sheet-caption {
+  margin-bottom: 8px;
+}
+.note-cell textarea {
+  display: block;
+  min-height: 132px;
+  padding: 14px 18px;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Forms and sign-in */
+.field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.field label {
+  font-size: 15px;
+  font-weight: 500;
+}
+input:not([type="range"]),
+select,
+textarea {
+  width: 100%;
+  min-height: 48px;
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--fill);
+  font-size: 17px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+textarea {
+  resize: vertical;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--label-2);
+}
+.auth {
+  width: 100%;
+  max-width: 400px;
+  margin-inline: auto;
+  padding: calc(env(safe-area-inset-top) + 12vh) var(--gutter) 40px;
+}
+.auth-mark {
+  margin-bottom: 16px;
+  border-radius: 14px;
+}
+.auth form {
+  display: grid;
+  gap: 16px;
+}
+.auth-help {
+  margin-top: 20px;
+  color: var(--label-2);
+  font-size: 15px;
+  text-align: center;
+}
+.back-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 12px;
+}
+
+/* Photo viewer */
+#photo-dialog {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #000;
+  color: #fff;
+  overflow: hidden;
+}
+#photo-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  animation: sheet-fade 0.2s ease-out;
+}
+.zoom-header {
+  position: absolute;
+  z-index: 2;
+  top: env(safe-area-inset-top);
+  right: 8px;
+}
+.zoom-done {
+  min-width: 64px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 22px;
+  background: rgba(60, 60, 67, 0.72);
+  color: #fff;
+  font-weight: 600;
+}
+.zoom-tools {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  left: 0;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.zoom-tools button {
+  width: auto;
+  min-width: 56px;
+  min-height: 44px;
+  background: rgba(60, 60, 67, 0.72);
+  color: #fff;
+  pointer-events: auto;
+}
+.zoom-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+}
+.zoom-scroll img {
+  flex: none;
+  height: auto;
+  margin: auto;
+  max-width: none;
+}
+
+/* Help the camera */
+.learning-body {
+  display: grid;
+  gap: 12px;
+}
+.learning-progress {
+  padding-inline: 16px;
+}
+.learning-progress p:first-child {
+  font-size: 15px;
+}
+.learning-receipt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius);
+  background: var(--cell);
+  font-size: 15px;
+}
+.learning-card {
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--cell);
+}
+.learning-message {
+  padding: 16px;
+}
+.learning-message > * + * {
+  margin-top: 6px;
+}
+.learning-question {
+  padding: 14px 16px 10px;
+}
+.learning-question h2,
+.learning-message h2 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.learning-photo {
+  position: relative;
+  background: #000;
+}
+.learning-photo img {
+  width: 100%;
+  max-height: 46dvh;
+  object-fit: contain;
+}
+.learning-draw {
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.learning-draw img {
+  -webkit-touch-callout: none;
+}
+.learning-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.learning-photo-missing {
+  display: grid;
+  place-items: center;
+  min-height: 160px;
+  padding: 16px;
+  color: #fff;
+  font-size: 15px;
+  text-align: center;
+}
+.learning-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  background: #000;
+}
+.learning-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 12px 16px 8px;
+}
+.learning-choice {
+  min-height: 50px;
+  border-radius: var(--radius);
+  background: var(--fill);
+  font-weight: 500;
+  transition: transform 0.2s var(--ease);
+}
+.learning-choice:active {
+  transform: scale(0.97);
+  transition: none;
+}
+.learning-actions > .quiet,
+.learning-actions > .primary,
+.learning-actions > select,
+.learning-actions > details {
+  grid-column: 1 / -1;
+}
+.learning-actions > .quiet {
+  color: var(--label-2);
+  font-size: 15px;
+}
+.learning-coordinates summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--tint);
+  font-size: 15px;
+}
+.learning-box-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.learning-box-fields label {
+  display: grid;
+  gap: 4px;
+  color: var(--label-2);
+  font-size: 13px;
+}
+.learning-box-fields input {
+  min-width: 0;
+  padding-inline: 8px;
+}
+.learning-error {
+  padding: 0 16px 12px;
+  color: var(--danger);
+  font-size: 15px;
+}
+
+/* Case questions after an answer, and the footage dish search */
+.case-feedback {
+  display: grid;
+  gap: 8px;
+  padding: 16px 18px;
+  border-radius: var(--radius-list);
+  background: var(--cell);
+}
+.case-feedback h2 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.case-feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.case-feedback-actions .secondary {
+  flex: 1;
+  width: auto;
+  min-height: 44px;
+}
+.case-feedback-photo {
+  position: relative;
+  max-width: 360px;
+  overflow: hidden;
+  border-radius: 12px;
+}
+.case-feedback-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.investigation-results {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--cell);
+}
+.investigation-results h2 {
+  font-size: 17px;
+}
+.investigation-form {
+  display: grid;
+  gap: 12px;
+}
+.case-feedback-photo img,
+.dish-selection canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.dish-selection {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  touch-action: none;
+  cursor: crosshair;
+}
+.case-feedback-box,
+.dish-selection-outline {
+  position: absolute;
+  pointer-events: none;
+  border: 3px solid #ffd400;
+  box-shadow: 0 0 0 1px #1a1800;
+}
+.case-return,
+.investigation-result {
+  display: inline-grid;
+  align-content: center;
+  min-height: 44px;
+}
+.investigation-result {
+  text-align: left;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .disclosure > summary:hover {
+    background: var(--cell-pressed);
+  }
+  .claim-playback:hover {
+    background: var(--fill-pressed);
+  }
+}
+
+/* Wide screens: the evidence on the left, the answers beside it. */
+@media (min-width: 900px) {
+  .naming {
+    grid-template-columns: minmax(0, 1fr) 292px;
+    grid-template-rows: auto 1fr;
+    align-items: start;
+    gap: 22px 28px;
+  }
+  .name-evidence {
+    grid-row: 1 / span 2;
+  }
+  /* The dish's name sits level with the first answer. */
+  .name-caption {
+    order: -1;
+    margin-top: -4px;
+  }
+  .case-record .claim-panels {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -18,7 +18,7 @@ await mkdir(`${output}/tmp`, { recursive: true });
 process.env.TMPDIR = `${output}/tmp`;
 const browser = await chromium.launch({
   executablePath:
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    process.env.CHROME_EXECUTABLE || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   headless: true,
   args: ["--disable-background-networking"],
 });
@@ -60,28 +60,68 @@ async function signedIn(page, slug = "ezzy") {
   await page.getByLabel("Your name").fill(slug);
   await page.getByLabel("Password", { exact: true }).fill("house-demo");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.getByRole("heading", { name: "This week", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Dishes", exact: true }).waitFor();
+}
+const wide = (page) => (page.viewportSize()?.width ?? 0) >= 900;
+/** Tabs by their label; the Dishes tab may also carry a count badge. */
+const tabNamed = (page, label) => page.locator(".tab").filter({ has: page.locator(".tab-label", { hasText: new RegExp(`^${label}$`) }) });
+/** Me is a header button on phones and a sidebar tab from 900px up. */
+async function openMe(page) {
+  if (wide(page)) await tabNamed(page, "Me").click();
+  else {
+    // Pushed screens show Back instead of Me, so return to a tab first like a resident would.
+    if (!(await page.locator("a.navbar-me").count())) await tabNamed(page, "Dishes").click();
+    await page.locator("a.navbar-me").click();
+  }
+  await page.locator(".mine-page").waitFor();
 }
 async function navigation(page, label) {
-  // Past weeks is pushed from Me; the other destinations are tabs.
+  // Past weeks is pushed from its row on League; the rest are tabs.
   if (label === "Past weeks") {
-    await page.locator(".tab", { hasText: "Me" }).click();
-    await page.getByRole("link", { name: "Past weeks", exact: true }).click();
+    await tabNamed(page, "League").click();
+    await page.locator("#main h1").waitFor();
+    await page.getByRole("link", { name: "Past Weeks" }).click();
     await page.locator(".past-page").waitFor();
     return;
   }
-  const tab = { "Name dishes": "Dishes", "My dishes": "Me" }[label] || label;
-  await page.locator(".tab", { hasText: tab }).click();
+  if (label === "My dishes" || label === "Me") {
+    await openMe(page);
+    return;
+  }
+  // Naming is pushed from its row on Dishes once something needs a name.
+  if (label === "Name dishes") {
+    await tabNamed(page, "Dishes").click();
+    await page.locator("#main h1").waitFor();
+    await page.locator(".naming-row").click();
+    await page.locator("#main h1").waitFor();
+    return;
+  }
+  const tab = { "This week": "Dishes", Footage: "Camera" }[label] || label;
+  await tabNamed(page, tab).click();
   await page.locator("#main h1").waitFor();
+}
+async function nameResident(page, name) {
+  await page.getByRole("button", { name: "I recognize who used it" }).click();
+  await page.getByRole("dialog").getByRole("button", { name, exact: true }).click();
 }
 async function signOutVia(page) {
   await navigation(page, "My dishes");
-  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.getByRole("button", { name: "Sign Out", exact: true }).click();
   await page.getByLabel("Your name").waitFor();
+}
+/** The League sheet is the only place the close time is written. */
+async function howItWorksText(page) {
+  await page.getByRole("button", { name: "How It Works", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "How it works" });
+  await sheet.waitFor();
+  const text = await sheet.innerText();
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "hidden" });
+  return text;
 }
 /** Not a dish, It's clean and Same as another live in one sheet. */
 async function moreAnswer(page, label) {
-  await page.getByRole("button", { name: "Something’s off", exact: true }).click();
+  await page.getByRole("button", { name: "Something’s Off", exact: true }).click();
   await page.getByRole("button", { name: label, exact: true }).click();
 }
 async function capture(page, name, size, theme) {
@@ -211,14 +251,13 @@ try {
       await page.goto(`${origin}/join?mock=1#demo-invite`);
       await capture(page, "join", size, theme);
       await signedIn(page);
-      await capture(page, "this-week", size, theme);
+      await capture(page, "now", size, theme);
+      await navigation(page, "League");
+      await capture(page, "league", size, theme);
+      assert.equal(await page.locator(".page-heading p").innerText(), "Nov 2 – 8");
       assert.equal(
-        await page.locator(".page-heading p").innerText(),
-        "Nov 2 – 8 · ends Mon 12 PM",
-      );
-      assert.equal(
-        await page.locator(".pick > p").first().innerText(),
-        "7 points, 4 ahead of second place.",
+        await page.locator(".next-week .row-text").innerText(),
+        "Wren\nOn track for next week · 7 pts, 4 ahead",
       );
       const tied = await page.evaluate(async () => {
         const { getWeek } = await import("/js/api.js");
@@ -254,56 +293,54 @@ try {
         ["Nov 2 – 8", "Oct 26 – Nov 1", "Dec 28 – Jan 3", "Mar 2 – 8"],
         "exclusive dates across month, year and DST boundaries",
       );
-      assert.equal(await page.locator(".rankings li").count(), 3);
+      // Every housemate is listed, including those still at zero points.
+      assert.equal(await page.locator(".rankings li").count(), 10);
+      assert.ok((await page.locator(".rankings").innerText()).includes("Theo"));
       for (const mode of ["pick", "override", "disabled"]) {
         await control({ dutyMode: mode });
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const paused = mode === "disabled";
         await page
-          .locator(".duty, .personal-duty")
-          .getByText(
-            mode === "pick"
-              ? "Most points the week of Oct 26."
-              : mode === "override"
-                ? "Chosen by the house on Nov 2."
-                : "No one gets picked while it’s off.",
-            { exact: true },
-          )
+          .locator(".league-duty")
+          .getByText(paused ? "Kitchen duty is paused" : "You’re on kitchen duty this week", {
+            exact: true,
+          })
           .waitFor();
-        if (mode === "disabled")
-          assert.equal(
-            await page.locator(".pick > p").first().innerText(),
-            "Points still count.",
-          );
+        assert.equal(
+          await page.locator(".league-duty.personal-duty").count(),
+          paused ? 0 : 1,
+          "the viewer's own duty is marked only while duty runs",
+        );
+        assert.equal(
+          paused ? await page.locator(".next-week").count() : await page.locator(".next-week .row-text").innerText(),
+          paused ? 0 : "Wren\nOn track for next week · 7 pts, 4 ahead",
+        );
+        // Each way onto duty explains itself from the API's record.
+        assert.equal(
+          paused ? await page.locator(".duty-reason").count() : await page.locator(".duty-now .duty-reason").innerText(),
+          { pick: "Most points the week of Oct 26", override: "Chosen by the house on Nov 2", disabled: 0 }[mode],
+        );
         await capture(page, `duty-${mode}`, size, theme);
       }
       await control({ dutyMode: "carry" });
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await page
-        .getByText(
-          "Most points the week of Oct 19. No one’s had a clear lead since, so Ezzy stays on.",
-          { exact: true },
-        )
+        .locator(".league-duty")
+        .getByText("You’re on kitchen duty this week", { exact: true })
         .waitFor();
+      assert.equal(await page.locator(".next-week .row-text").innerText(), "Wren\nOn track for next week · 7 pts, 4 ahead");
+      assert.equal(await page.locator(".duty-now .duty-reason").innerText(),
+        "Most points the week of Oct 19; no clear lead since, so they stay on");
 
       assert.equal(
-        await page
-          .getByRole("heading", {
-            name: "You’re on kitchen duty",
-            exact: true,
-          })
-          .count(),
+        await page.getByText("You’re on kitchen duty this week", { exact: true }).count(),
         1,
       );
       assert.equal(
-        await page
-          .getByRole("heading", {
-            name: "Ezzy’s on kitchen duty",
-            exact: true,
-          })
-          .count(),
+        await page.getByText("On kitchen duty this week", { exact: true }).count(),
         0,
       );
-      await capture(page, "week-on-duty", size, theme);
+      await capture(page, "league-on-duty", size, theme);
       const otherContext = await browser.newContext({
         viewport: { width, height },
         colorScheme: theme,
@@ -312,13 +349,18 @@ try {
       const otherPage = await otherContext.newPage();
       observe(otherPage);
       await signedIn(otherPage, "wren");
+      await navigation(otherPage, "League");
       await otherPage
-        .getByRole("heading", {
-          name: "Ezzy’s on kitchen duty",
-          exact: true,
-        })
+        .locator(".league-duty .duty-now")
+        .getByText("On kitchen duty this week", { exact: true })
         .waitFor();
-      await capture(otherPage, "week-not-on-duty", size, theme);
+      assert.match(await otherPage.locator(".league-duty .duty-now .row-text").innerText(), /^Ezzy\n/);
+      assert.equal(
+        await otherPage.locator(".league-duty.personal-duty").count(),
+        0,
+        "another resident's view is not personal duty",
+      );
+      await capture(otherPage, "league-not-on-duty", size, theme);
       await otherContext.close();
       for (const task of ["present", "kind", "same", "identity", "missed"]) {
         await control({ reset: true, learningTask: task });
@@ -479,19 +521,14 @@ try {
       await operator.close();
       await control({ reset: true });
       await navigation(page, "This week");
-      await page
-        .getByRole("heading", { name: "This week", exact: true })
-        .waitFor();
+      await page.getByRole("heading", { name: "Dishes", exact: true }).waitFor();
 
       await navigation(page, "Name dishes");
       await page
-        .getByRole("heading", { name: "Whose dishes are these?" })
+        .getByRole("heading", { name: "Who used these?" })
         .waitFor();
       await capture(page, "name-visits", size, theme);
-      await page
-        .locator(".name-chips")
-        .getByRole("button", { name: "Theo", exact: true })
-        .click();
+      await nameResident(page, "Theo");
       await page.locator('article[data-dish-id="visit-103"]').waitFor();
       await capture(page, "naming-undo", size, theme);
       await page.getByRole("button", { name: "Undo", exact: true }).click();
@@ -512,8 +549,14 @@ try {
         "arrival grid fills at least the evidence content width",
       );
 
+      // Every housemate is offered, alphabetically, in the sheet I Recognize Who Used It opens.
+      await page.getByRole("button", { name: "I recognize who used it" }).click();
+      await page.getByRole("dialog").locator(".row-label").first().waitFor();
+      const offered = await page.getByRole("dialog").locator(".row-label").allTextContents();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
       assert.deepEqual(
-        await page.locator(".name-chips button").allTextContents(),
+        offered,
         [
           "Ari",
           "Ezzy",
@@ -527,7 +570,10 @@ try {
           "Wren",
         ],
       );
-      assert.equal(await page.locator(".camera-chip").innerText(), "Wren");
+      assert.equal(await page.locator(".camera-guess").getByText("Wren", { exact: true }).count(), 0);
+      await page.getByText("Show Camera Suggestion", { exact: true }).click();
+      await page.locator(".camera-guess").getByText("Wren", { exact: true }).waitFor();
+      await page.getByText("Show Camera Suggestion", { exact: true }).click();
       async function assertImageRatios() {
         const sizes = await page
           .locator(".naming .photo img")
@@ -554,13 +600,13 @@ try {
         return sizes;
       }
       const dimensions = await assertImageRatios();
-      assert.deepEqual(
-        [dimensions[0].width, dimensions[0].height],
-        [1080, 1688],
-        "production chronological evidence renderer",
-      );
+      const strip = page.locator(".naming .photo img").first();
+      assert.match(await strip.getAttribute("src"), /101-strip\.jpg$/);
+      assert.equal(dimensions[0].width, 1080, "production chronological evidence renderer");
+      // Font metrics change the height of wrapped captions across platforms.
+      assert.ok(dimensions[0].height > dimensions[0].width, "multi-panel portrait filmstrip");
       await page
-        .getByRole("button", { name: /Enlarge.*arrival photos/ })
+        .getByRole("button", { name: /Enlarge.*saved case photos/ })
         .click();
       await page.locator("dialog[open]").waitFor();
       assert.equal(
@@ -581,33 +627,27 @@ try {
       await capture(page, "filmstrip-zoom", size, theme);
       await page.keyboard.press("Escape");
 
-      await moreAnswer(page, "Same as another");
+      await moreAnswer(page, "Same as Another");
       await capture(page, "duplicate-picker", size, theme);
       await page.keyboard.press("Escape");
-      await page.getByText("Reviewed this week (5)", { exact: true }).click();
+      assert.equal(await page.locator(".reviewed-visits .row-value").first().innerText(), "5");
+      await page.getByText("Reviewed This Week", { exact: true }).click();
       await page
         .getByText("Marked not a dish by Milo", { exact: true })
         .waitFor();
       await capture(page, "reviewed-visits", size, theme);
-      await page
-        .locator(".name-chips")
-        .getByRole("button", { name: "Theo", exact: true })
-        .click();
+      await nameResident(page, "Theo");
       await page
         .getByRole("heading", { name: "Dinner plate", exact: true })
         .waitFor();
       await page
-        .getByText("The camera missed them being put down, so people nearby might not be the owner.", {
-          exact: true,
-        })
+        .getByText(/^The camera missed the dish being put down\. Use firsthand knowledge if you saw it happen\./)
         .waitFor();
       await capture(page, "arrival-not-recorded", size, theme);
       const short = await assertImageRatios();
-      assert.deepEqual(
-        [short[0].width, short[0].height],
-        [1080, 1096],
-        "production already-present evidence renderer",
-      );
+      assert.match(await page.locator(".naming .photo img").first().getAttribute("src"), /103-strip\.jpg$/);
+      assert.equal(short[0].width, 1080);
+      assert.ok(short[0].height < dimensions[0].height, "shorter already-present filmstrip");
       await navigation(page, "My dishes");
       await capture(page, "my-dishes", size, theme);
       await navigation(page, "Past weeks");
@@ -648,14 +688,19 @@ try {
     async () => {
       await control({ closesAt: "2026-11-10T15:30:00-08:00" });
       await signedIn(page);
-      await page
-        .getByText("Nov 2 – 8 · ends Tue 3:30 PM", { exact: true })
-        .waitFor();
+      await navigation(page, "League");
+      assert.match(
+        await howItWorksText(page),
+        /this one closes Tue 3:30 PM\./,
+        "the sheet states the API's close instant",
+      );
       await control({ closesAt: null });
+      const refreshed = page.waitForResponse((r) =>
+        r.url().includes("/house/api/week"),
+      );
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await page
-        .getByText("Nov 2 – 8 · ends Mon 12 PM", { exact: true })
-        .waitFor();
+      await refreshed;
+      assert.match(await howItWorksText(page), /this one closes Mon 12 PM\./);
       await signOutVia(page);
     },
   );
@@ -682,7 +727,7 @@ try {
       await page.getByLabel("Password", { exact: true }).fill("house-demo");
       await page.getByRole("button", { name: "Sign in", exact: true }).click();
       await page
-        .getByRole("heading", { name: "This week", exact: true })
+        .getByRole("heading", { name: "Dishes", exact: true })
         .waitFor();
     },
   );
@@ -701,17 +746,11 @@ try {
           }),
         });
       });
-      await page
-        .locator(".name-chips")
-        .getByRole("button", { name: "Theo", exact: true })
-        .click();
+      await nameResident(page, "Theo");
       await page.getByRole("button", { name: "Undo", exact: true }).click();
       assert.equal(writes, 0);
       await page.locator('article[data-dish-id="visit-101"]').waitFor();
-      await page
-        .locator(".name-chips")
-        .getByRole("button", { name: "Theo", exact: true })
-        .click();
+      await nameResident(page, "Theo");
       await page.locator(".answer-error").waitFor();
       assert.equal(writes, 1);
       await page.locator('article[data-dish-id="visit-101"]').waitFor();
@@ -734,10 +773,9 @@ try {
       );
       assert.equal(before.visits[0].resident, null);
       assert.equal(before.unnamed_count, 3);
-      await page
-        .locator(".camera-chip")
-        .getByText("Wren", { exact: true })
-        .click();
+      await page.getByText("Show Camera Suggestion", { exact: true }).click();
+      await page.locator(".camera-guess").getByText("Wren", { exact: true }).waitFor();
+      await nameResident(page, "Wren");
       await page.locator('article[data-dish-id="visit-103"]').waitFor();
       await page.locator(".answer-receipt").waitFor({ state: "hidden" });
       const after = await page.evaluate(() =>
@@ -752,8 +790,8 @@ try {
         ).length,
         2,
       );
-      await page.getByRole("button", { name: "Can’t tell" }).click();
-      await page.getByRole("heading", { name: "That’s the round." }).waitFor();
+      await page.getByRole("button", { name: "Can’t Tell" }).click();
+      await page.getByRole("heading", { name: "That’s the round" }).waitFor();
       await page
         .locator(".answer-receipt")
         .first()
@@ -761,9 +799,9 @@ try {
       await page
         .getByRole("button", { name: "Look at the skipped ones again" })
         .click();
-      await page.getByRole("button", { name: "Theo", exact: true }).click();
+      await nameResident(page, "Theo");
       await page
-        .getByRole("heading", { name: "You’re all caught up." })
+        .getByRole("heading", { name: "You’re all caught up" })
         .waitFor();
       await page
         .locator(".answer-receipt")
@@ -777,19 +815,20 @@ try {
       await control({ reset: true });
       await page.goto(`${origin}/name?mock=1`);
       await page
-        .getByRole("heading", { name: "Whose dishes are these?" })
+        .getByRole("heading", { name: "Who used these?" })
         .waitFor();
-      await moreAnswer(page, "Not a dish");
+      await moreAnswer(page, "Not a Dish");
       await page.locator('article[data-dish-id="visit-103"]').waitFor();
-      await moreAnswer(page, "It’s clean");
+      await moreAnswer(page, "It’s Clean");
       await page
-        .getByRole("heading", { name: "You’re all caught up." })
+        .getByRole("heading", { name: "You’re all caught up" })
         .waitFor();
       await page
         .locator(".answer-receipt")
         .first()
         .waitFor({ state: "hidden" });
-      await page.getByText("Reviewed this week (7)", { exact: true }).click();
+      assert.equal(await page.locator(".reviewed-visits .row-value").first().innerText(), "7");
+      await page.getByText("Reviewed This Week", { exact: true }).click();
       await page
         .getByText("Marked not a dish by Ezzy", { exact: true })
         .waitFor();
@@ -810,14 +849,14 @@ try {
       );
       await control({ reset: true });
       await page.reload();
-      await moreAnswer(page, "Same as another");
+      await moreAnswer(page, "Same as Another");
       assert.equal(await page.locator(".duplicate-choice").count(), 5);
       await page.getByRole("button", { name: /Dinner plate/ }).click();
       await page.locator('article[data-dish-id="visit-103"]').waitFor();
       await page
-        .getByRole("button", { name: "Can’t tell", exact: true })
+        .getByRole("button", { name: "Can’t Tell", exact: true })
         .click();
-      await page.getByRole("heading", { name: "That’s the round." }).waitFor();
+      await page.getByRole("heading", { name: "That’s the round" }).waitFor();
       await page
         .locator(".answer-receipt")
         .first()
@@ -847,7 +886,7 @@ try {
     async () => {
       await navigation(page, "Name dishes");
       await page
-        .getByRole("button", { name: /Enlarge.*arrival photos/ })
+        .getByRole("button", { name: /Enlarge.*saved case photos/ })
         .click();
       const viewport = page.locator(".zoom-scroll"),
         img = page.locator(".zoom-scroll img");
@@ -856,7 +895,7 @@ try {
       assert.equal(await img.evaluate((el) => el.width), Math.round(fitted * 1.5));
       await page.keyboard.press("Escape");
       await page
-        .getByRole("button", { name: /Enlarge.*arrival photos/ })
+        .getByRole("button", { name: /Enlarge.*saved case photos/ })
         .click();
       const rect = await viewport.boundingBox(),
         cdp = await context.newCDPSession(page),
@@ -889,7 +928,7 @@ try {
   );
   await check("photo zoom and Escape return focus", async () => {
     await navigation(page, "My dishes");
-    await page.getByText("See the photos", { exact: true }).first().click();
+    await page.getByText("See the Photos", { exact: true }).first().click();
     const enlarge = page
       .getByRole("button", { name: /Enlarge.*evidence/ })
       .first();
@@ -950,13 +989,13 @@ try {
           "These points don’t count until another housemate settles it.",
         )
         .waitFor();
-      await page.getByRole("button", { name: "Not them", exact: true }).click();
-      await page.getByRole("heading", { name: "All settled here." }).waitFor();
+      await page.getByRole("button", { name: "Not Them", exact: true }).click();
+      await page.getByRole("heading", { name: "All settled." }).waitFor();
       await signOutVia(page);
       await signedIn(page, "finn");
       await navigation(page, "My dishes");
       await page.getByRole("button", { name: "It was them" }).click();
-      await page.getByRole("heading", { name: "All settled here." }).waitFor();
+      await page.getByRole("heading", { name: "All settled." }).waitFor();
     },
   );
   await check(
@@ -988,7 +1027,7 @@ try {
         .getByRole("button", { name: "Set password & come in" })
         .click();
       await page
-        .getByRole("heading", { name: "This week", exact: true })
+        .getByRole("heading", { name: "Dishes", exact: true })
         .waitFor();
       assert.equal(new URL(page.url()).hash, "");
       await page.goto(`${origin}/join?mock=1#demo-reset`);
@@ -998,7 +1037,7 @@ try {
         .getByRole("button", { name: "Set password & come in" })
         .click();
       await page
-        .getByRole("heading", { name: "This week", exact: true })
+        .getByRole("heading", { name: "Dishes", exact: true })
         .waitFor();
     },
   );
@@ -1008,11 +1047,13 @@ try {
       await control({ empty: true });
       await page.reload();
       await page
-        .getByRole("heading", { name: "This week", exact: true })
+        .getByRole("heading", { name: "Dishes", exact: true })
         .waitFor();
-      await navigation(page, "Name dishes");
+      // Nothing needs a name, so the strip that leads to /name is absent.
+      assert.equal(await page.locator(".naming-row").count(), 0);
+      await page.goto(`${origin}/name?mock=1`);
       await page
-        .getByRole("heading", { name: "You’re all caught up." })
+        .getByRole("heading", { name: "You’re all caught up" })
         .waitFor();
       await page
         .locator(".answer-receipt")
@@ -1022,10 +1063,10 @@ try {
       await page
         .getByRole("heading", { name: "Nothing named as yours." })
         .waitFor();
-      await page.getByRole("heading", { name: "All settled here." }).waitFor();
+      await page.getByRole("heading", { name: "All settled." }).waitFor();
       await control({ reset: true, missingPhotos: true });
-      await navigation(page, "Name dishes");
       await page.reload();
+      await navigation(page, "Name dishes");
       await page
         .locator("article.naming")
         .getByText("The photo for this one is gone.")
@@ -1042,7 +1083,7 @@ try {
         .waitFor();
       await control({ offline: false });
       await page.getByRole("button", { name: "Try again" }).click();
-      await page.getByRole("heading", { name: "Whose dishes are these?" }).waitFor();
+      await page.getByRole("heading", { name: "Who used these?" }).waitFor();
     },
   );
   await check(
@@ -1050,7 +1091,7 @@ try {
     async () => {
       await page.clock.install();
       await page.reload();
-      await page.getByRole("heading", { name: "Whose dishes are these?" }).waitFor();
+      await page.getByRole("heading", { name: "Who used these?" }).waitFor();
       let requests = 0;
       page.on("request", (r) => {
         if (r.url().includes("/house/api/week")) requests++;
@@ -1085,7 +1126,9 @@ try {
       await control({ reset: true, evidenceQueue: true });
       await page.goto(`${origin}/?mock=1`);
       await page
-        .getByRole("heading", { name: "2 dishes need a name" })
+        .locator(".naming-row")
+        // Two clear visits hold three dishes; the weak visit stays behind the reveal.
+        .getByText("3 dishes need a name", { exact: true })
         .waitFor();
       await navigation(page, "Name dishes");
       await page
@@ -1096,14 +1139,12 @@ try {
         await page.locator("article.naming").getAttribute("data-dish-id"),
         "visit-101",
       );
-      await moreAnswer(page, "Not a dish");
+      await moreAnswer(page, "Not a Dish");
       await page.locator('article[data-dish-id="visit-103"]').waitFor();
-      await moreAnswer(page, "It’s clean");
+      await moreAnswer(page, "It’s Clean");
       await page.locator('article[data-dish-id="visit-113"]').waitFor();
       await page
-        .getByText("The camera missed it arriving, no one’s in the photos.", {
-          exact: true,
-        })
+        .getByText(/^The camera missed it arriving, no one’s in the photos\./)
         .waitFor();
       await page.getByRole("button", { name: "Hide the hard-to-see ones" }).click();
       assert.equal(await page.locator("article.naming").count(), 0);
@@ -1117,7 +1158,7 @@ try {
     async () => {
       await control({ reset: true });
       await page.goto(`${origin}/?mock=1`);
-      await page.getByRole("heading", { name: "This week", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Dishes", exact: true }).waitFor();
       let failures = 0;
       await page.route("**/house/api/week*", (route) => {
         if (failures++ < 2)
@@ -1125,7 +1166,7 @@ try {
         return route.continue();
       });
       await page.reload();
-      await page.getByRole("heading", { name: "This week", exact: true }).waitFor({ timeout: 8000 });
+      await page.getByRole("heading", { name: "Dishes", exact: true }).waitFor({ timeout: 8000 });
       assert.equal(failures, 3);
       assert.equal(await page.getByText("Can’t reach the kitchen", { exact: false }).count(), 0);
       await page.unroute("**/house/api/week*");
@@ -1134,7 +1175,7 @@ try {
   await check(
     "an unlinked account gets its reason, not an offline message",
     async () => {
-      await page.route("**/house/api/me", (route) =>
+      await page.route("**/house/api/week*", (route) =>
         route.fulfill({
           status: 403,
           contentType: "application/json",
@@ -1144,9 +1185,9 @@ try {
       await page.reload();
       await page.getByText(/not linked to an active housemate/).waitFor();
       assert.equal(await page.getByText("Can’t reach the kitchen", { exact: false }).count(), 0);
-      await page.unroute("**/house/api/me");
+      await page.unroute("**/house/api/week*");
       await page.reload();
-      await page.getByRole("heading", { name: "This week", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Dishes", exact: true }).waitFor();
     },
   );
   await check(
@@ -1159,9 +1200,10 @@ try {
         }),
         ["Andrew", "Mary", "Mary-Jane", "De La Cruz"],
       );
+      await navigation(page, "League");
       await page.evaluate(() => {
         window.__tab = document.querySelector(".tabbar");
-        window.__stat = document.querySelector("#main .status-card");
+        window.__stat = document.querySelector("#main .week-page");
       });
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await page.waitForTimeout(300);
@@ -1171,8 +1213,9 @@ try {
       );
       await page.evaluate(() => window.scrollTo(0, 200));
       const scrolled = await page.evaluate(() => window.scrollY);
-      await navigation(page, "Footage");
-      await navigation(page, "This week");
+      assert.ok(scrolled > 0, "the League page is tall enough to scroll");
+      await navigation(page, "Camera");
+      await navigation(page, "League");
       assert.equal(await page.evaluate(() => window.scrollY), scrolled, "a tab keeps its scroll position");
       assert.ok(await page.evaluate(() => window.__tab.isConnected), "the tab bar persists");
     },
@@ -1196,7 +1239,7 @@ try {
         await route.fulfill({ response, json: data });
       });
       await page.goto(`${origin}/name?mock=1`);
-      await moreAnswer(page, "Same as another");
+      await moreAnswer(page, "Same as Another");
       assert.equal(await page.locator("dialog[open] .duplicate-choice").count(), 20);
       await page.getByRole("button", { name: /Show more dishes/ }).click();
       assert.equal(await page.locator("dialog[open] .duplicate-choice").count(), 25);
@@ -1208,7 +1251,7 @@ try {
   await check("every client route is served by the deployed rewrites", async () => {
     const config = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
     const sources = config.rewrites.map((r) => r.source);
-    for (const route of ["/join", "/name", "/mine", "/past", "/help", "/footage"])
+    for (const route of ["/join", "/name", "/mine", "/past", "/help", "/footage", "/league"])
       assert.ok(sources.includes(route), `${route} survives a refresh`);
   });
   await context.close();
@@ -1224,7 +1267,10 @@ try {
   console.log(
     `Verified ${shots.length} screenshots and ${checks.length} flow groups.`,
   );
+} catch (error) {
+  console.error(error);
+  throw error;
 } finally {
-  await browser.close();
   await control({ reset: true });
+  await browser.close();
 }

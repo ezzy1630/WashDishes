@@ -96,7 +96,7 @@ def _promote(store, model, candidate):
     return target, previous, absent
 
 
-def run(store, *, busy, adapters=None, day=None):
+def run(store, *, busy, adapters=None, day=None, allow_detector=True):
     """Call only during the quiet-hour window. One persisted claim per night.
 
     busy is rechecked before EVERY model; unknown camera state must return True.
@@ -123,6 +123,9 @@ def run(store, *, busy, adapters=None, day=None):
         (folder / 'truth.json').write_text(json.dumps({'train': train, 'test': test}, indent=1))
         if status != 'skipped_busy':
             for model, adapter in (adapters or {m: Candidate(store, folder, m) for m in NIGHTLY_MODELS}).items():
+                if model == 'detector' and not allow_detector:
+                    details['models'][model] = {'status': 'skipped_busy', 'reason': 'Live analysis owns the detector memory.'}
+                    continue
                 if busy():
                     details['models'][model] = {'status': 'skipped_busy'}
                     continue

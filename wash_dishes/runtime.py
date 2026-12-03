@@ -16,6 +16,7 @@ from .filmstrip import Filmstrips
 from .incidents import Incidents
 from .inventory import PUT_DOWN_CLIP, Inventory, area_for, in_area
 from .journal import Journal
+from .journal_replay import LOOKBACK, ProofJournal, recover
 from .media import Media
 from .notify import Notifier
 from .proofs import Proofs
@@ -64,7 +65,7 @@ class Runtime:
         self.live_lock = threading.Lock()
         self.live: dict | None = None
         self.live_frames: deque[tuple[int, bytes, dict]] = deque(maxlen=24)
-        self.live_id = 0
+        self.live_id = time.time_ns() // 1000 if os.getenv('WASHDISHES_RECORDER') == 'external' else 0
         self.count_history: deque[dict] = deque(maxlen=360)
         self.last_count_sample = 0.0
         # Zones follow small camera shifts; a large move pauses new items until the view is confirmed.
@@ -157,7 +158,7 @@ class Runtime:
             self.vision_generation = None
             self.inventory.reset()
 
-    def start(self) -> None:
+    def start(self, *, notify: bool = True) -> None:
         self.traces.start()
         if not self.config.demo:
             self.store.event("observation_gap", "Service started; previous unseen dish activity remains unverified")
@@ -169,8 +170,9 @@ class Runtime:
         self.media_thread.start()
         if not self.config.demo:
             # Network sends must never stall frame analysis; the demo's fictional people send nothing.
-            self.notify_thread = threading.Thread(target=self._notify_worker, name="notify-worker", daemon=True)
-            self.notify_thread.start()
+            if notify:
+                self.notify_thread = threading.Thread(target=self._notify_worker, name="notify-worker", daemon=True)
+                self.notify_thread.start()
             # Searching footage takes up to a minute per dish; it gets its own low-priority thread.
             self.proof_thread = threading.Thread(target=self._proof_worker, name="proof-worker", daemon=True)
             self.proof_thread.start()
@@ -248,8 +250,29 @@ class Runtime:
             with self.lock:
                 return self.local_vision().people(jpeg)
 
-        found = find_putdown_journal(self.journal, self.media.buffer, box, logged, until, people=people,
-                                    earlier_than=earlier_than, deadline=deadline)
+        def recover_window(search_at, anchor, deadline):
+            replay_deadline = min(deadline, time.monotonic() + 240)
+
+            def detect(jpeg: bytes) -> list[dict] | None:
+                # The live frame gets first claim on the shared detector.
+                while time.monotonic() < replay_deadline:
+                    if self.stop_event.wait(.2):
+                        raise InterruptedError("Analysis is stopping.")
+                    with self.mailbox_lock:
+                        if self.pending is not None:
+                            continue
+                    if self.lock.acquire(blocking=False):
+                        try:
+                            return self.local_vision().recorded_detections(jpeg)
+                        finally:
+                            self.lock.release()
+                return None
+
+            return recover(self.journal, self.media.buffer, search_at - LOOKBACK, anchor, detect,
+                           deadline=replay_deadline)
+
+        found = find_putdown_journal(ProofJournal(self.journal), self.media.buffer, box, logged, until, people=people,
+                                    recover=recover_window, earlier_than=earlier_than, deadline=deadline)
         if found == JOURNAL_TOO_NEW:
             return find_putdown(self.media.buffer, box, logged, until, earlier_than=earlier_than, deadline=deadline)
         return found
@@ -376,19 +399,21 @@ class Runtime:
                 if not current["camera_enabled"] or not current["vision_enabled"] or frame[1] != self.camera.stream_generation or (utcnow() - observed_at).total_seconds() > 15:
                     self.reset_observations()
                     continue
-                try:
-                    self._align(frame[0], sum(d["kind"] == "person" for d in analysis["detections"]))
-                except Exception:
-                    pass
-                areas = self.areas(current)
-                looked: list[dict] = []  # closer looks at areas made for this frame
+                with self.lock:
+                    if self.vision_generation != frame[1]:
+                        continue
+                    try:
+                        self._align(frame[0], sum(d["kind"] == "person" for d in analysis["detections"]))
+                    except Exception:
+                        pass
+                    areas = self.areas(current)
+                    looked: list[dict] = []  # closer looks at areas made for this frame
 
-                def detect_area(area: dict, detect=getattr(engine, "detect_area", lambda area: [])) -> list[dict]:
-                    found = detect(area)
-                    looked.extend(found)
-                    return found
-                try:
-                    with self.lock:
+                    def detect_area(area: dict, detect=getattr(engine, "detect_area", lambda area: [])) -> list[dict]:
+                        found = detect(area)
+                        looked.extend(found)
+                        return found
+                    try:
                         # Zones cannot be trusted on a different view; watch, but open nothing new.
                         if self.alignment.settled:
                             self.inventory.process(analysis, getattr(engine, "last_image", None), frame[0], areas, frame[1], observed_at,
@@ -403,13 +428,13 @@ class Runtime:
                                 pass  # A retry photo is optional; the observation itself must still be saved.
                         people = [d["box"] for d in analysis["detections"] if d["kind"] == "person" and d["score"] >= 0.35]
                         analysis["fullness"] = engine.occupancy(areas, people)
-                except Exception:
-                    self.vision_message = "An observation could not be saved. Check data storage; manual review remains available."
-                    continue
-                finally:
-                    self._remember_frame(observed_at, analysis["detections"], looked, areas)
-                analysis["latency_ms"] = round((time.monotonic() - analyzed) * 1000)
-                self.publish_live(frame[0], frame[1], frame[2], analysis, areas, inventory)
+                    except Exception:
+                        self.vision_message = "An observation could not be saved. Check data storage; manual review remains available."
+                        continue
+                    finally:
+                        self._remember_frame(observed_at, analysis["detections"], looked, areas)
+                    analysis["latency_ms"] = round((time.monotonic() - analyzed) * 1000)
+                    self.publish_live(frame[0], frame[1], frame[2], analysis, areas, inventory)
                 try:
                     by_area = self.live["by_area"] if self.live else {}
                     self.dataset.consider(frame[0], analysis, by_area, notable=self.inventory.notable, observed_at=observed_at)
@@ -497,7 +522,8 @@ class Runtime:
                 self.count_history.append({"at": frame_at, **counts})
                 self.last_count_sample = now
                 from .learning_state import note
-                note(self.store.root, frame_at, len(people), loaded=self.vision is not None)
+                note(self.store.root, frame_at, len(people), loaded=self.vision is not None,
+                     zones_settled=self.alignment.has_reference and self.alignment.settled)
 
     def live_state(self) -> dict:
         settings = self.store.settings()

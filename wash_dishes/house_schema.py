@@ -12,6 +12,7 @@ def migrate(conn) -> None:
         'residents': [('auth_user_id', 'TEXT'), ('auth_slug', 'TEXT')],
         'obligations': [
             ('named_by', 'INTEGER REFERENCES residents(id)'), ('named_at', 'TEXT'),
+            ('named_basis', 'TEXT'), ('house_split', 'INTEGER NOT NULL DEFAULT 0'),
             ('dispute_state', 'TEXT'), ('dispute_by', 'INTEGER REFERENCES residents(id)'),
             ('dispute_note', "TEXT NOT NULL DEFAULT ''"), ('dispute_at', 'TEXT'),
             ('dispute_settled_by', 'INTEGER REFERENCES residents(id)'), ('dispute_settled_at', 'TEXT'),
@@ -46,6 +47,9 @@ def migrate(conn) -> None:
             at TEXT NOT NULL, of_visit_id TEXT, obligation_ids TEXT NOT NULL, title TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS house_hidden_visits(
             resident_id INTEGER NOT NULL, visit_id TEXT NOT NULL, PRIMARY KEY(resident_id,visit_id));
+        CREATE TABLE IF NOT EXISTS house_cleanup_reports(
+            obligation_id INTEGER PRIMARY KEY REFERENCES obligations(id),
+            resident_id INTEGER NOT NULL REFERENCES residents(id), reported_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS house_verdict_before(visit_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     ''')
 

@@ -98,11 +98,12 @@ def test_delayed_or_untracked_kind_only_transfer_is_not_the_same_dish(store, med
     detection = {'kind': 'bowl', 'box': [.3, .5, .05, .05]}
     source = {'item': {'kind': 'bowl'}, 'handler': {'track': 7}, 'at': now-timedelta(minutes=10)}
     inventory.in_hand = [source]
-    assert inventory._carried(detection, {'track': 7}, now) is None
+    destination = Zone({'id': 'counter', 'role': 'dirty'})
+    assert inventory._carried(destination, detection, {'track': 7}, now, None) is None
     source['at'] = now-timedelta(seconds=30)
-    assert inventory._carried(detection, None, now) is None
-    assert inventory._carried(detection, {'track': 9}, now) is None
-    assert inventory._carried(detection, {'track': 7}, now) == source
+    assert inventory._carried(destination, detection, None, now, None) is None
+    assert inventory._carried(destination, detection, {'track': 9}, now, None) is None
+    assert inventory._carried(destination, detection, {'track': 7}, now, None) == source
 
 
 def test_distant_visitor_is_not_a_handler(store, media):

@@ -12,11 +12,11 @@ import random
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .process_lock import process_lock
 from .store import Store, parse_stamp, stamp, utcnow
 from .vision import KINDS, box_iou
 
@@ -29,7 +29,7 @@ class Dataset:
     def __init__(self, root: Path, store: Store):
         self.root, self.store = Path(root) / "dataset", store
         self.images, self.labels = self.root / "images", self.root / "labels"
-        self.lock = threading.RLock()
+        self.lock = process_lock(root, "dataset")
         self.last_signature: tuple | None = None
         self.last_saved = 0.0
         self._summary: tuple[tuple, dict] | None = None
@@ -62,18 +62,19 @@ class Dataset:
     def save(self, jpeg: bytes, analysis: dict, reason: str, *, observed_at: datetime | None = None, capture: dict | None = None) -> str:
         for folder in (self.root, self.images, self.labels):
             folder.mkdir(exist_ok=True, mode=0o700)
-        frame_id = str(time.time_ns() // 1000)
-        while (self.labels / f"{frame_id}.json").exists():
-            frame_id = str(int(frame_id) + 1)
         boxes = [{"kind": d["kind"], "box": [round(v, 5) for v in d["box"]], "score": round(d.get("score", 0), 3)}
                  for d in analysis.get("detections", []) if d["kind"] in KINDS and d.get("score", 0) >= 0.3]
         width, height = analysis.get("size") or (None, None)
-        label = {"id": frame_id, "created_at": stamp(observed_at), "reason": reason, "status": "unlabeled", "width": width, "height": height,
+        label = {"created_at": stamp(observed_at), "reason": reason, "status": "unlabeled", "width": width, "height": height,
                  "boxes": boxes, "predicted": boxes}
         if capture is not None:
             reference = capture.get("purpose") == "reference"
             label.update(correction=not reference, capture=capture, status="skipped" if reference else "unlabeled")
         with self.lock:
+            frame_id = str(time.time_ns() // 1000)
+            while (self.labels / f"{frame_id}.json").exists():
+                frame_id = str(int(frame_id) + 1)
+            label['id'] = frame_id
             label["holdout"] = self.reserved(parse_stamp(label["created_at"]))
             (self.images / f"{frame_id}.jpg").write_bytes(jpeg)
             self._write(frame_id, label)

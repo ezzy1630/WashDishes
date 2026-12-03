@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 
 from wash_dishes.inventory import area_for, in_area
+from wash_dishes.video_frames import passthrough_option
 
 WIDTH, HEIGHT = 768, 432
 ACTIVE_LEVEL = 25       # grey levels a pixel must move to count
@@ -36,7 +37,7 @@ def keyframes(folder: Path, start: datetime, end: datetime):
         ended = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
         if not start - timedelta(seconds=10) <= ended <= end + timedelta(seconds=10):
             continue
-        raw = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-skip_frame", "nokey", "-i", str(path), "-vsync", "passthrough",
+        raw = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-skip_frame", "nokey", "-i", str(path), passthrough_option(), "passthrough",
                               "-vf", f"scale={WIDTH}:{HEIGHT}", "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"], capture_output=True).stdout
         count = len(raw) // (WIDTH * HEIGHT * 3)
         for index in range(count):

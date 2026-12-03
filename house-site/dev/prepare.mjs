@@ -36,7 +36,7 @@ const csp = config.headers[0].headers.find(
 );
 csp.value = csp.value
   .replace(/connect-src[^;]+/, `connect-src 'self' ${origins.join(" ")}`)
-  .replace(/img-src[^;]+/, `img-src 'self' ${origins.join(" ")}`)
+  .replace(/img-src[^;]+/, `img-src 'self' blob: ${origins.join(" ")}`)
   .replace(/media-src[^;]+/, `media-src 'self' ${origin(HOUSE_API_ORIGIN)}`);
 await writeFile(file, JSON.stringify(config, null, 2) + "\n");
 console.log(

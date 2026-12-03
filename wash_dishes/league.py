@@ -6,7 +6,7 @@ import sqlite3
 from datetime import date, datetime, time, timedelta
 from typing import TypedDict
 
-from . import house_verdicts, house_visits
+from . import evidence_claims, house_verdicts, house_visits
 from .notify import timezone
 from .store import Store, parse_stamp, stamp, utcnow
 
@@ -88,6 +88,13 @@ def human_named(dish: dict) -> bool:
     """A camera guess/name never substitutes for a person's responsibility decision."""
     return dish.get('attribution') != 'camera' and bool(dish.get('named_at') or dish.get('human_named')
         or (dish.get('source') in ('manual', 'demo') and dish.get('resident_id') is not None and dish.get('confidence') == 'confirmed'))
+
+
+def report_resident_id(dish: dict) -> int | None:
+    if (dish.get('confidence') == 'confirmed' and human_named(dish)
+            and dish.get('lifecycle') not in ('disputed', 'dismissed') and dish.get('dispute_state') != 'open'):
+        return dish.get('resident_id')
+    return None
 
 
 def standings(dishes: list[dict], residents: list[dict], rules: dict) -> Standings:
@@ -173,11 +180,16 @@ def _save_duty(store: Store, value: dict | None) -> None:
                        (json.dumps(value),))
 
 
+def week_catalog(store: Store, week: dict) -> list[dict]:
+    start, end = week_times(week)
+    week_ids = [r[0] for r in store.conn.execute('SELECT id FROM obligations WHERE julianday(due_at)>=julianday(?) AND julianday(due_at)<julianday(?)', (stamp(start), stamp(end)))]
+    return house_visits.catalog(store, week_ids)
+
+
 def _live(store: Store, week: dict) -> dict:
     settings = rules(store)
     start, end = week_times(week)
-    week_ids = [r[0] for r in store.conn.execute('SELECT id FROM obligations WHERE julianday(due_at)>=julianday(?) AND julianday(due_at)<julianday(?)', (stamp(start), stamp(end)))]
-    catalog = house_visits.catalog(store, week_ids)
+    catalog = week_catalog(store, week)
     dishes = left_out(store, start, end, visits=catalog)
     ids = {d['id'] for d in dishes}
     aliases = house_visits.duplicate_map(store, catalog)
@@ -210,6 +222,7 @@ def close_weeks(store: Store, *, now: datetime | None = None) -> None:
                 snapshot['residents'] = [{'id': r['id'], 'name': r['name']} for r in store.residents()]
                 ids = [d['id'] for d in snapshot['dishes']]
                 snapshot['guess_basis'] = store.suggestion_basis(ids)
+                snapshot['proof_claim_records'] = evidence_claims.proof_records(store, ids)
                 snapshot['evidence'] = [dict(r) for r in store.conn.execute(
                     f"""SELECT * FROM evidence WHERE kind IN ('snapshot','filmstrip') AND (
                         obligation_id IN ({','.join('?' for _ in ids)}) OR id IN (

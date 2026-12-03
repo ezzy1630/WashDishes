@@ -221,6 +221,23 @@ class AdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             self.assertIsNone(LocalVision(Path(directory)).dish_model_path)
 
+    def test_optional_cookware_reaches_the_journal_and_case_under_its_own_name(self):
+        from wash_dishes.journal import Journal
+        from wash_dishes.store import validate_dishes
+        from wash_dishes.vision import KINDS, detector_kind
+
+        prompts = [*KINDS[:7], "cooking pot", "frying pan", "square griddle", "metal colander", "baking tray", "spatula"]
+        detector = SimpleNamespace(names=dict(enumerate(prompts)), add_callback=lambda *args: None)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            LocalVision._open_detector(lambda *args, **kwargs: detector, root / "candidate.pt")
+            with Journal(root / "journal.db") as journal:
+                journal.record(100, [{"kind": detector_kind(name), "score": .9, "box": [.1, .2, .1, .1]}
+                                     for name in prompts[-6:]])
+                kinds = [d["kind"] for d in next(journal.frames(99, 101))["detections"]]
+            self.assertEqual(kinds, ["pot", "pan", "griddle", "strainer", "baking tray", "spatula"])
+            self.assertEqual([d["kind"] for d in validate_dishes([{"kind": k, "quantity": 1} for k in kinds])], kinds)
+
     def test_region_keeps_a_full_frame_dish_when_the_crop_misses_it(self):
         import numpy
 

@@ -54,6 +54,72 @@ def test_dishes_first_seen_already_out_are_searched_too_and_progress_is_counted(
     assert proofs.progress()["checking"] == 0 and len(proofs.items()) == 1
 
 
+def test_short_deadline_can_retry_with_new_recording_but_stops_after_the_sample_window(store, media):
+    store.set_settings({"deadline_minutes": 1})
+    logged = utcnow() - timedelta(minutes=20)
+    first = logged + timedelta(minutes=1)
+    item = store.create_obligation(None, [{"kind": "cup", "quantity": 1}], candidate=True, source="vision",
+                                   at=logged, box=BOX)
+    oid = item["id"]
+    media.save_snapshot(oid, jpeg((90, 90, 90)), LATE, at=first, capture={"box": BOX})
+    proofs = Proofs(store.root, store, media, review=True)
+    reason = "not enough footage of the dish after the camera logged it"
+    def find(*_args, **_kw):
+        return reason
+
+    proofs.run_once(find, now=first)
+    row = store.conn.execute("SELECT status,data FROM proofs WHERE obligation_id=?", (oid,)).fetchone()
+    assert row["status"] == "waiting" and json.loads(row["data"])["reason"] == reason
+    later = logged + timedelta(minutes=16)
+    assert proofs.candidate(later) is None
+    media.save_snapshot(oid, jpeg((95, 95, 95)), LATE, at=later, capture={"box": BOX})
+    assert proofs.run_once(find, now=later) == oid
+    assert store.conn.execute("SELECT status FROM proofs WHERE obligation_id=?", (oid,)).fetchone()[0] == "untraced"
+
+
+def test_only_eligible_legacy_gap_failures_get_one_new_attempt(store, media):
+    from wash_dishes.putdown import JOURNAL_ARRIVAL_GAP
+
+    worker = Proofs(store.root, store, media, review=True)
+    ids = [late_dish(store, media)["id"] for _ in range(4)]
+    for oid, status, reason in zip(ids, ["untraced", "untraced", "vetoed", "untraced"],
+                                   [JOURNAL_ARRIVAL_GAP, "dish was washed", JOURNAL_ARRIVAL_GAP, JOURNAL_ARRIVAL_GAP]):
+        with store.conn:
+            store.conn.execute("INSERT INTO proofs VALUES(?,?,?,?)",
+                               (oid, status, stamp(), json.dumps({"reason": reason, "gap_search_checked": True})))
+    seen(store, ids[3], 60)
+    assert worker.progress()["checking"] == 1
+    assert worker.run_once(lambda *_a, **_kw: JOURNAL_ARRIVAL_GAP) == ids[0]
+    assert Proofs(store.root, store, media, review=True).candidate() is None
+
+
+def test_prior_file_boundary_rejection_gets_one_automatic_retry(store, media):
+    reason = "the recording has a gap while tracing the dish backwards"
+    worker = Proofs(store.root, store, media, review=True)
+    oid = late_dish(store, media)["id"]
+    with store.conn:
+        store.conn.execute("INSERT INTO proofs VALUES(?,?,?,?)", (
+            oid, "untraced", stamp(), json.dumps({"reason": reason, "gap_search_checked": True, "stored_checked": True}),
+        ))
+    assert worker.progress()["checking"] == 1
+    assert worker.run_once(lambda *_a, **_kw: reason) == oid
+    assert Proofs(store.root, store, media, review=True).candidate() is None
+
+
+def test_old_alternate_search_gets_a_recorded_replay_attempt(store, media):
+    from wash_dishes.putdown import NO_ARRIVAL_VIEWS
+
+    worker = Proofs(store.root, store, media, review=True)
+    oid = late_dish(store, media)["id"]
+    with store.conn:
+        store.conn.execute("INSERT INTO proofs VALUES(?,?,?,?)", (
+            oid, "searching", stamp(), json.dumps({"reason": NO_ARRIVAL_VIEWS, "box": BOX, "cursor": 100, "floor": 1}),
+        ))
+
+    assert worker.run_once(found) == oid
+    assert store.conn.execute("SELECT status FROM proofs WHERE obligation_id=?", (oid,)).fetchone()[0] == "review"
+
+
 def test_dishes_without_a_visible_put_down_are_never_shown_or_retried(store, media):
     proofs = Proofs(store.root, store, media)
     untraced, nobody = late_dish(store, media), late_dish(store, media)
@@ -226,7 +292,8 @@ def test_items_contract_and_batched_identity_basis(store, media):
     [shown] = proofs.items()
     assert calls == [[item['id']]]
     assert set(shown) == {'id', 'dish', 'location', 'put_down_at', 'late_at', 'resident_id', 'resident_name',
-                          'guess_id', 'guess_name', 'image_url', 'guess_basis'}
+                          'guess_id', 'guess_name', 'image_url', 'guess_basis', 'claims'}
+    assert [claim['kind'] for claim in shown['claims']] == ['before', 'context', 'presence', 'late']
     assert shown['guess_basis'] == 'same outfit as earlier'
     from wash_dishes.collage import VERSION
     assert shown['image_url'].endswith(f'.{VERSION}')
@@ -539,7 +606,8 @@ def footage(*times, asked=None):
     def moments(box, t0, t1):
         if asked is not None:
             asked.append((t0, t1))
-        return [{"at": t0 + dt, "person_box": [0.1 * i, 0.1, 0.2, 0.5], "jpeg": jpeg((60, 60 + 20 * i, 60))}
+        return [{"at": t0 + dt, "person_box": [0.1 * i, 0.1, 0.2, 0.5], "jpeg": jpeg((90, 90, 90)),
+                 "track": (1, 1, 0), "item_span": [t0, t1]}
                 for i, dt in enumerate(times)]
     return moments
 
@@ -549,7 +617,8 @@ def test_held_proofs_need_two_pictures_of_someone_using_the_dish(store, media):
     proofs = Proofs(store.root, store, media, review=True)
     used, moved, nobody = late_dish(store, media), late_dish(store, media), late_dish(store, media)
     for _ in range(3):
-        proofs.run_once(found)
+        oid = proofs.run_once(found)
+        (proofs.dir / str(oid) / 'left.jpg').write_bytes(jpeg((90, 90, 90)))
     assert proofs.items() == []
     assert len(proofs.out_items()) == 3
     store.set_suggestion(used["id"], store.add_resident("Casey")["id"], 0.5)
@@ -605,3 +674,59 @@ def test_head_score_matches_a_logistic_model():
     head = {"mean": [1.0, 0.0], "scale": [2.0, 1.0], "coef": [1.0, -1.0], "intercept": 0.5}
     # z = [(3-1)/2, (1-0)/1] = [1, 1]; logit = 1 - 1 + 0.5
     assert abs(head_score(head, [3.0, 1.0]) - 1 / (1 + 2.718281828459045 ** -0.5)) < 1e-9
+
+
+@pytest.mark.parametrize('variant,uses_originals', [
+    ('valid', True), ('wrong_dish', False), ('expired', False), ('checker_rejects', False), ('primary_ready', False),
+])
+def test_original_inventory_frames_can_reopen_a_retained_failed_arrival(store, media, variant, uses_originals):
+    from wash_dishes.proof_review import review
+    from wash_dishes.putdown import UNSTABLE_ARRIVAL
+    from wash_dishes.store import parse_stamp
+
+    proofs = Proofs(store.root, store, media, review=True)
+    item = late_dish(store, media)
+    oid = item['id']
+    logged = parse_stamp(item['created_at'])
+    for label, stage, kind, seconds, colour in [
+        ('Before it was put down', 'before', 'expected_position', -75, 50),
+        ('Person near this dish; handling is unverified', 'using', 'candidate_item', -35, 100),
+        ('Dish left unattended', 'leaving', 'candidate_item', 0, 150),
+    ]:
+        box = [.7,.7,.1,.1] if variant == 'wrong_dish' and stage == 'using' else BOX
+        eid = media.save_snapshot(oid, jpeg((colour,20,20)), label, at=logged+timedelta(seconds=seconds),
+                                  capture={'stage':stage, 'box_kind':kind, 'box':box})
+        if variant == 'expired' and stage == 'using':
+            with store.conn:
+                store.conn.execute('update evidence set expired=1 where id=?', (eid,))
+    with store.conn:
+        store.conn.execute("insert into proofs values(?,'untraced',?,?)", (oid, stamp(), json.dumps({'reason':UNSTABLE_ARRIVAL})))
+    calls = []
+    def find(*args, **kwargs):
+        calls.append('finder')
+        if variant == 'primary_ready':
+            return found(*args, **kwargs) | {'method': 'journal'}
+        return UNSTABLE_ARRIVAL
+    def check(_, panels, late, box, late_box):
+        assert late.startswith(b'\xff\xd8') and box == late_box == BOX
+        calls.append('exact check')
+        return 'dish already there in the before picture' if variant == 'checker_rejects' else {}
+    assert proofs.run_once(find, check=check) == oid
+    row = store.conn.execute('select status,data from proofs where obligation_id=?', (oid,)).fetchone()
+    if variant == 'primary_ready':
+        assert calls == ['finder','exact check'] and row['status'] == 'review'
+        assert json.loads(row['data'])['method'] == 'journal'
+    elif uses_originals:
+        assert calls == ['finder','exact check'] and row['status'] == 'review'
+        data = json.loads(row['data'])
+        assert data['method'] == 'saved_inventory' and data['left_at'] == logged.timestamp()
+        assert proofs.items() == []
+        # A different, shorter visit cannot inherit the original after-deadline photo.
+        def brief_visit(box, first, last):
+            return [frame | {'item_span': [first, logged.timestamp() + 1]}
+                    for frame in footage(5, 12)(box, first, last)]
+        assert review(store.root, store, FakeJudge(), brief_visit)[0]['status'] == 'vetoed'
+        assert not proofs.items()
+    else:
+        assert calls == (['finder','exact check'] if variant=='checker_rejects' else ['finder'])
+        assert row['status'] == 'untraced' and proofs.candidate() is None

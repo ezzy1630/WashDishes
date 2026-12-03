@@ -16,7 +16,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from math import isfinite
+from math import hypot, isfinite
 from typing import Any, Callable
 
 from .alignment import shift_box
@@ -47,6 +47,8 @@ KEEP_SCORE = 0.2
 # A dish picked up and put down elsewhere within this time is the same dish.
 MOVE_WINDOW = CARRY_WINDOW
 ASSOCIATION_WINDOW = timedelta(seconds=90)
+TRANSFER_FRAME_GAP = timedelta(seconds=2)
+TRANSFER_APPEARANCE_DISTANCE = .3
 SEEN_INTERVAL = 60
 # After a gap the detector can miss a dish that never moved (glasses on the table, 2026-10-12), so a
 # saved dish not found on the first look is re-checked every SEEN_INTERVAL and only flagged as gone
@@ -78,6 +80,13 @@ def appearance(image: Any, box: list[float]) -> Any:
     grey = cv2.resize(grey, (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
     grey = cv2.GaussianBlur(grey, (3, 3), 0)
     return (grey-grey.mean()) / (float(grey.std())+5)
+
+
+def same_appearance(reference: list, image: Any, box: list[float], limit: float) -> bool:
+    import numpy as np
+
+    patch = appearance(image, box) if image is not None else None
+    return patch is not None and float(np.abs(patch - np.asarray(reference)).mean()) < limit
 
 
 def texture(image: Any, box: list[float]) -> Any:
@@ -254,6 +263,9 @@ class Inventory:
         self.zones: dict[str, Zone] = {}
         self.in_hand: list[dict] = []
         self.sink_visits: dict[Any, list[dict]] = {}
+        self.transfer_tracks: dict[str, dict] = {}
+        self.transfer_arrivals: dict[str, dict] = {}
+        self.transfer_ambiguous: dict[str, datetime] = {}
         self.return_candidates: deque[dict] = deque(maxlen=128)
         # Working frames; localized handling originals are also journaled immediately.
         self.evidence: dict[str, dict] = {}
@@ -284,8 +296,12 @@ class Inventory:
         """After a gap, every area is checked against the saved inventory before anything new is believed."""
         self.generation = None
         self.zones.clear()
-        self.in_hand.clear()
         self.sink_visits.clear()
+        self.transfer_tracks.clear()
+        self.transfer_arrivals.clear()
+        self.transfer_ambiguous.clear()
+        self.items.update((e["item"]["key"], e["item"]) for e in self.in_hand if e["item"].get("sink_tracked"))
+        self.in_hand.clear()
         self.return_candidates.clear()
         self.evidence.clear()
 
@@ -297,12 +313,18 @@ class Inventory:
                 item['appearance_box'] = shift_box(item['appearance_box'], dx, dy)
             if item.get('identity_anchor'):
                 item['identity_anchor']['box'] = shift_box(item['identity_anchor']['box'], dx, dy)
+        self.transfer_tracks.clear()
+        self.transfer_arrivals.clear()
         for zone in self.zones.values():
             zone.baseline = zone.previous = None
         self._save()
 
+    def _scene(self) -> list[dict]:
+        # The last observed sink position survives even if tracking stops mid-pickup.
+        return [*self.items.values(), *(e["item"] for e in self.in_hand if e["item"].get("sink_tracked"))]
+
     def _save(self) -> None:
-        self.store.save_scene(list(self.items.values()))
+        self.store.save_scene(self._scene())
 
     def listing(self) -> list[dict]:
         return [dict(item) for item in self.items.values() if not item.get("ignored") and not item.get("unseen_since")
@@ -329,10 +351,27 @@ class Inventory:
             self.generation = generation
             self.watching_since = observed_at
             self.store.mark_watching(observed_at)
+            for item in self.items.values():
+                if item.get("sink_tracked"):
+                    item.pop("stationary_seen_at", None)
+                    item.setdefault("unseen_since", stamp(observed_at))
+                    self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
         # Correct saved inventory after a zone edit without inventing physical
         # movement, changing ownership, or opening another incident.
         relocated = False
         for item in self.items.values():
+            if item.get("sink_tracked"):
+                # A zone edit does not move a dish. A disappeared zone leaves its last
+                # observed name intact and disables geometric matching there.
+                current = next((a for a in areas if a["id"] == item["area_id"] and a["role"] == item["role"]), None)
+                if current is None or (area_for(item["box"], areas) or {}).get("id") != item["area_id"]:
+                    item.setdefault("unseen_since", stamp(observed_at))
+                    self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
+                elif item.get("area_name") != current["name"]:
+                    item["area_name"] = current["name"]
+                    self.store.rename_tracked_location(item["obligation_id"], current["id"], current["name"])
+                    relocated = True
+                continue
             area = area_for(item["box"], areas)
             if area and (item["area_id"], item["role"]) != (area["id"], area["role"]):
                 item.update(area_id=area["id"], role=area["role"])
@@ -353,6 +392,15 @@ class Inventory:
             handling_detections = merge_detections([*handling_detections, *detect(handling_area)])
             self.handling_checked[handling_area['id']] = observed_at
             self.next_handling_check = observed_at + timedelta(seconds=5)
+        self._observe_transfers(handling_detections, people, image, jpeg, areas, observed_at)
+        self._keep_transfer_arrivals(areas, observed_at)
+        for item in self.items.values():
+            if (item.get("sink_tracked") and not item.get("unseen_since")
+                    and any(overlap(item["box"], p["box"]) >= .6 for p in people)
+                    and not any(d["kind"] != "person" and d.get("score", 0) >= KEEP_SCORE
+                                and self._matches_tracked_location(item, d, image) for d in handling_detections)):
+                item["unseen_since"] = stamp(observed_at)
+                self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
         # Journal person IDs survive brief dish occlusion. Keep only uniquely observed
         # sink visits; proximity is used for abstention, never for ownership or a clean label.
         self.sink_visits = {k: v for k, v in self.sink_visits.items() if observed_at-v[-1]['end'] <= timedelta(minutes=30)}
@@ -440,11 +488,158 @@ class Inventory:
         self._capture_due(jpeg, observed_at, detect)
         self._forget_in_hand(observed_at)
 
+    @staticmethod
+    def _matches_tracked_location(item: dict, detection: dict, image: Any) -> bool:
+        return (same_dish_family(item["kind"], detection["kind"])
+                and box_iou(item["box"], detection["box"]) >= .55 and item.get("appearance") is not None
+                and same_appearance(item["appearance"], image, detection["box"], TRANSFER_APPEARANCE_DISTANCE))
+
+    def _observe_transfers(self, detections: list[dict], people: list[dict], image: Any, jpeg: bytes,
+                           areas: list[dict], at: datetime) -> None:
+        """Follow the dish itself across adjacent pictures while the destination is busy."""
+        self.transfer_tracks = {k: r for k, r in self.transfer_tracks.items() if at-r["at"] <= TRANSFER_FRAME_GAP}
+        self.transfer_arrivals = {k: r for k, r in self.transfer_arrivals.items() if at-r["at"] <= ASSOCIATION_WINDOW}
+        self.transfer_ambiguous = {k: t for k, t in self.transfer_ambiguous.items() if at-t <= ASSOCIATION_WINDOW}
+        if not people or not any(a["role"] == "sink" for a in areas):
+            self.transfer_tracks.clear()
+            return
+        dishes = [d for d in detections if d["kind"] != "person" and d.get("score", 0) >= START_SCORE]
+        for item in self.items.values():
+            key = item["key"]
+            if (not item.get("obligation_id") or item.get("ignored") or item.get("verification_pending")
+                    or item.get("clean_return") or item.get("appearance") is None or key in self.transfer_ambiguous
+                    or item["role"] not in ("dirty", "sink")):
+                continue
+            previous = self.transfer_tracks.get(key)
+            if previous is None and item.get("unseen_since"):
+                continue
+            box = previous["box"] if previous else item["box"]
+            nearby = [
+                d for d in dishes if same_dish_family(item["kind"], d["kind"])
+                and .55 <= d["box"][2]*d["box"][3] / (box[2]*box[3]) <= 1.8
+                and hypot(d["box"][0]-box[0], d["box"][1]-box[1]) <= .8 * max(box[2:])
+                and (previous or box_iou(d["box"], box) >= .65)
+            ]
+            if not nearby:
+                self.transfer_tracks.pop(key, None)
+                continue
+            detection = nearby[0]
+            box = detection["box"]
+            handlers = [p for p in people if overlap(box, p["box"]) >= .6]
+            if len(nearby) != 1 or len(handlers) > 1:
+                self.transfer_ambiguous[key] = at
+                self.transfer_tracks.pop(key, None)
+                self.transfer_arrivals.pop(key, None)
+                continue
+            if not handlers or handlers[0].get("track_id") is None:
+                self.transfer_tracks.pop(key, None)
+                continue
+            track = handlers[0]["track_id"]
+            area = area_for(box, areas)
+            if previous and previous["track"] != track:
+                self.transfer_tracks.pop(key, None)
+                continue
+            reference = previous["appearance"] if previous else item["appearance"]
+            if not same_appearance(reference, image, box, TRANSFER_APPEARANCE_DISTANCE):
+                self.transfer_tracks.pop(key, None)
+                continue
+            if not previous and (area or {}).get("id") != item["area_id"]:
+                continue
+            if any(other["key"] != key and same_dish_family(other["kind"], detection["kind"])
+                   and box_iou(box, other["box"]) >= .35 for other in self.items.values()):
+                self.transfer_ambiguous[key] = at
+                self.transfer_tracks.pop(key, None)
+                self.transfer_arrivals.pop(key, None)
+                continue
+            moved = previous and hypot(box[0]-previous["box"][0], box[1]-previous["box"][1]) >= .15 * max(box[2:])
+            steps = previous["steps"] + int(bool(moved)) if previous else 0
+            self.transfer_tracks[key] = {"box": box, "at": at, "track": track, "steps": steps,
+                                         "appearance": appearance(image, box).round(3).tolist()}
+            if area and area["id"] == item["area_id"]:
+                self.transfer_arrivals.pop(key, None)
+            elif (steps >= 2 and area and (area["role"] == "sink" or item.get("sink_tracked"))
+                  and covered_fraction(box, area) >= .65
+                  and hypot(box[0]-item["box"][0], box[1]-item["box"][1]) >= .65 * max(box[2:])):
+                self.transfer_arrivals[key] = {**self.transfer_tracks[key], "area": area, "jpeg": jpeg}
+
+    def _keep_transfer_arrivals(self, areas: list[dict], at: datetime, *, settled: list[dict] | tuple = (),
+                                image: Any = None, jpeg: bytes | None = None) -> None:
+        for entry in self.in_hand[:]:
+            item = entry["item"]
+            key = item["key"]
+            arrival = self.transfer_arrivals.get(key)
+            if not arrival or arrival["area"] not in areas or abs(at-arrival["at"]) > ASSOCIATION_WINDOW:
+                continue
+            area = arrival["area"]
+            if area["role"] in ("clean", "storage") and not arrival.get("visible"):
+                # Carrying an object past the rack is not evidence that it was put there.
+                matches = [d for d in settled if (area_for(d["box"], areas) or {}).get("id") == area["id"]
+                           and self._matches_tracked_location(arrival | {"kind": item["kind"]}, d, image)]
+                if len(matches) != 1:
+                    continue
+                box = matches[0]["box"]
+                arrival.update(box=box, at=at, jpeg=jpeg, appearance=appearance(image, box).round(3).tolist(),
+                               visible=True)
+            self._keep_tracked_move(entry, area, arrival["box"], None, arrival["jpeg"], arrival["at"],
+                                    visible=bool(arrival.get("visible")), remembered=arrival["appearance"])
+            self.in_hand.remove(entry)
+            self.transfer_arrivals.pop(key)
+            self.transfer_tracks.pop(key, None)
+
+    def _keep_tracked_move(self, entry: dict, area: dict, box: list[float], image: Any, jpeg: bytes,
+                           at: datetime, *, visible: bool, remembered: list | None = None) -> None:
+        item = entry["item"].copy()
+        origin = entry["from"]
+        oid = item["obligation_id"]
+        record = self.store.obligation(oid)
+        if record["archived_at"] or record["lifecycle"] not in ("open", "disputed"):
+            return
+        item.update(area_id=area["id"], area_name=area["name"], role=area["role"], box=list(box),
+                    last_seen_at=stamp(at), sink_tracked=True)
+        item.pop("identity_anchor", None)
+        item.pop("stationary_seen_at", None)
+        item.pop("unseen_since", None)
+        self._remember(item, image)
+        if remembered is not None:
+            item.update(appearance=remembered, appearance_box=list(box))
+        if not visible:
+            item["unseen_since"] = stamp(at)
+        capture = {"stage": "movement", "from_area_id": origin["id"], "area_id": area["id"],
+                   "box": list(box), "box_kind": "candidate_item"}
+        label = (f"Possible clean destination: {area['name']}; washing unverified"
+                 if area["role"] in ("clean", "storage") else f"Dish last seen at {area['name']} during a move")
+        # A saved JPEG can outlive an interrupted DB update. Reuse it on the same observation.
+        evidence_id = next((e["id"] for e in record["evidence"]
+                            if e["created_at"] == stamp(at) and e["capture"] == capture and not e["expired"]), None)
+        if evidence_id is None:
+            evidence_id = self.media.save_snapshot(oid, jpeg, label, at=at, capture=capture)
+        if self.store.record_tracked_move(oid, origin, area, at=at, visibility="visible" if visible else "last_seen",
+                                          evidence_id=evidence_id,
+                                          scene=[*(i for i in self._scene() if i["key"] != item["key"]), item]):
+            self.items[item["key"]] = item
+            self.evidence.pop(item["key"], None)
+            if zone := self.zones.get(area["id"]):
+                self._log("added", zone, item["kind"], at)
+            if visible:
+                self._record_seen(item, jpeg, at)
+
     def _record_seen(self, item: dict, jpeg: bytes, observed_at: datetime) -> None:
         """Only a matched detection can refresh presence or support deadline evidence."""
         if not item.get("obligation_id") or item.get("ignored") or item.get('verification_pending') or item.get('clean_return') or item["role"] not in ("dirty", "sink"):
             return
         record = self.store.obligation(item["obligation_id"], now=observed_at)
+        if item.get("sink_tracked"):
+            item["stationary_seen_at"] = stamp(observed_at)
+            evidence_id = None
+            if (item["role"] == "sink" and record["lifecycle"] in ("open", "disputed")
+                    and not record["archived_at"] and observed_at >= parse_stamp(record["followup_at"])
+                    and not any(e["capture"].get("stage") == "sink_observation" and not e["expired"]
+                                for e in record["evidence"])):
+                evidence_id = self.media.save_snapshot(
+                    record["id"], jpeg, "Matching dish visible in the sink; washing unverified", at=observed_at,
+                    capture={"stage": "sink_observation", "box": item["box"], "area_id": item["area_id"]})
+            self.store.tracked_visibility(record["id"], "visible", at=observed_at, evidence_id=evidence_id)
+            return
         self.store.record_seen(item["obligation_id"], observed_at)
         late = [parse_stamp(e["created_at"]) for e in record["evidence"]
                 if (e["capture"].get("stage") == "later" or e["label"].startswith("Matching dish still visible after the deadline"))
@@ -473,7 +668,8 @@ class Inventory:
         self.next_due_check = observed_at + timedelta(seconds=5)
         due = {}
         for item in self.items.values():
-            if not item.get('obligation_id') or item.get('ignored') or item.get('unseen_since') or item['role'] not in ('dirty', 'sink'):
+            if (not item.get('obligation_id') or item.get('ignored') or item.get('unseen_since') or item.get('sink_tracked')
+                    or item["key"] in self.transfer_arrivals or item['role'] not in ('dirty', 'sink')):
                 continue
             if item.get('followup_at') and (item.get('followup_saved_at') == item['followup_at'] or observed_at < parse_stamp(item['followup_at'])):
                 continue
@@ -499,7 +695,8 @@ class Inventory:
                 self._record_seen(item, jpeg, observed_at)
 
     def _items_in(self, zone: Zone) -> list[dict]:
-        return [item for item in self.items.values() if item["area_id"] == zone.area["id"]]
+        return [item for item in self.items.values() if item["area_id"] == zone.area["id"]
+                and (not item.get("sink_tracked") or item["role"] == zone.area["role"])]
 
     def _settle(self, zones: list[Zone], image: Any, jpeg: bytes, areas: list[dict], observed_at: datetime,
                 detect: Callable, textures: dict) -> None:
@@ -537,11 +734,14 @@ class Inventory:
             elif mask is None or mask.mean() > LIGHTING_CHANGED:
                 self._refresh(zone, here)
             else:
-                arrivals.extend((zone, d) for d in self._compare(zone, here, mask, observed_at, image=image))
+                arrivals.extend((zone, d) for d in self._compare(zone, here, mask, observed_at, image=image, jpeg=jpeg))
         # Register every pickup before matching arrivals. Area configuration order must
         # not decide whether a sink-to-rack transfer keeps the dish's history.
+        self._keep_transfer_arrivals(areas, observed_at, settled=found, image=image, jpeg=jpeg)
         for zone, detection in arrivals:
-            self._put_down(zone, detection, observed_at, jpeg, image)
+            if not any(i.get("sink_tracked") and box_iou(i["box"], detection["box"]) >= .35
+                       for i in self._items_in(zone)):
+                self._put_down(zone, detection, observed_at, jpeg, image)
         for zone, _ in work:
             zone.visitors.clear()
         self._save()
@@ -564,6 +764,13 @@ class Inventory:
             self._sync_review(item)
             self._record_seen(item, jpeg, observed_at)
         for item in missing:
+            if item["key"] in self.transfer_arrivals and not self._unchanged(item, image):
+                self._pick_up(zone, item, observed_at)
+                continue
+            if item.get("sink_tracked"):
+                item.setdefault("unseen_since", stamp(observed_at))
+                self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
+                continue
             if self._unchanged(item, image):
                 item.pop('unseen_since', None)
                 continue
@@ -582,12 +789,29 @@ class Inventory:
                 continue
             if item.get("obligation_id") and not self.store.close_unclaimed(item["obligation_id"], at=observed_at):
                 if self.watching_since and parse_stamp(item["last_seen_at"]) >= self.watching_since:
-                    self.store.note_gone(item["obligation_id"], zone.area["name"])
+                    self.store.note_gone(item["obligation_id"], zone.area["name"], first_missing=since,
+                                         checked_at=observed_at, box=item["box"], area_id=zone.area["id"],
+                                         areas=[current.area for current in self.zones.values()])
                 else:
                     # It may have sat out unseen through the gap; only a person can say.
                     self.store.note_missing(item["obligation_id"], zone.area["name"])
             del self.items[item["key"]]
         for detection in extra:
+            carried_here = [e for e in self.in_hand if e["item"].get("sink_tracked")
+                            and e["from"]["id"] == zone.area["id"]
+                            and same_dish_family(e["item"]["kind"], detection["kind"])
+                            and box_iou(e["item"]["box"], detection["box"]) >= .3]
+            if carried_here:
+                # A recheck can see a tracked dish return before any new settled visit.
+                if (len(carried_here) == 1 and observed_at-carried_here[0]["at"] <= ASSOCIATION_WINDOW
+                        and self._matches_tracked_location(carried_here[0]["item"], detection, image)):
+                    source = self._same_spot(zone, detection, observed_at, image)
+                    if source:
+                        self._put_down(zone, detection, observed_at, jpeg, image, source=source)
+                continue
+            if any(a["area"]["id"] == zone.area["id"] and box_iou(a["box"], detection["box"]) >= .3
+                   for a in self.transfer_arrivals.values()):
+                continue  # The source area still needs to settle before this can become a move.
             if any(box_iou(detection['box'], old['box']) >= .3 for old in missing):
                 continue  # An ambiguous match does not establish a second dish.
             if detection["score"] >= START_SCORE:
@@ -604,6 +828,11 @@ class Inventory:
         """
         items = self._items_in(zone)
         pairs, missing, extra = pair(items, detections)
+        for item, detection in pairs[:]:
+            if item.get("sink_tracked") and not self._matches_tracked_location(item, detection, image):
+                pairs.remove((item, detection))
+                missing.append(item)
+                extra.append(detection)
         if image is None:
             return pairs, missing, extra
         import numpy as np
@@ -613,7 +842,7 @@ class Inventory:
             eligible = []
             for item in items:
                 anchor = item.get('identity_anchor')
-                if (not item.get('obligation_id') or item.get('ignored') or not anchor
+                if (not item.get('obligation_id') or item.get('ignored') or item.get('sink_tracked') or not anchor
                         or not same_dish_family(item['kind'], detection['kind'])
                         or not timedelta(0) <= observed_at-parse_stamp(anchor['at']) <= MOVE_WINDOW):
                     continue
@@ -662,14 +891,15 @@ class Inventory:
         """The light or the view changed: follow dishes that are clearly still there, believe nothing new."""
         pairs, _, _ = pair(self._items_in(zone), detections)
         for item, detection in pairs:
-            item["box"] = detection["box"]
+            if not item.get("sink_tracked"):
+                item["box"] = detection["box"]
 
-    def _compare(self, zone: Zone, detections: list[dict], mask: Any, observed_at: datetime, *, image: Any = None) -> list[dict]:
+    def _compare(self, zone: Zone, detections: list[dict], mask: Any, observed_at: datetime, *, image: Any = None, jpeg: bytes | None = None) -> list[dict]:
         existing = self._items_in(zone)
         for item in existing:
             # A physical change in a long-empty background spot can be a new dish.
             # Keep ordinary periodic rechecks quiet, but do not absorb this arrival.
-            if ((item.get('background') or item.get('ignored')) and item.get('unseen_since')
+            if (not item.get('sink_tracked') and (item.get('background') or item.get('ignored')) and item.get('unseen_since')
                     and observed_at - parse_stamp(item['unseen_since']) >= UNSEEN_GRACE
                     and self._touched(zone, mask, item['box']) >= TOUCHED):
                 if item.get('obligation_id'):
@@ -683,7 +913,21 @@ class Inventory:
             self._update(item, detection, observed_at)
             self._remember(item, image)
             self._sync_review(item)
+            if item.get("sink_tracked") and jpeg:
+                self._record_seen(item, jpeg, observed_at)
         for item in missing:
+            if item.get("sink_tracked"):
+                stationary_seen = item.get("stationary_seen_at")
+                recently_visible = (stationary_seen is not None
+                                    and observed_at - parse_stamp(stationary_seen) <= ASSOCIATION_WINDOW)
+                if (item["key"] in self.transfer_arrivals or (
+                        recently_visible and self._touched(zone, mask, item["box"]) >= TOUCHED
+                        and not self._unchanged(item, image))):
+                    self._pick_up(zone, item, observed_at)
+                else:
+                    item.setdefault("unseen_since", stamp(observed_at))
+                    self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
+                continue
             if any(box_iou(item['box'], d['box']) >= .3 for d in extra):
                 continue
             if self._touched(zone, mask, item["box"]) >= TOUCHED and not self._unchanged(item, image):
@@ -784,13 +1028,17 @@ class Inventory:
         self._log("removed", zone, item["kind"], observed_at, item.get("dish_score"))
         handler = self._handler(zone, item["box"], item['kind'])
         self.in_hand.append({"item": item, "at": observed_at, "from": zone.area, "handler": handler})
+        if item.get("sink_tracked"):
+            item.setdefault("unseen_since", stamp(observed_at))
+            self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
         if item.get("obligation_id"):
             with self.store.lock, self.store.conn:
                 self.store._event(item["obligation_id"], "dish_picked_up", f"{item['kind'].title()} picked up from {zone.area['name']}", at=observed_at)
 
-    def _put_down(self, zone: Zone, detection: dict, observed_at: datetime, jpeg: bytes, image: Any = None) -> None:
+    def _put_down(self, zone: Zone, detection: dict, observed_at: datetime, jpeg: bytes, image: Any = None,
+                  *, source: dict | None = None) -> None:
         handler = self._handler(zone, detection["box"], detection['kind'])
-        source = self._same_spot(zone, detection, observed_at, image) or self._carried(detection, handler, observed_at)
+        source = source or self._same_spot(zone, detection, observed_at, image) or self._carried(zone, detection, handler, observed_at, image)
         if source is None:
             # Only a brand-new box gets a second look; a dish seen being carried here is already known.
             verdict = self._verify_new(image, detection['box'])
@@ -801,23 +1049,34 @@ class Inventory:
             self._add(zone, detection, observed_at, jpeg, placed_at=zone.active_at or observed_at, handler=handler, verdict=verdict, image=image)
             return
         item, origin = source["item"], source["from"]
+        linked = self.store.obligation(item["obligation_id"]) if item.get("obligation_id") else None
+        if (linked and not linked["archived_at"] and linked["lifecycle"] in ("open", "disputed")
+                and not source.get("same_spot") and (item.get("sink_tracked") or zone.area["role"] == "sink")):
+            try:
+                self._keep_tracked_move(source, zone.area, detection["box"], image, jpeg, observed_at, visible=True)
+            except Exception:
+                self.in_hand.append(source)
+                raise
+            return
         self.items[item["key"]] = item
         item.update(area_id=zone.area["id"], role=zone.area["role"], box=detection["box"], last_seen_at=stamp(observed_at))
         if not source.get('same_spot'):
             item.pop('background', None)
         self.evidence.pop(item["key"], None)
-        linked = self.store.obligation(item["obligation_id"]) if item.get("obligation_id") else None
         self._sync_review(item, linked)
         if item.get('human_not_dish'):
             return
         self._log("added", zone, detection["kind"], observed_at)
-        if linked and linked["lifecycle"] in ("resolved", "dismissed", "cleared"):
+        if linked and (linked["lifecycle"] in ("resolved", "dismissed", "cleared") or linked["archived_at"]):
             item["obligation_id"], linked = None, None
+            item.pop("sink_tracked", None)
         if source.get('same_spot'):
             self._update(item, detection, observed_at)
             self._remember(item, image)
             if linked:
                 self.store.event('dish_relinked', 'Same dish recovered at its previous spot after a short occlusion', linked['id'])
+                if item.get("sink_tracked"):
+                    self._record_seen(item, jpeg, observed_at)
             return
         if self._rinsed_return(source, handler, detection, observed_at, image) and linked is None:
             # This is an abstention about dirty state, not a claim that washing was complete.
@@ -982,7 +1241,7 @@ class Inventory:
                    and len(self._handling_dishes(v, item.get('appearance_box', item['box']), item['kind'])) == 1]
         return len(samples) >= 2 and max(v['at'] for v in samples)-min(v['at'] for v in samples) >= timedelta(seconds=4)
 
-    def _carried(self, detection: dict, handler: dict | None, observed_at: datetime) -> dict | None:
+    def _carried(self, zone: Zone, detection: dict, handler: dict | None, observed_at: datetime, image: Any) -> dict | None:
         """A short, unambiguous transfer by the same observed handler; kind alone is insufficient."""
         if not handler or handler.get('track') is None:
             return None
@@ -993,6 +1252,15 @@ class Inventory:
         if len(candidates) != 1:
             return None
         chosen = candidates[0]
+        item = chosen["item"]
+        if item.get("sink_tracked") or zone.area["role"] == "sink":
+            if (item["key"] in self.transfer_ambiguous or not item.get("appearance")
+                    or not same_appearance(item["appearance"], image, detection["box"], TRANSFER_APPEARANCE_DISTANCE)
+                    or not .55 <= detection["box"][2]*detection["box"][3] / (item["box"][2]*item["box"][3]) <= 1.8
+                    or any(i["key"] != item["key"] and same_dish_family(i["kind"], item["kind"])
+                           and overlap(i["box"], handler["box"]) >= .5
+                           for i in self.items.values())):
+                return None
         self.in_hand.remove(chosen)
         return chosen
 
@@ -1035,8 +1303,11 @@ class Inventory:
         gone = [e for e in self.in_hand if observed_at - e["at"] > MOVE_WINDOW]
         self.in_hand = [e for e in self.in_hand if observed_at - e["at"] <= MOVE_WINDOW]
         for entry in gone:
-            if entry["item"].get("obligation_id"):
-                self.store.close_unclaimed(entry["item"]["obligation_id"], at=observed_at)
+            item = entry["item"]
+            if item.get("sink_tracked"):
+                self.items[item["key"]] = item
+            elif item.get("obligation_id"):
+                self.store.close_unclaimed(item["obligation_id"], at=observed_at)
 
     # Open items
 

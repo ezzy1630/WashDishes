@@ -108,35 +108,14 @@ test("site consumes excluded verdict history and allows operator attribution", (
   );
 });
 
-import { personalCopy } from "../house-site/js/pages/league-copy.js";
 import { pendingAnswers } from "../house-site/js/answers.js";
 
-test("personal status follows the authoritative pick and current duty, never rank order", () => {
+test("next week's pick follows the authoritative pick, never rank order", () => {
   const data = week(payload(chosen));
-  assert.match(personalCopy(data, 1).title, /on track/);
-  assert.equal(personalCopy(data, 1).points, 99);
-  assert.match(
-    personalCopy(
-      {
-        ...data,
-        pick: { ...chosen, state: "tie", resident_id: null, name: null },
-      },
-      1,
-    ).title,
-    /99 points/,
-  );
-  assert.match(
-    personalCopy(
-      {
-        ...data,
-        pick: { ...chosen, state: "tie", resident_id: null, name: null },
-        on_duty: { resident_id: 1, name: "Theo" },
-      },
-      1,
-    ).title,
-    /on kitchen/,
-  );
-  assert.match(personalCopy(data, 2).title, /no points/);
+  assert.match(pickCopy(data).title, /on track/);
+  const tie = { ...data, pick: { ...chosen, state: "tie", resident_id: null, name: null } };
+  assert.match(pickCopy(tie).title, /tie/);
+  assert.match(pickCopy({ ...data, pick: { ...chosen, state: "disabled", resident_id: null, name: null } }).title, /paused/);
 });
 
 test("Undo cancels an unsent name without changing the server; flush saves once", async () => {

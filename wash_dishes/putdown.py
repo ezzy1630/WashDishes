@@ -12,7 +12,6 @@ threshold, keeps day/night lighting and contrasty counters from reading as a per
 from __future__ import annotations
 
 import math
-import os
 import re
 import subprocess
 import time
@@ -23,9 +22,13 @@ from functools import lru_cache
 from pathlib import Path
 
 from .journal import Journal
+from .tracing import retained_segments
+from .video_frames import passthrough_option, source_frame_filter, timestamped_jpegs
 from .vision import box_iou
 
+UNSTABLE_ARRIVAL = "the dish's appearance changes too often to establish its arrival"
 PRESENT_MINUTES = 15      # how long after logging the dish's look is sampled
+INSUFFICIENT_PRESENT = "not enough footage of the dish after the camera logged it"
 DENSE_MINUTES = 45        # searched every 30 s back from logging, then every 2 min
 SEARCH_HOURS = 23         # the recording keeps 24 h
 MIN_CHANGE = 0.12         # smallest difference that counts as a different look
@@ -35,6 +38,7 @@ MAX_GAP = 120             # seconds from the last "before" view to the dish bein
 SIDE = 32
 SEARCH_SECONDS = 480
 SEARCH_TIMEOUT = "the put-down search reached its time budget"
+RECORDING_REWIND_GAP = "the recording has a gap while tracing the dish backwards"
 
 
 class _SearchTimeout(Exception):
@@ -55,23 +59,15 @@ class Sample:
 
 
 def segments(buffer: Path) -> list[tuple[float, float, Path]]:
-    """(start, end, path) per finished segment; a segment ends at its mtime and starts where the previous ended."""
-    ends = []
-    for p in buffer.glob("*.ts"):
-        try:
-            if not p.is_symlink():
-                ends.append((p.stat().st_mtime, p))
-        except FileNotFoundError:
-            continue  # Retention can remove a file between listing and reading it.
-    ends.sort()
-    return [(ends[i - 1][0], t, p) for i, (t, p) in enumerate(ends) if i and t - ends[i - 1][0] < 60]
+    """Finished segments with recorder gaps left open instead of stretching a clip."""
+    return retained_segments(buffer)
 
 
 def _ffmpeg(path: Path, output: list[str], first_only: bool, *, deadline: float | None = None) -> tuple[list[float], bytes]:
-    command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-threads", "1", "-filter_threads", "1", "-skip_frame", "nokey", "-i", str(path),
-               *(["-frames:v", "1"] if first_only else []), "-fps_mode", "passthrough", *output, "-"]
+    command = ["nice", "-n", "15", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-threads", "1", "-filter_threads", "1", "-skip_frame", "nokey", "-i", str(path),
+               *(["-frames:v", "1"] if first_only else []), passthrough_option(), "passthrough", *output, "-"]
     try:
-        run = subprocess.run(command, capture_output=True, timeout=max(.01, min(60, deadline-time.monotonic())) if deadline is not None else 60, preexec_fn=lambda: os.nice(15))
+        run = subprocess.run(command, capture_output=True, timeout=max(.01, min(60, deadline-time.monotonic())) if deadline is not None else 60)
     except (OSError, subprocess.TimeoutExpired):
         return [], b""
     return [float(t) for t in re.findall(rb"pts_time:\s*([0-9.]+)", run.stderr)], run.stdout
@@ -112,7 +108,9 @@ def decoded_photos(segment: tuple[float, float, Path], *, fps: float | None = No
         return []
     # MPEG-TS seeking can jump to the next keyframe. Decode the small segment and
     # trim after decoding so a sub-second reach is retained, with its real PTS.
-    filters = [f"trim=start={offset}:end={offset + duration}"] + ([f"fps={fps}"] if fps else [])
+    filters = [f"trim=start={offset}:end={offset + duration}"]
+    if fps is not None:
+        filters.append(source_frame_filter(fps))
     if sample_times:
         # Apply after fps sampling and before JPEG encoding; retain actual PTS.
         choices = '+'.join(f'between(t,{at-start-tolerance:.6f},{at-start+tolerance:.6f})'
@@ -121,7 +119,7 @@ def decoded_photos(segment: tuple[float, float, Path], *, fps: float | None = No
     filters += ["showinfo", "setpts=PTS-STARTPTS"]
     command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-threads", "1",
                "-t", f"{offset+duration:.6f}", "-i", str(path), "-an", "-filter_threads", "1",
-               "-vf", ",".join(filters), "-fps_mode", "passthrough", "-q:v", "4", "-threads", "1",
+               "-vf", ",".join(filters), passthrough_option(), "passthrough", "-q:v", "4", "-threads", "1",
                "-f", "image2pipe", "-vcodec", "mjpeg", "-"]
     try:
         run = subprocess.run(command, capture_output=True, timeout=max(.01, min(60, deadline-time.monotonic())) if deadline is not None else 60)
@@ -129,16 +127,10 @@ def decoded_photos(segment: tuple[float, float, Path], *, fps: float | None = No
         return []
     if run.returncode:
         return []
-    times = [float(t) for t in re.findall(rb"pts_time:\s*([0-9.]+)", run.stderr)]
-    pictures, i = [], 0
-    for at in times:
-        s = run.stdout.find(b"\xff\xd8", i)
-        e = run.stdout.find(b"\xff\xd9", s)
-        if s < 0 or e < 0:
-            break
-        pictures.append((start + at, run.stdout[s:e + 2]))
-        i = e + 2
-    return pictures
+    try:
+        return [(start + at, picture) for at, picture in timestamped_jpegs(run)]
+    except ValueError:
+        return []
 
 
 def _distance(a, b) -> float:
@@ -182,7 +174,7 @@ def _find_putdown(buffer: Path, box: list[float], logged: float, present_until: 
     after = [seg for seg in segs if logged <= seg[0] <= min(present_until, logged + PRESENT_MINUTES * 60)]
     present = [s for seg in after[::5] for s in patches(seg, first_only=True)]
     if len(present) < 3:
-        return "not enough footage of the dish after the camera logged it"
+        return INSUFFICIENT_PRESENT
     dish = np.median(np.stack([s.patch for s in present]), axis=0)
     threshold = max(MIN_CHANGE, 2.5 * float(np.median([_distance(s.patch, dish) for s in present])))
 
@@ -205,7 +197,7 @@ def _find_putdown(buffer: Path, box: list[float], logged: float, present_until: 
         if steady:
             break
     if not steady:
-        return f"the dish was already there {SEARCH_HOURS} hours before the camera logged it, or its spot never held still without it"
+        return "the retained footage did not show a stable view of the spot before the dish was there"
     empty = np.median(np.stack([s.patch for s in steady]), axis=0)
     empty_threshold = max(threshold, 2.5 * float(np.median([_distance(s.patch, empty) for s in steady])))
     if _distance(empty, dish) <= threshold:
@@ -257,9 +249,15 @@ def _find_putdown(buffer: Path, box: list[float], logged: float, present_until: 
 
 
 JOURNAL_TOO_NEW = "the dish was already present when the detection journal began"
+JOURNAL_ARRIVAL_GAP = "the recording or detector journal has a gap before the dish appears"
+NO_CLEAR_BEFORE = "the footage has no clear view of the spot before the arrival"
+NO_ARRIVAL_VIEWS = "the footage has no clear empty-before and visible-after frames at the journal arrival"
+REPLAYABLE_VIEWS = (NO_CLEAR_BEFORE, NO_ARRIVAL_VIEWS)
+JOURNAL_SAMPLE_GAP = 8
 # The full-frame model repeatedly calls the same pan bowl/plate/pot as it tilts.
 FAMILIES = {"pan": "vessel", "pot": "vessel", "plate": "vessel", "bowl": "vessel",
-            "cup": "cup", "fork": "utensil", "knife": "utensil", "spoon": "utensil"}
+            "griddle": "vessel", "strainer": "vessel", "baking tray": "vessel",
+            "cup": "cup", "fork": "utensil", "knife": "utensil", "spoon": "utensil", "spatula": "utensil"}
 
 
 def _overlap(box: list[float], other: list[float]) -> float:
@@ -310,7 +308,7 @@ class _EarlierPatch:
 
 
 def journal_arrival(frames: Iterable[dict], box: list[float], anchor: float, *, family: str | None = None,
-                    flicker_seconds: float = 12, max_sample_gap: float = 8,
+                    flicker_seconds: float = 12, max_sample_gap: float = JOURNAL_SAMPLE_GAP,
                     absence_is_clear: Callable[[float], bool | None] | None = None,
                     minimum_detections: int = 3) -> Arrival | str:
     """Find the start of the presence episode containing anchor, in constant memory.
@@ -396,7 +394,7 @@ def journal_arrival(frames: Iterable[dict], box: list[float], anchor: float, *, 
     if first is None or clear is None or count < minimum_detections:
         return "no sustained clear dish detection near the camera's logged time"
     if episode_before is None:
-        return "the recording or detector journal has a gap before the dish appears" if gap else JOURNAL_TOO_NEW
+        return JOURNAL_ARRIVAL_GAP if gap else JOURNAL_TOO_NEW
     hidden = max(episode_hidden, clear - first if episode_hidden else 0)
     if hidden > MAX_GAP and not episode_single:
         return "the spot was hidden by different or untracked people while the dish appeared"
@@ -432,6 +430,7 @@ def _jpeg_patch(jpeg: bytes, box: list[float]):
 
 def find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logged: float, present_until: float,
                          *, kind: str | None = None, people: Callable[[bytes], list[dict]] | None = None,
+                         recover: Callable[[float, float, float], int] | None = None,
                          earlier_than: float | None = None, deadline: float | None = None) -> dict | str:
     """Find an arrival strictly before `earlier_than`, with one shared wall-time budget.
 
@@ -444,7 +443,8 @@ def find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logge
     try:
         _check_deadline(deadline)
         result = _find_putdown_journal(journal, buffer, box, logged, present_until,
-                                      kind=kind, people=people, earlier_than=earlier_than, deadline=deadline)
+                                      kind=kind, people=people, recover=recover,
+                                      earlier_than=earlier_than, deadline=deadline)
         _check_deadline(deadline)
         return result
     except _SearchTimeout:
@@ -453,6 +453,7 @@ def find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logge
 
 def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logged: float, present_until: float,
                           *, kind: str | None, people: Callable[[bytes], list[dict]] | None,
+                          recover: Callable[[float, float, float], int] | None = None,
                           earlier_than: float | None, deadline: float) -> dict | str:
     """Journal arrival plus a full-frame-rate view of the final reach/departure.
 
@@ -512,7 +513,22 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         if index >= len(segs) or segs[index][0] > at:
             return None
         nearest = min(segment_patches(index), key=lambda s: abs(s.at - at), default=None)
-        return nearest.patch if nearest and abs(nearest.at - at) <= 2.5 else None
+        if nearest is None:
+            return None
+        if abs(nearest.at - at) <= 2.5:
+            return nearest.patch
+        # The write clock can put a lookup just before the next file even
+        # when that file has the closest recorded picture.
+        following = index + 1
+        if following == len(segs) or segs[following][0] != ends[index] or ends[index] - at > .6:
+            return None
+        current_name = re.fullmatch(r"(\d+)-(\d+)", segs[index][2].stem)
+        following_name = re.fullmatch(r"(\d+)-(\d+)", segs[following][2].stem)
+        if (not current_name or not following_name or current_name[1] != following_name[1]
+                or int(current_name[2]) + 1 != int(following_name[2])):
+            return None
+        first = next(iter(segment_patches(following)), None)
+        return first.patch if first and 0 <= first.at - at <= .6 else None
 
     reference_patches, reference_times = [], []
     for _, at, _ in sorted(choices, reverse=True):
@@ -541,8 +557,20 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
 
     # Include enough following samples to establish a run, but never jump to a later replacement.
     anchor = min(present_until if earlier_than is None else search_end, anchor + 5)
-    arrival = journal_arrival(journal.frames(max(bounds[0], logged - SEARCH_HOURS * 3600), anchor), box, anchor,
-                              family=family, absence_is_clear=absence_is_clear, minimum_detections=1)
+    def locate():
+        return journal_arrival(journal.frames(max(bounds[0], logged - SEARCH_HOURS * 3600), anchor,
+                                              latest_gap=JOURNAL_SAMPLE_GAP), box, anchor,
+                               family=family, absence_is_clear=absence_is_clear, minimum_detections=1)
+
+    arrival = locate()
+    replayed = False
+    if recover is not None and arrival == JOURNAL_ARRIVAL_GAP:
+        replayed = True
+        if recover(search_at, anchor, deadline):
+            arrival = locate()
+    # An unsuccessful appearance rewind cannot establish presence across a
+    # detector outage. Preserve the gap so the worker can inspect the video.
+    missed_arrival = arrival == JOURNAL_ARRIVAL_GAP
     rewind_checks = 0
 
     def rewind(start):
@@ -558,7 +586,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
             rewind_checks += 1
             patch = patch_at(at)
             if patch is None:
-                return "the recording has a gap while tracing the dish backwards"
+                return RECORDING_REWIND_GAP
             difference = _distance(patch, continuity_patch)
             if difference <= continuity_threshold:
                 same = at
@@ -580,7 +608,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
     elif (before_patch := patch_at(arrival.before)) is not None and _distance(before_patch, continuity_patch) <= max(.25, 1.5 * continuity_threshold):
         arrival = rewind(arrival.clear)
     if isinstance(arrival, str):
-        return arrival
+        return JOURNAL_ARRIVAL_GAP if missed_arrival else arrival
     def refine(arrival):
         _check_deadline(deadline)
         if arrival.clear < bounds[0]:
@@ -621,7 +649,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
             for seg in segs:
                 if seg[1] > t0 and seg[0] < t1:
                     _check_deadline(deadline)
-                    pictures.update(decoded_photos(seg, t0=t0, t1=t1))
+                    pictures.update(decoded_photos(seg, t0=t0, t1=t1, deadline=deadline))
                     _check_deadline(deadline)
         states = []
         for at, jpeg in sorted(pictures.items()):
@@ -638,7 +666,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         reference_states = [s for s in states if s[0] >= arrival.clear and not s[4]]
         reference = [patches[s[0]] for s in reference_states]
         if len(reference) < 3:
-            return "the footage has no clear empty-before and visible-after frames at the journal arrival"
+            return NO_ARRIVAL_VIEWS
         dish_patch = np.median(np.stack(reference), axis=0)
         threshold = max(MIN_CHANGE, 2.5 * float(np.median([_distance(p, dish_patch) for p in reference])))
         # Recognition often lags a quick deposit by several seconds. A negative
@@ -668,7 +696,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         # spot can fool both a negative journal frame and the later crop check.
         clear_before = [s for s in states if s[0] <= settled_at - 5 and not s[2] and not s[4]]
         if not clear_before:
-            return "the footage has no clear view of the spot before the arrival"
+            return NO_CLEAR_BEFORE
         # Anchor empty to the early, steady view, not the last patch unlike the dish:
         # that last patch can be the dish itself still moving into position.
         early = [patches[s[0]] for s in clear_before if s[0] <= clear_before[0][0] + .5]
@@ -780,7 +808,10 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
     for _ in range(8):
         result = refine(arrival)
         if not isinstance(result, _EarlierPatch):
-            return result
+            if result in REPLAYABLE_VIEWS and recover is not None and not replayed and recover(search_at, anchor, deadline):
+                return _find_putdown_journal(journal, buffer, box, logged, present_until, kind=kind, people=people,
+                                             earlier_than=earlier_than, deadline=deadline)
+            return JOURNAL_ARRIVAL_GAP if missed_arrival and isinstance(result, str) else result
         prior = [patch_at(at) for at in result.reference_times]
         prior = [p for p in prior if p is not None]
         if not prior:
@@ -789,5 +820,5 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         continuity_threshold = min(.35, max(.2, 3 * float(np.median([_distance(p, continuity_patch) for p in prior]))))
         arrival = rewind(result.before)
         if isinstance(arrival, str):
-            return arrival
-    return "the dish's appearance changes too often to establish its arrival"
+            return JOURNAL_ARRIVAL_GAP if missed_arrival else arrival
+    return JOURNAL_ARRIVAL_GAP if missed_arrival else UNSTABLE_ARRIVAL

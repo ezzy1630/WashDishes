@@ -2,12 +2,14 @@ import {
   learningFeed,
   learningAnswer,
   learningFeedback,
+  learningPrompt,
 } from "./learning-contracts.js";
 import { HOUSE_API_ORIGIN } from "../config.js";
 import { accessToken, mock } from "./auth.js";
 import * as parse from "./contracts.js";
 const origin = mock ? location.origin : HOUSE_API_ORIGIN;
 const offlineMessage = "Can’t reach the kitchen right now.";
+/** @typedef {{public?:boolean, body?:unknown, signal?:AbortSignal, jpeg?:boolean}} RequestOptions */
 export class HouseError extends Error {
   /** @param {string} message @param {number} status */
   constructor(message, status) {
@@ -15,7 +17,7 @@ export class HouseError extends Error {
     this.status = status;
   }
 }
-/** @param {string} path @param {{public?:boolean, body?:unknown, signal?:AbortSignal}} [options] @returns {Promise<unknown>} */
+/** @param {string} path @param {RequestOptions} [options] @returns {Promise<unknown>} */
 async function request(path, options = {}) {
   // A cold sign-in check or a busy moment on the kitchen computer usually clears
   // in a second or two; reads ride that out instead of showing a false outage.
@@ -40,9 +42,9 @@ async function request(path, options = {}) {
     }
   }
 }
-/** @param {string} path @param {{public?:boolean, body?:unknown, signal?:AbortSignal}} [options] @returns {Promise<unknown>} */
+/** @param {string} path @param {RequestOptions} [options] @returns {Promise<unknown>} */
 async function requestOnce(path, options = {}) {
-  const headers = new Headers({ Accept: "application/json" });
+  const headers = new Headers({ Accept: options.jpeg ? "image/jpeg" : "application/json" });
   if (!options.public) {
     const token = await accessToken();
     if (!token) throw new HouseError("Please sign in again.", 401);
@@ -68,6 +70,8 @@ async function requestOnce(path, options = {}) {
       referrerPolicy: "no-referrer",
       signal: controller.signal,
     });
+    if (options.jpeg && response.ok && response.headers.get("Content-Type") === "image/jpeg")
+      return await response.blob();
     data = await response.json().catch(() => null);
   } catch {
     throw new HouseError(offlineMessage, 0);
@@ -107,9 +111,28 @@ export const getFootageChunk = (at, signal) =>
 /** @param {string} [start] */
 export const getWeek = (start = "") =>
   parsed(
-    request(`/week${start ? `?start=${encodeURIComponent(start)}` : ""}`),
+    request(`/week?compact=true&include_guess=false${start ? `&start=${encodeURIComponent(start)}` : ""}`),
     parse.week,
   );
+/** @param {string|number} id @param {"pair"|"collage"} view @param {AbortSignal} [signal] */
+export async function getProofJPEG(id, view, signal) {
+  const image = await request(`/dishes/${encodeURIComponent(id)}/proof.jpg?view=${view}`, { jpeg: true, signal });
+  if (!(image instanceof Blob) || !image.size)
+    throw new HouseError("The proof photo couldn’t be loaded.", 502);
+  return new File([image], `dish-${id}-proof.jpg`, { type: "image/jpeg" });
+}
+/** @param {string|number} dish @param {string} evidence @param {AbortSignal} signal */
+export async function getCleanupPhoto(dish, evidence, signal) {
+  const blob = await request(`/dishes/${encodeURIComponent(dish)}/cleanup-photos/${encodeURIComponent(evidence)}`, { jpeg: true, signal });
+  if (!(blob instanceof Blob) || !blob.size) throw new HouseError("The cleanup photo couldn’t be loaded.", 502);
+  return blob;
+}
+/** @param {string|number} dish @param {AbortSignal} signal @param {'sightings'|'activity'|'sequence'} [view] */
+export async function getSightings(dish, signal, view = "sightings") {
+  const blob = await request(`/dishes/${encodeURIComponent(dish)}/sightings.jpg` + (view === "sightings" ? "" : `?view=${view}`), { jpeg: true, signal });
+  if (!(blob instanceof Blob) || !blob.size) throw new HouseError("The sightings couldn’t be loaded.", 502);
+  return blob;
+}
 /** @param {string} token @param {string} password */
 export const redeem = (token, password) =>
   parsed(
@@ -122,19 +145,37 @@ export const getJoinOptions = (token) =>
 /** @param {string} token @param {number} residentId @param {string} password */
 export const joinHouse = (token, residentId, password) =>
   parsed(request("/join-house", { public: true, body: { token, resident_id: residentId, password } }), parse.join);
-/** @param {string|number} id @param {'name'|'dispute'|'settle'|'verdict'} action @param {unknown} body */
-export const act = (id, action, body) =>
-  parsed(
-    request(`/visits/${encodeURIComponent(id)}/${action}`, { body }),
-    parse.visit,
-  );
+/** @param {import('./types.js').Visit} visit @param {'name'|'split'|'dispute'|'settle'|'verdict'} action @param {unknown} body */
+export const act = (visit, action, body) => {
+  const resource = visit.item_id === null ? "visits" : "dishes";
+  return parsed(request(`/${resource}/${encodeURIComponent(visit.item_id ?? visit.id)}/${action}`, { body }),
+    (value) => visit.item_id === null ? parse.visit(value) : null);
+};
+/** @param {string|number} id */
+export const getVisitGuess = (id) => parsed(request(`/visits/${encodeURIComponent(id)}/guess`), parse.visitGuess);
+/** @param {string|number} id */
+export const reportWashed = (id) => request(`/dishes/${encodeURIComponent(id)}/washed`, { body: {} });
+/** @param {string|number} dish @param {string} evidence */
+export const flagSighting = (dish, evidence) =>
+  parsed(request(`/dishes/${encodeURIComponent(dish)}/sightings/feedback`, { body: { evidence_id: evidence } }), learningFeedback);
+/** @param {number} at @param {import('./types.js').InvestigationBox} box @param {AbortSignal} signal @param {()=>void} searching */
+export async function investigateDish(at, box, signal, searching) {
+  let result = await parsed(request("/investigations", { body: { at, box }, signal }), parse.investigation);
+  for (let attempt = 0; result.status === "running" && !signal.aborted && attempt < 50; attempt++) {
+    if (attempt === 0) searching();
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (signal.aborted) break;
+    result = await parsed(request(`/investigations/${encodeURIComponent(result.job || "")}`, { signal }), parse.investigation);
+  }
+  return result;
+}
 
 /** Teaching responses are isolated from the league payload. */
 export const getLearning = () => parsed(request("/learning"), learningFeed);
-/** @param {number} id @param {string} answer @param {{box: import('./learning-contracts.js').LearningBox, kind:string}|null} value */
-export const answerLearning = (id, answer, value) =>
+/** @param {number} id @param {string} answer @param {{box: import('./learning-contracts.js').LearningBox, kind:string}|null} value @param {string} [visit_id] */
+export const answerLearning = (id, answer, value, visit_id) =>
   parsed(
-    request(`/learning/${id}/answer`, { body: { answer, value } }),
+    request(`/learning/${id}/answer`, { body: visit_id ? { answer, visit_id } : { answer, value } }),
     learningAnswer,
   );
 /** @param {number} id */
@@ -148,3 +189,9 @@ export const feedbackLearning = (id) =>
     }),
     learningFeedback,
   );
+/** @param {string|number} id */
+export const getCaseLearning = (id) =>
+  parsed(request(`/visits/${encodeURIComponent(id)}/learning-prompt`, { body: {} }), learningPrompt);
+/** @param {number} id @param {string} [visit_id] */
+export const markLearningDisplayed = (id, visit_id) =>
+  request(`/learning/${id}/displayed`, { body: { visit_id } });

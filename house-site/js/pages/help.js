@@ -3,14 +3,16 @@ import {
   answerLearning,
   undoLearning,
   feedbackLearning,
+  getCaseLearning,
+  markLearningDisplayed,
 } from "../api.js";
-import { announce, button, fill, h, heading, notify, row } from "../ui.js";
+import { announce, button, fill, h, heading, imageURL, notify, row } from "../ui.js";
 
 /** @typedef {import('../types.js').ScreenContext} ScreenContext */
 /** @typedef {Awaited<ReturnType<typeof getLearning>>} LearningFeed */
 /** @typedef {LearningFeed['questions'][number]} LearningCard */
 /** @typedef {import('../learning-contracts.js').LearningBox} LearningBox */
-/** @typedef {{actor:string|number|undefined, data:LearningFeed|null, error:string, loading:boolean, pending:boolean, receipt:(Awaited<ReturnType<typeof answerLearning>> & {card:LearningCard})|null, box:LearningBox|null}} LearningSession */
+/** @typedef {{actor:string|number|undefined, data:LearningFeed|null, error:string, loading:boolean, pending:boolean, displayed:Set<number>, receipt:(Awaited<ReturnType<typeof answerLearning>> & {card:LearningCard})|null, box:LearningBox|null}} LearningSession */
 /** @type {WeakMap<ScreenContext, LearningSession>} */
 const sessions = new WeakMap();
 const prompts = {
@@ -61,6 +63,7 @@ export function helpPage(context) {
       loading: false,
       pending: false,
       receipt: null,
+      displayed: new Set(),
       box: null,
     };
     sessions.set(context, session);
@@ -422,6 +425,18 @@ export function helpPage(context) {
       receipt,
       body,
     );
+    if (card && !card.imageMissing && !current.displayed.has(card.id)) {
+      const images = [...body.querySelectorAll("img")];
+      if (images.length) void Promise.all(images.map((image) => image.decode())).then(async () => {
+        if (!body.isConnected || current.displayed.has(card.id)) return;
+        current.displayed.add(card.id);
+        try {
+          await markLearningDisplayed(card.id);
+        } catch {
+          current.displayed.delete(card.id);
+        }
+      }).catch(() => {});
+    }
   };
   async function load() {
     if (current.loading) return;
@@ -502,8 +517,9 @@ let questions = { count: 0, read: 0 };
 /** @param {ScreenContext} context @param {boolean} [always] Show the row even with nothing waiting. */
 export function learningRow(context, always = false) {
   const open = row({
-    label: "Help the camera",
+    label: "Help the Camera",
     leading: "spark",
+    tile: "indigo",
     href: context.href("/help"),
     run: (e) => {
       e.preventDefault();
@@ -546,4 +562,84 @@ export function correctionLink(context, visit) {
     },
     "quiet correction-link",
   );
+}
+
+/** @type {WeakMap<ScreenContext, {visit:import('../types.js').Visit, section:HTMLElement}>} */
+const caseQuestions = new WeakMap();
+
+/** @param {ScreenContext} context */
+export function caseFeedback(context) {
+  const visit = context.state.feedbackVisit;
+  if (!visit) return null;
+  const current = caseQuestions.get(context);
+  if (current?.visit === visit) return current.section;
+  const title = h("h2", { tabindex: "-1" }, "Help check the last case?");
+  const status = h("p", { class: "help", role: "status" });
+  const actions = h("div", { class: "case-feedback-actions" });
+  const media = h("div", {});
+  const section = h("section", { class: "case-feedback" }, title,
+    h("p", { class: "help" }, visit.title), media, actions, status);
+  const dismiss = button("Skip feedback", () => {
+    context.state.feedbackVisit = null;
+    section.remove();
+    context.focusHeading();
+  }, "quiet");
+  const start = button("See the question", async () => {
+    start.disabled = true;
+    status.textContent = "Finding the question…";
+    try {
+      const result = await getCaseLearning(visit.id);
+      const card = result.question, visitId = String(visit.id);
+      if (!section.isConnected || context.state.feedbackVisit !== visit) return;
+      const src = imageURL(card?.image_url || null), other = imageURL(card?.other_image_url || null);
+      const same = card?.task === "same";
+      if (!card || !src || (same ? !other : card.task !== "present") || (result.visit_id !== null && result.visit_id !== visitId)) {
+        status.textContent = "There’s no question available for this case.";
+        actions.replaceChildren(dismiss);
+        return;
+      }
+      const img = h("img", { src, alt: "Saved dish photo", referrerpolicy: "no-referrer" });
+      const second = other ? h("img", { src: other, alt: "Second dish photo", referrerpolicy: "no-referrer" }) : null;
+      const box = card.box && h("span", { class: "case-feedback-box", "aria-hidden": "true" });
+      if (box && card.box)
+        [box.style.left, box.style.top, box.style.width, box.style.height] = card.box.map((n) => `${n * 100}%`);
+      const images = [img, second].filter((image) => image !== null);
+      try {
+        await Promise.all(images.map((image) => image.decode()));
+      } catch {
+        status.textContent = "The photo is no longer available.";
+        actions.replaceChildren(dismiss);
+        return;
+      }
+      if (!section.isConnected || context.state.feedbackVisit !== visit) return;
+      title.textContent = same ? "Do these photos show the same dish?" : card.box ? "Is there a dish in this box?" : "Can you see the dish in this photo?";
+      media.replaceChildren(h("div", { class: same ? "case-feedback-pair" : "" },
+        h("div", { class: "case-feedback-photo" }, img, box),
+        second ? h("div", { class: "case-feedback-photo" }, second) : null,
+      ));
+      status.textContent = "";
+      await markLearningDisplayed(card.id, visitId);
+      if (!section.isConnected || context.state.feedbackVisit !== visit) return;
+      const answer = (/** @type {string} */ label, /** @type {string} */ value) => button(label, async () => {
+        status.textContent = "Saving…";
+        actions.querySelectorAll("button").forEach((control) => { control.disabled = true; });
+        try {
+          await answerLearning(card.id, value, null, visitId);
+          status.textContent = "Feedback saved. Your answer doesn’t change points.";
+          actions.replaceChildren(button("Done", () => dismiss.click(), "quiet"));
+        } catch (error) {
+          status.textContent = error instanceof Error ? error.message : "Couldn’t save feedback.";
+          actions.querySelectorAll("button").forEach((control) => { control.disabled = false; });
+        }
+      }, "secondary");
+      actions.replaceChildren(answer("Yes", same ? "same" : "yes"), answer("No", same ? "different" : "no"), dismiss);
+      title.focus();
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : "Couldn’t open the question.";
+      start.disabled = false;
+    }
+  }, "secondary");
+  actions.append(start, dismiss);
+  caseQuestions.set(context, { visit, section });
+  return section;
 }

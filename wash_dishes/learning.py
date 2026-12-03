@@ -33,6 +33,16 @@ def migrate(conn):
         CREATE TABLE IF NOT EXISTS learning_asks(
           question_id INTEGER NOT NULL REFERENCES learning_questions(id), actor_id INTEGER NOT NULL REFERENCES residents(id),
           day TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(question_id,actor_id));
+        CREATE TABLE IF NOT EXISTS learning_case_offers(
+          visit_id TEXT NOT NULL, actor_id INTEGER NOT NULL REFERENCES residents(id),
+          question_id INTEGER NOT NULL REFERENCES learning_questions(id),
+          offered_at TEXT NOT NULL, displayed_at TEXT, label_id INTEGER REFERENCES learning_labels(id),
+          PRIMARY KEY(visit_id,actor_id));
+        CREATE INDEX IF NOT EXISTS learning_case_actor_question ON learning_case_offers(actor_id,question_id);
+        CREATE TABLE IF NOT EXISTS learning_displays(
+          question_id INTEGER NOT NULL, actor_id INTEGER NOT NULL, displayed_at TEXT NOT NULL,
+          PRIMARY KEY(question_id,actor_id),
+          FOREIGN KEY(question_id,actor_id) REFERENCES learning_asks(question_id,actor_id));
         CREATE TABLE IF NOT EXISTS learning_runs(
           id INTEGER PRIMARY KEY, started_at TEXT NOT NULL, finished_at TEXT, status TEXT NOT NULL,
           details TEXT NOT NULL DEFAULT '{}');
@@ -243,13 +253,22 @@ def seed(store):
         add_question(store, source=f"identity:{row['id']}", task='identity', evidence_id=row['id'], obligation_id=row['obligation_id'], priority=2, reason='A person crop needs a name')
 
 
+def asks_today(store, actor_id, day):
+    return store.conn.execute("""SELECT
+        (SELECT count(*) FROM learning_asks WHERE actor_id=? AND day=?) +
+        (SELECT count(*) FROM learning_case_offers WHERE actor_id=? AND substr(offered_at,1,10)=?)""",
+        (actor_id, day, actor_id, day)).fetchone()[0]
+
+
 def queue(store, actor_id, limit=6):
     now = utcnow()
     day = stamp(now)[:10]
     seed(store)
-    used = store.conn.execute('SELECT count(*) FROM learning_asks WHERE actor_id=? AND day=?', (actor_id, day)).fetchone()[0]
+    used = asks_today(store, actor_id, day)
     result = []
-    for row in store.conn.execute('SELECT * FROM learning_questions ORDER BY priority DESC,id'):
+    for row in store.conn.execute('''SELECT q.* FROM learning_questions q
+        WHERE NOT EXISTS (SELECT 1 FROM learning_case_offers c WHERE c.question_id=q.id AND c.actor_id=?)
+        ORDER BY priority DESC,id''', (actor_id,)):
         q = dict(row)
         if actor_id in interested(store, q) or verdict(store, q)['state'] in ('trusted', 'conflict'):
             continue
@@ -286,7 +305,22 @@ def progress(store, actor_id):
             elif result['status'] == 'adopted':
                 active[model] = result | {'model': model, 'at': run['finished_at']}
 
-    return {'personal_labels': personal, 'house_truth': len(truth(store)),
+    engagement = {}
+    if actor_id is None:
+        counts = store.conn.execute('''SELECT count(*),count(displayed_at),count(label_id)
+                                       FROM learning_case_offers''').fetchone()
+        consensus = dict.fromkeys(('pending', 'trusted', 'conflict'), 0)
+        for row in store.conn.execute('''SELECT * FROM learning_questions
+            WHERE id IN (SELECT question_id FROM learning_case_offers)'''):
+            consensus[verdict(store, dict(row))['state']] += 1
+        engagement = {
+            'case_feedback': dict(zip(('offered', 'displayed', 'answered'), counts)),
+            'case_consensus': consensus,
+            'help_offered': store.conn.execute('SELECT count(*) FROM learning_asks').fetchone()[0],
+            'help_displayed': store.conn.execute('SELECT count(*) FROM learning_displays').fetchone()[0],
+            'help_answered': store.conn.execute("SELECT count(*) FROM learning_labels WHERE source='help'").fetchone()[0],
+        }
+    return {'personal_labels': personal, 'house_truth': len(truth(store)), **engagement,
             'last_learned': measured[-1]['finished_at'] if measured else None, 'runs': runs, 'metrics': list(active.values())}
 
 

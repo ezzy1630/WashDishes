@@ -1,17 +1,43 @@
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from wash_dishes import putdown
 from wash_dishes.journal import Journal
-from wash_dishes.putdown import JOURNAL_TOO_NEW, Arrival, journal_arrival
+from wash_dishes.putdown import JOURNAL_ARRIVAL_GAP, JOURNAL_TOO_NEW, Arrival, journal_arrival
 
 BOX = [.4, .6, .08, .07]
 DISH = {"kind": "pan", "score": .8, "box": BOX}
 PERSON = {"kind": "person", "score": .8, "box": [.35, .2, .2, .6], "track_id": 1}
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires ffmpeg")
+def test_proof_and_archive_samplers_leave_stalled_video_empty(tmp_path, monkeypatch, stalled_video):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts/house_e2e"))
+    from recordings import Segment, decoded_frames
+
+    clip = stalled_video
+    from wash_dishes import evaluation, story_use
+
+    source = (0, 6, clip)
+    assert [at for at, _ in putdown.decoded_photos(source, fps=4)] == [0, 4.1, 5.4]
+    start = datetime(2026, 11, 30, tzinfo=timezone.utc)
+    replay = Segment(clip, start, start + timedelta(seconds=6))
+    assert [(at - start).total_seconds() for at, _ in decoded_frames(replay, 4)] == [0, 4.1, 5.4]
+    length = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                            "-of", "csv=p=0", str(clip)]))
+    finished = start.timestamp() + length
+    os.utime(clip, (finished, finished))
+    assert [(at - start).total_seconds() for at, _ in evaluation.frames(tmp_path, start, replay.end, 4)] == [0, 4.1, 5.4]
+    motion = story_use.motion_samples([source], 0, 6, [0,0,1,1], deadline=time.monotonic()+10)
+    assert [sample["at"] for sample in motion] == [4.1, 5.4]
 
 
 def frame(at, dish=False, people=()):
@@ -231,6 +257,47 @@ def scene(dish):
     return output.getvalue()
 
 
+@pytest.mark.parametrize("covered,changed", [(True, True), (True, False), (False, True)])
+def test_alternate_finds_the_appearance_change_during_a_journal_gap(tmp_path, monkeypatch, covered, changed):
+    import time
+
+    from wash_dishes import tracing
+
+    empty, dish = scene(False), scene(True)
+    clip = tmp_path / "clip.ts"
+    recordings = [(0, 45, clip)] if covered else [(0, 19, clip), (22, 45, clip)]
+    path = tmp_path / "journal.db"
+    with Journal(path) as journal:
+        for at in [0, 1, 10, 36, 37, 38]:
+            journal.record(at, frame(at, at >= 36)["detections"])
+
+    def picture(at):
+        return at, empty if changed and at < 20 else dish
+
+    monkeypatch.setattr(tracing, "recorded_photos", lambda _, times, **kw: {
+        at: picture(at) for at in times
+    })
+
+    def decode(segment, *, fps, t0, t1, deadline):
+        assert covered
+        return [picture(at / fps) for at in range(int(t0 * fps), int(t1 * fps))]
+
+    monkeypatch.setattr(putdown, "decoded_photos", decode)
+    with tracing.recorded_detections(path) as connection:
+        found = list(tracing.alternate_arrival(connection, recordings, BOX, 0, 45,
+                                              deadline=time.monotonic() + 3, require_journal_gap=True))
+
+    if not (covered and changed):
+        assert found == []
+        return
+    assert found
+    for proposal in found:
+        assert proposal["before"]["jpeg"] == empty and proposal["left"]["jpeg"] == dish
+        assert all(18 <= candidate["at"] <= 20.5 for candidate in proposal["candidates"])
+        assert all(proposal["before"]["at"] < candidate["at"] < proposal["left"]["at"]
+                   for candidate in proposal["candidates"])
+
+
 @pytest.mark.parametrize("detection_delay", [0, 4])
 def test_finder_returns_ordered_real_frames_candidates_and_departure_metadata(tmp_path, monkeypatch, detection_delay):
     person = PERSON | {"box": [.2, .2, .25, .5]}
@@ -261,17 +328,87 @@ def test_finder_returns_ordered_real_frames_candidates_and_departure_metadata(tm
         assert len(checked_people) <= 14  # Two clear views, then a bounded candidate budget.
 
 
-def test_patch_rewinds_minutes_late_recognition_to_the_actual_reach(tmp_path, monkeypatch):
+def test_finder_recovers_a_putdown_that_happened_during_a_journal_gap(tmp_path, monkeypatch):
+    from wash_dishes import journal_replay
+
+    person = PERSON | {"box": [.2, .2, .25, .5]}
+    empty, dish = scene(False), scene(True)
+    buffer = tmp_path / "buffer"
+    buffer.mkdir()
+    for i in range(6):
+        clip = buffer / f"123-{i:06}.ts"
+        clip.touch()
+        os.utime(clip, ((i + 1) * 10,) * 2)
+
+    def observe(at):
+        people = [person] if 18 <= at <= 20 else []
+        return frame(at, at >= 20, people)
+
+    def photo(at):
+        return dish if at >= 20 else empty
+
+    def decode(segment, *, t0, t1, fps=None, **_kwargs):
+        return [(t / 4, photo(t / 4)) for t in range(200) if max(segment[0], t0) <= t / 4 < min(segment[1], t1)
+                and (fps is None or t % 4 == 0)]
+
+    monkeypatch.setattr(journal_replay, "decoded_photos", decode)
+    monkeypatch.setattr(putdown, "decoded_photos", decode)
+    monkeypatch.setattr(putdown, "samples", lambda seg, *_: [
+        putdown.Sample(t, putdown._jpeg_patch(photo(t), BOX)) for t in range(int(seg[0]), int(seg[1]))])
+    with Journal(tmp_path / "journal.db") as journal:
+        for at in (*range(15), *range(26, 50)):
+            journal.record(at, observe(at)["detections"])
+        assert putdown.find_putdown_journal(journal, buffer, BOX, 30, 49) == JOURNAL_ARRIVAL_GAP
+
+        # Feed the gap samples' real timestamps through the detector boundary.
+        def replay(start, end, deadline):
+            times = iter(range(15, 26))
+            return journal_replay.recover(journal, buffer, 0, end,
+                                          lambda _: observe(next(times))["detections"], deadline=deadline)
+
+        found = putdown.find_putdown_journal(journal_replay.ProofJournal(journal), buffer, BOX, 30, 49, recover=replay)
+        assert found["before"]["jpeg"] == empty
+        assert found["left"]["jpeg"] == dish
+        assert found["before"]["at"] < found["putting"]["at"] < found["left"]["at"]
+
+
+def test_gap_search_skips_past_episodes_but_preserves_the_outage_boundary(tmp_path):
+    with Journal(tmp_path / "journal.db") as journal:
+        for at in (*range(10), *range(45, 60), *range(90, 100)):
+            journal.record(at, [DISH])
+        recent = list(journal.frames(0, 99, latest_gap=putdown.JOURNAL_SAMPLE_GAP))
+        assert [f["at"] for f in recent] == [59, *range(90, 100)]
+        assert journal_arrival(recent, BOX, 99) == JOURNAL_ARRIVAL_GAP
+
+
+@pytest.mark.parametrize("next_prefix,next_number,expected", [
+    ("1", 1, True),
+    ("1", 2, False),
+    ("2", 0, False),
+])
+def test_patch_rewinds_minutes_late_recognition_to_the_actual_reach(
+        tmp_path, monkeypatch, next_prefix, next_number, expected):
     person = PERSON | {"box": [.2, .2, .25, .5]}
     empty, dish = scene(False), scene(True)
     with Journal(tmp_path / "journal.db") as journal:
         for t in range(300):
             journal.record(t, frame(t, t >= 200, [person] if 18 <= t <= 20 else [])["detections"])
-        monkeypatch.setattr(putdown, "segments", lambda _: [(0, 300, tmp_path / "clip.ts")])
-        monkeypatch.setattr(putdown, "samples", lambda *args: [putdown.Sample(t, putdown._jpeg_patch(dish if t >= 20 else empty, BOX)) for t in range(300)])
+        # The last keyframe in the containing clip is too far away, even
+        # though the next clip starts five milliseconds after the lookup.
+        seam = 196.005
+        first = (0, seam, tmp_path / "1-000000.ts")
+        second = (seam, 300, tmp_path / f"{next_prefix}-{next_number:06d}.ts")
+        monkeypatch.setattr(putdown, "segments", lambda _: [first, second])
+        def samples(segment, *_):
+            times = range(194) if segment == first else (seam, *range(197, 300))
+            return [putdown.Sample(t, putdown._jpeg_patch(dish if t >= 20 else empty, BOX)) for t in times]
+        monkeypatch.setattr(putdown, "samples", samples)
         monkeypatch.setattr(putdown, "decoded_photos", lambda _, **kw: [(t / 4, dish if t / 4 >= 20 else empty)
                                                                      for t in range(1200) if kw["t0"] <= t / 4 <= kw["t1"]])
         result = putdown.find_putdown_journal(journal, tmp_path, BOX, 230, 299)
+        if not expected:
+            assert result == "the recording has a gap while tracing the dish backwards"
+            return
         assert isinstance(result, dict), result
         assert result["before"]["at"] < 20
         assert abs(result["putting"]["at"] - 20) <= 3

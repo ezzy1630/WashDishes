@@ -17,7 +17,7 @@ export function h(tag, attrs = {}, ...children) {
       );
   return el;
 }
-/** @typedef {'house'|'arrow'|'dish'|'expand'|'close'|'film'|'person'|'chevron'|'back'|'clock'|'spark'|'info'|'plus'|'share'|'alert'} IconName */
+/** @typedef {'house'|'arrow'|'dish'|'expand'|'close'|'film'|'person'|'chevron'|'back'|'clock'|'spark'|'info'|'plus'|'share'|'alert'|'check'|'calendar'|'signout'} IconName */
 /** @param {IconName} name */
 export function icon(name) {
   /** @type {Record<IconName,string[]>} */
@@ -40,6 +40,9 @@ export function icon(name) {
     plus: ["M12 5v14", "M5 12h14"],
     share: ["M12 15V3.5", "m7.5 7.5 4.5-4.5 4.5 4.5", "M6 11H5v9.5h14V11h-1"],
     alert: ["M12 3.5 2.5 20h19z", "M12 10v4.5", "M12 17.3v.1"],
+    check: ["m5 12.5 4.5 4.5L19 7"],
+    calendar: ["M5 5.5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1", "M4 10h16", "M8 3v4", "M16 3v4"],
+    signout: ["M14 4H6v16h8", "M10 12h10", "m16.5 8.5 3.5 3.5-3.5 3.5"],
   };
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [k, v] of Object.entries({
@@ -60,6 +63,65 @@ export function icon(name) {
     svg.append(p);
   }
   return svg;
+}
+/** Filled tab bar symbols, drawn on a 28-point grid like SF Symbols. @typedef {'dishes'|'league'|'camera'|'me'} TabGlyph */
+/** @param {TabGlyph} name */
+export function tabGlyph(name) {
+  /** @type {Record<TabGlyph,string>} */
+  const paths = {
+    dishes: "M8 3.5c.6 0 1 .4 1 1V10a2 2 0 0 0 1 1.7V4.5c0-.6.4-1 1-1s1 .4 1 1v7.2A2 2 0 0 0 13 10V4.5c0-.6.4-1 1-1s1 .4 1 1V10a4 4 0 0 1-3 3.9v9.6a1.5 1.5 0 0 1-3 0v-9.6A4 4 0 0 1 6 10V4.5c0-.6.4-1 1-1Zm12.5 0c.5 0 1 .4 1 1v19a1.5 1.5 0 0 1-3 0V17h-1a1 1 0 0 1-1-1V9.5c0-3.5 1.8-6 4-6Z",
+    league: "M4 15.5A1.5 1.5 0 0 1 5.5 14h3a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 8.5 25h-3A1.5 1.5 0 0 1 4 23.5zm7-11A1.5 1.5 0 0 1 12.5 3h3A1.5 1.5 0 0 1 17 4.5v19a1.5 1.5 0 0 1-1.5 1.5h-3a1.5 1.5 0 0 1-1.5-1.5zm7 6A1.5 1.5 0 0 1 19.5 9h3a1.5 1.5 0 0 1 1.5 1.5v13a1.5 1.5 0 0 1-1.5 1.5h-3a1.5 1.5 0 0 1-1.5-1.5z",
+    camera: "M3 9a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zm18.5 2.6 3-2.1c.7-.5 1.5 0 1.5.8v9.4c0 .8-.8 1.3-1.5.8l-3-2.1z",
+    me: "M14 14a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm-9 10.2C5 19.8 9 17 14 17s9 2.8 9 7.2c0 .4-.4.8-.8.8H5.8a.8.8 0 0 1-.8-.8Z",
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 28 28", width: "28", height: "28", "aria-hidden": "true" }))
+    svg.setAttribute(k, v);
+  const p = document.createElementNS(svg.namespaceURI, "path");
+  p.setAttribute("d", paths[name]);
+  p.setAttribute("fill", "currentColor");
+  svg.append(p);
+  return svg;
+}
+/** A monogram like Contacts draws when there is no photo. @param {string} name @param {string} [className] */
+export function avatar(name, className = "") {
+  const letters = name.trim().split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
+  return h("span", { class: `avatar ${className}`, "aria-hidden": "true" }, letters);
+}
+/**
+ * The iOS segmented control: one choice of a few, as a radio group.
+ * @param {string} label @param {{value:string,label:string}[]} options @param {string} value @param {(value:string)=>void} change
+ */
+export function segmented(label, options, value, change) {
+  /** The page redraws on a change, so focus follows the new choice into the new control. @param {string} next */
+  const pick = (next, keepFocus = false) => {
+    if (next === value) return;
+    change(next);
+    if (!keepFocus) return;
+    let tries = 10;
+    const refocus = () => {
+      const target = [...document.querySelectorAll(".segmented")].find((g) => g.getAttribute("aria-label") === label)
+        ?.querySelector('[aria-checked="true"]');
+      if (target instanceof HTMLElement && target.textContent === options.find((o) => o.value === next)?.label) target.focus();
+      else if (--tries) requestAnimationFrame(refocus);
+    };
+    requestAnimationFrame(refocus);
+  };
+  const index = Math.max(0, options.findIndex((o) => o.value === value));
+  return h("div", {
+    class: "segmented", role: "radiogroup", "aria-label": label,
+    onkeydown: (/** @type {KeyboardEvent} */ event) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      const to = step ? (index + step + options.length) % options.length
+        : event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : -1;
+      if (to < 0) return;
+      event.preventDefault();
+      pick(options[to].value, true);
+    },
+  }, options.map((o, i) => h("button", {
+    type: "button", role: "radio", "aria-checked": String(o.value === value), tabindex: i === index ? "0" : "-1",
+    onclick: (/** @type {MouseEvent} */ event) => pick(o.value, event.detail === 0),
+  }, o.label)));
 }
 /** @param {string} label @param {(event:MouseEvent)=>void} run @param {string} [className] */
 export const button = (label, run, className = "") =>
@@ -275,15 +337,16 @@ export function tag(text, className = "") {
   return h("span", { class: `tag ${className}` }, text);
 }
 /**
- * One row of a grouped list. Rows are links when `href` is given, buttons when `run` is.
- * @param {{label:string,detail?:string,value?:string,leading?:IconName,tone?:'danger',href?:string,run?:(event:MouseEvent)=>void,chevron?:boolean,thumb?:string|null}} options
+ * One row of an inset grouped list. Rows are links when `href` is given, buttons when `run` is,
+ * and plain when `static` is set. A `tile` draws the leading icon on a coloured square like Settings.
+ * @param {{label:string,detail?:string,value?:string,leading?:IconName,tile?:'blue'|'green'|'orange'|'red'|'gray'|'indigo',tone?:'danger'|'tint',href?:string,run?:(event:MouseEvent)=>void,chevron?:boolean,thumb?:string|null,static?:boolean}} options
  */
-export function row({ label, detail, value, leading, tone, href, run, chevron = true, thumb }) {
+export function row({ label, detail, value, leading, tile, tone, href, run, chevron = true, thumb, static: still = false }) {
   const body = [
     thumb
       ? h("img", { class: "row-thumb", src: thumb, alt: "", width: 44, height: 44, loading: "lazy", referrerpolicy: "no-referrer" })
       : leading
-        ? h("span", { class: "row-icon" }, icon(leading))
+        ? h("span", { class: `row-icon${tile ? ` tile-${tile}` : ""}` }, icon(leading))
         : null,
     h(
       "span",
@@ -292,20 +355,22 @@ export function row({ label, detail, value, leading, tone, href, run, chevron = 
       detail ? h("span", { class: "row-detail" }, detail) : null,
     ),
     value ? h("span", { class: "row-value" }, value) : null,
-    chevron ? h("span", { class: "row-chevron", "aria-hidden": "true" }, icon("chevron")) : null,
+    chevron && !still ? h("span", { class: "row-chevron", "aria-hidden": "true" }, icon("chevron")) : null,
   ];
-  const cls = `row${tone === "danger" ? " row-danger" : ""}`;
+  const cls = `row${tone ? ` row-${tone}` : ""}${still ? " row-static" : ""}`;
+  if (still) return h("div", { class: cls }, ...body);
   return href
     ? h("a", { class: cls, href, onclick: run }, ...body)
     : h("button", { type: "button", class: cls, onclick: run }, ...body);
 }
-/** @param {string} title @param {...(Child|Child[])} rows */
-export function group(title, ...rows) {
+/** An inset grouped section: optional header, the rows, optional footer. @param {string} title @param {Child|Child[]} rows @param {string} [footer] */
+export function group(title, rows, footer = "") {
   return h(
     "section",
     { class: "group" },
     title ? h("h2", { class: "group-title" }, title) : null,
-    h("div", { class: "group-rows" }, ...rows),
+    h("div", { class: "group-rows" }, rows),
+    footer ? h("p", { class: "group-note" }, footer) : null,
   );
 }
 

@@ -7,11 +7,12 @@ import { namePage } from "./pages/name.js";
 import { pastPage } from "./pages/past.js";
 import { helpPage } from "./pages/help.js";
 import { weekPage } from "./pages/week.js";
+import { clearProofs, clockKey, dishPage, nowPage, overdueCount } from "./pages/now.js";
 import { footagePage, stopFootage } from "./pages/footage.js";
-import { announce, button, fill, h, heading, icon } from "./ui.js";
+import { announce, avatar, button, closeSheet, fill, h, heading, icon, tabGlyph } from "./ui.js";
 
 /** @typedef {import('./types.js').Visit} Visit */
-/** @typedef {'week'|'name'|'mine'|'past'|'help'|'footage'} Page */
+/** @typedef {'now'|'dish'|'league'|'name'|'mine'|'past'|'help'|'footage'} Page */
 /** @typedef {'push'|'pop'|'tab'|'advance'|'retreat'} Motion */
 const root = /** @type {HTMLDivElement} */ (document.getElementById("app"));
 history.scrollRestoration = "manual";
@@ -25,6 +26,7 @@ const state = {
   skipped: new Set(),
   showWeak: false,
   pending: new Set(),
+  feedbackVisit: null,
   working: false,
   loading: false,
 };
@@ -34,6 +36,7 @@ let answerError = "",
   problem = "",
   badge = 0,
   fingerprint = "",
+  lastClock = "",
   renderedAt = 0,
   renderOwed = false;
 /** @type {Motion|null} */
@@ -50,16 +53,28 @@ window.addEventListener("scroll", () => {
 
 const answers = pendingAnswers({
   send: async (entry) => {
-    const updated = await act(entry.visit.id, entry.action, entry.body);
-    if (updated.verdict?.kind === "cant_tell")
+    const updated = await act(entry.visit, entry.action, entry.body);
+    if (updated?.hidden || updated?.verdict?.kind === "cant_tell")
       state.skipped.add(entry.visit.id);
   },
   changed: () => {
-    state.pending = new Set(answers.entries.keys());
+    const pending = new Set(answers.entries.keys());
+    const sameCases = pending.size === state.pending.size && [...pending].every((id) => state.pending.has(id));
+    state.pending = pending;
     renderReceipts();
-    render();
+    if (!sameCases) render();
   },
   saved: async (entry) => {
+    if (entry.action === "verdict" && page() === "name")
+      state.feedbackVisit = entry.visit;
+    if (page() === "name") {
+      const current = new URL(location.href);
+      if (current.searchParams.get("case") === String(entry.visit.id)) {
+        current.searchParams.delete("case");
+        current.searchParams.delete("dish");
+        history.replaceState(history.state, "", current);
+      }
+    }
     announce(`${entry.visit.title}: saved.`);
     await refresh();
   },
@@ -76,6 +91,13 @@ const mockQuery = mock ? "?mock=1" : "";
 function href(path) {
   return path + (mock ? (path.includes("?") ? "&mock=1" : mockQuery) : "");
 }
+/** This screen's path, without the mock flag, so it compares with a parent path. */
+function here() {
+  const query = new URLSearchParams(location.search);
+  query.delete("mock");
+  const search = query.toString();
+  return location.pathname + (search ? `?${search}` : "");
+}
 /** @returns {Page} */
 function page() {
   const path = location.pathname;
@@ -89,29 +111,55 @@ function page() {
           ? "mine"
           : path.startsWith("/past")
             ? "past"
-            : "week";
+            : path.startsWith("/league")
+              ? "league"
+              : path.startsWith("/dish")
+                ? "dish"
+                : "now";
 }
 /** @param {Page} current @returns {{parent:string,label:string}|null} Pushed screens go back to their parent. */
 function parentOf(current) {
   if (current === "help") return { parent: "/mine", label: "Me" };
+  if (current === "dish") return { parent: "/", label: "Dishes" };
+  if (current === "footage") {
+    const query = new URLSearchParams(location.search);
+    const dish = query.get("dish");
+    if (query.get("from") === "cleanup" && dish) return { parent: `/dish?id=${encodeURIComponent(dish)}`, label: "Dish" };
+  }
+  // On phones Me is pushed from the header; wide screens list it in the sidebar.
+  if (current === "mine") return matchMedia("(min-width: 900px)").matches ? null : { parent: "/", label: "Dishes" };
+  if (current === "name")
+    return state.selected
+      ? { parent: `/past?start=${encodeURIComponent(state.selected)}`, label: "Week results" }
+      : { parent: "/", label: "Dishes" };
   if (current === "past")
     return state.selected
       ? { parent: "/past", label: "Past weeks" }
-      : { parent: "/mine", label: "Me" };
+      : { parent: "/league", label: "League" };
   return null;
 }
 const depth = () => Number(history.state?.depth) || 0;
 let lastDepth = depth();
-/** @param {string} path @param {'push'|'pop'|'tab'} [direction] */
-function navigate(path, direction = "push") {
+/** @param {string} path @param {'push'|'pop'|'tab'} [direction] @param {boolean} [replace] Swap this entry instead of adding one. */
+function navigate(path, direction = "push", replace = false) {
+  const fromFootage = page() === "footage";
   scrolls.set(location.pathname + location.search, window.scrollY);
   stopFootage();
   root.querySelector(".footage-page")?.remove();
   void answers.flush();
-  lastDepth = depth() + 1;
-  history.pushState({ depth: lastDepth }, "", href(path));
-  state.skipped.clear();
-  state.showWeak = false;
+  if (replace) {
+    lastDepth = depth();
+    history.replaceState({ depth: lastDepth, from: history.state?.from }, "", href(path));
+  } else {
+    const from = here();
+    lastDepth = depth() + 1;
+    history.pushState({ depth: lastDepth, from }, "", href(path));
+  }
+  if (!fromFootage && !path.startsWith("/footage?")) {
+    state.skipped.clear();
+    state.showWeak = false;
+    state.feedbackVisit = null;
+  }
   syncSelection();
   motion = direction;
   render(true);
@@ -122,7 +170,7 @@ function navigate(path, direction = "push") {
 }
 function syncSelection() {
   const selected =
-    page() === "past"
+    page() === "past" || page() === "name"
       ? new URLSearchParams(location.search).get("start") || ""
       : "";
   if (selected !== state.selected) {
@@ -165,6 +213,10 @@ async function leave() {
 }
 function clearSession() {
   stopFootage();
+  clearProofs();
+  closeSheet();
+  const photo = document.getElementById("photo-dialog");
+  if (photo instanceof HTMLDialogElement) photo.close();
   answers.cancel();
   state.pending.clear();
   answerError = "";
@@ -178,6 +230,7 @@ function clearSession() {
   state.offline = false;
   state.loading = false;
   state.skipped.clear();
+  state.feedbackVisit = null;
   state.showWeak = false;
   state.selected = "";
   scrolls.clear();
@@ -188,19 +241,20 @@ onSignedOut(clearSession);
 
 /** Tabs keep their place in the DOM across pages so nothing flashes on navigation. */
 const tabs = /** @type {const} */ ([
-  ["week", "This week", "/", "house"],
-  ["name", "Dishes", "/name", "dish"],
-  ["footage", "Footage", "/footage", "film"],
-  ["mine", "Me", "/mine", "person"],
+  ["now", "Dishes", "/", "dishes"],
+  ["league", "League", "/league", "league"],
+  ["footage", "Camera", "/footage", "camera"],
+  ["mine", "Me", "/mine", "me"],
 ]);
-/** @type {{title:HTMLElement,back:HTMLElement,bar:HTMLElement,main:HTMLElement,tabbar:HTMLElement,receipts:HTMLElement}|null} */
+/** @type {{title:HTMLElement,back:HTMLElement,bar:HTMLElement,main:HTMLElement,tabbar:HTMLElement,receipts:HTMLElement,me:HTMLElement}|null} */
 let frame = null;
 function mountFrame() {
   if (frame && root.contains(frame.main)) return frame;
   document.documentElement.classList.toggle("demo", mock);
   const title = h("p", { class: "navbar-title", "aria-hidden": "true" }),
     back = h("div", { class: "navbar-leading" }),
-    bar = h("header", { class: "navbar" }, back, title, h("div")),
+    me = h("div", { class: "navbar-trailing" }),
+    bar = h("header", { class: "navbar" }, back, title, me),
     main = h("main", { id: "main", class: "main" }),
     receipts = h("div", { class: "receipts" }),
     tabbar = h("nav", { class: "tabbar", "aria-label": "Main navigation" });
@@ -219,14 +273,14 @@ function mountFrame() {
     ),
     tabbar,
   );
-  frame = { title, back, bar, main, tabbar, receipts };
+  frame = { title, back, bar, main, tabbar, receipts, me };
   return frame;
 }
 function paintTabs() {
   if (!frame) return;
   const current = page();
   const active =
-    current === "past" || current === "help" ? "mine" : current;
+    current === "past" ? "league" : current === "help" ? "mine" : current === "name" || current === "dish" ? "now" : current;
   fill(
     frame.tabbar,
     h(
@@ -246,13 +300,13 @@ function paintTabs() {
       h(
         "a",
         {
-          class: "tab",
+          class: key === "mine" ? "tab tab-wide-only" : "tab",
           href: href(path),
           "aria-current": active === key ? "page" : null,
-          "aria-label": key === "name" && badge ? `${label}, ${badge} waiting` : null,
+          "aria-label": key === "now" && badge ? `${label}, ${badge} waiting` : null,
           onclick: (/** @type {MouseEvent} */ e) => {
             e.preventDefault();
-            if (current === key) window.scrollTo({ top: 0, behavior: "smooth" });
+            if (current === key && !state.selected) window.scrollTo({ top: 0, behavior: "smooth" });
             else if (active === key && current !== key) navigate(path, "pop");
             else navigate(path, "tab");
           },
@@ -260,8 +314,8 @@ function paintTabs() {
         h(
           "span",
           { class: "tab-icon" },
-          icon(glyph),
-          key === "name" && badge
+          tabGlyph(glyph),
+          key === "now" && badge
             ? h("span", { class: "tab-badge", "aria-hidden": "true" }, badge > 99 ? "99+" : badge)
             : null,
         ),
@@ -282,8 +336,10 @@ function paintBar() {
           button(
             "",
             () => {
-              if (depth() > 0) history.back();
-              else navigate(parent.parent, "pop");
+              // Go back only when the previous entry really is the parent; a deep link or a
+              // screen reached another way swaps itself for the parent instead.
+              if (depth() > 0 && history.state?.from === parent.parent) history.back();
+              else navigate(parent.parent, "pop", true);
             },
             "navbar-back",
           ),
@@ -291,7 +347,21 @@ function paintBar() {
       : []),
   );
   const back = frame.back.querySelector("button");
-  if (back && parent) back.append(icon("back"), parent.label);
+  if (back && parent) {
+    back.append(icon("back"));
+    back.setAttribute("aria-label", parent.label);
+  }
+  // Me lives behind the header button on the three top-level tabs.
+  frame.me.replaceChildren(
+    ...(state.me && !parent && current !== "mine"
+      ? [h("a", {
+          class: "navbar-me",
+          href: href("/mine"),
+          "aria-label": "Me",
+          onclick: (/** @type {MouseEvent} */ e) => { e.preventDefault(); navigate("/mine"); },
+        }, avatar(state.me.resident.name || "Me"))]
+      : []),
+  );
 }
 /** Compact title fades in once the large title scrolls under the bar. */
 function watchTitle() {
@@ -307,7 +377,7 @@ function watchTitle() {
   bar.classList.remove("navbar-scrolled");
   titleWatch = new IntersectionObserver(
     ([entry]) => bar.classList.toggle("navbar-scrolled", !entry.isIntersecting),
-    { rootMargin: "-56px 0px 0px 0px" },
+    { rootMargin: `-${bar.getBoundingClientRect().bottom}px 0px 0px 0px` },
   );
   titleWatch.observe(heading);
 }
@@ -419,14 +489,6 @@ function shell(content) {
   paintTabs();
   renderReceipts();
   watchTitle();
-  if (state.offline)
-    root
-      .querySelectorAll(
-        '.chip,.verdict-button,.duplicate-choice,.settle-actions button,.record-actions button[type="submit"]',
-      )
-      .forEach((button) => {
-        if (button instanceof HTMLButtonElement) button.disabled = true;
-      });
   const label = main.querySelector("h1")?.textContent;
   document.title = label ? `${label} · Highest House` : "Highest House";
 }
@@ -444,7 +506,7 @@ async function enter() {
   state.loading = true;
   motion = null;
   shell(skeleton());
-  await refresh(true);
+  await refresh();
   focusHeading();
 }
 /** Signed photo links change on every read; they shouldn't cause a redraw by themselves. */
@@ -453,8 +515,7 @@ function contentKey(/** @type {import("./types.js").Week} */ data) {
     key.endsWith("_url") ? Boolean(value) : value,
   );
 }
-/** @param {boolean} [initial] */
-async function refresh(initial = false) {
+async function refresh() {
   if (state.working) return;
   if (refreshing) {
     refreshAgain = true;
@@ -465,26 +526,31 @@ async function refresh(initial = false) {
     selected = state.selected;
   let changed = true;
   try {
-    // The first authenticated read warms the server's signing-key cache. A
-    // parallel cold read deliberately returns 503 while that refresh is held.
-    const identity = !state.me || initial ? await getMe() : state.me;
     const data = await getWeek(selected);
+    const identity = data.me || state.me || await getMe();
     if (requestEpoch !== epoch || selected !== state.selected) return;
+    // Deadlines count down between loads, so a new minute on Dishes is a change too.
     const key = contentKey(data);
+    const clock = clockKey(data);
+    const counting = page() === "now" || page() === "dish";
+    const nextBadge = selected ? badge : data.week.closed ? 0 : overdueCount(data) + data.clear_count;
     changed =
       key !== fingerprint ||
+      nextBadge !== badge ||
+      (counting && clock !== lastClock) ||
       !state.me ||
       state.offline ||
       Boolean(problem) ||
       // Photo links last 30 minutes, so a long-open page still gets fresh ones.
       Date.now() - renderedAt > 15 * 60000;
     fingerprint = key;
+    lastClock = clock;
     state.me = identity;
     state.data = data;
     state.offline = false;
     problem = "";
     if (!selected)
-      badge = data.week.closed ? 0 : data.clear_count;
+      badge = data.week.closed ? 0 : overdueCount(data) + data.clear_count;
     state.lastLoaded = Date.now();
   } catch (error) {
     if (requestEpoch !== epoch) return;
@@ -546,7 +612,7 @@ function render(force = false) {
   if (state.me && page() === "footage") {
     // Weekly background reads must not replace or interrupt the active video.
     if (!root.querySelector(".footage-page"))
-      transition(() => shell(footagePage()));
+      transition(() => shell(footagePage(context)));
     else {
       paintBar();
       paintTabs();
@@ -582,17 +648,21 @@ function render(force = false) {
             ? minePage(context)
             : page() === "past"
               ? pastPage(context)
-              : weekPage(context),
+              : page() === "league"
+                ? weekPage(context)
+                : page() === "dish"
+                  ? dishPage(context)
+                  : nowPage(context),
     ),
   );
 }
-/** @param {Visit} dish @param {'name'|'dispute'|'settle'|'verdict'} action @param {unknown} body @param {string} message */
+/** @param {Visit} dish @param {'name'|'split'|'dispute'|'settle'|'verdict'} action @param {unknown} body @param {string} message */
 async function mutate(dish, action, body, message) {
   if (state.working || state.offline) {
     announce("Reconnect to the kitchen before changing a dish.");
     return false;
   }
-  if (action === "name" || action === "verdict") {
+  if (action === "name" || action === "verdict" || action === "split") {
     answerError = "";
     motion = "advance";
     answers.add(dish, action, body, message);
@@ -609,8 +679,8 @@ async function mutate(dish, action, body, message) {
   const error = scope?.querySelector(".action-error");
   if (error) error.textContent = "";
   try {
-    const updated = await act(dish.id, action, body);
-    if (state.data) {
+    const updated = await act(dish, action, body);
+    if (state.data && updated) {
       state.data.visits = state.data.visits.map((d) =>
         d.id === dish.id ? updated : d,
       );
@@ -619,7 +689,7 @@ async function mutate(dish, action, body, message) {
         .reduce((n, v) => n + v.dish_ids.length, 0);
     }
     announce(message);
-    if (!updated.resident && updated.verdict?.kind === "cant_tell")
+    if (updated && !updated.resident && updated.verdict?.kind === "cant_tell")
       state.skipped.add(dish.id);
     else state.skipped.delete(dish.id);
     state.working = false;

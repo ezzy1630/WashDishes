@@ -1,6 +1,7 @@
 """Synthetic local evidence rendered by the production filmstrip renderer."""
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -17,7 +18,8 @@ from wash_dishes.filmstrip import render  # noqa: E402
 parser = argparse.ArgumentParser()
 parser.add_argument('--output', required=True)
 output = Path(parser.parse_args().output).resolve()
-if not output.is_relative_to('/Volumes/Neural/dishwatch-scratch'):
+scratch = Path(os.environ.get('DISHWATCH_OUTPUT', '/Volumes/Neural/dishwatch-scratch')).resolve()
+if not output.is_relative_to(scratch) or output.is_relative_to(Path(__file__).resolve().parents[2]):
     raise SystemExit('Fixture output must stay in scratch.')
 output.mkdir(parents=True, exist_ok=True)
 titles = {101:'Pan and pot',103:'Dinner plate',104:'Pan by the stove',105:'Pot on the counter',106:'2 pans, pot and plate',110:'Pot and bowl',112:'Object near the stove',113:'Cup on the counter'}

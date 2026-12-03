@@ -83,7 +83,7 @@ def _image(jpeg: bytes) -> np.ndarray:
 
 
 def _box(box: list) -> bool:
-    return (len(box) == 4 and all(np.isfinite(v) for v in box) and min(box[:2]) >= 0
+    return (len(box) == 4 and all(np.isfinite(v) for v in box) and all(0 <= v < 1 for v in box[:2])
             and min(box[2:]) > 0 and box[0] + box[2] <= 1.001 and box[1] + box[3] <= 1.001)
 
 

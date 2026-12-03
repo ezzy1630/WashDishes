@@ -5,6 +5,7 @@ from wash_dishes.app import create_app
 from wash_dishes.config import Config
 from wash_dishes.media import Media
 from wash_dishes.store import Store
+from wash_dishes.video_frames import passthrough_option
 
 
 @pytest.fixture
@@ -63,3 +64,17 @@ def authenticated(client):
     assert response.status_code == 200
     client.headers["X-CSRF-Token"] = response.json()["csrf_token"]
     return client
+
+
+@pytest.fixture
+def stalled_video(tmp_path):
+    import shutil
+    import subprocess
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("requires ffmpeg")
+    clip = tmp_path / "stall.ts"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=10:duration=5.6",
+                    "-vf", "select='eq(n,0)+eq(n,41)+eq(n,54)'", passthrough_option(), "passthrough",
+                    "-c:v", "libx264", "-g", "1", "-bf", "0", str(clip)], check=True)
+    return clip

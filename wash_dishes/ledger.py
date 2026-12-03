@@ -12,9 +12,9 @@ import json
 import threading
 from datetime import datetime
 from datetime import timezone as utc
-from pathlib import Path
 
-from .collage import STAGES, VERSION, dish_name, place, render
+from .collage import VERSION, dish_name, place, render
+from .evidence_claims import proof_panels, proof_path
 from .store import Store, stamp
 
 COUNTS = """o.confidence='confirmed' AND o.lifecycle NOT IN ('disputed','dismissed')
@@ -42,11 +42,11 @@ def person(store: Store, resident_id: int) -> dict:
     with store.lock:
         rows = store.conn.execute(f"SELECT p.obligation_id id, p.data, o.dishes, o.location {NAMED} AND o.resident_id=?",
                                   (resident_id,)).fetchall()
-    folder = Path(store.root) / "proofs"
     items = []
     for row in rows:
         data = json.loads(row["data"])
-        kept = all((folder / str(row["id"]) / f"{key}.jpg").exists() for key in STAGES)
+        panels = list(proof_panels(data))
+        kept = len(panels) == 4 and all(proof_path(store.root, row["id"], key) for key, *_ in panels)
         items.append({"id": row["id"], "dish": _dish(row["dishes"], data), "location": place(row["location"]),
                       "put_down_at": _at(data["putting_at"]), "late_at": _at(data["late_at"]),
                       "image_url": image_url(row["id"], resident_id) if kept else None})
@@ -66,16 +66,18 @@ def picture(store: Store, obligation_id: int) -> bytes:
         row = store.conn.execute(f"""SELECT p.data, o.dishes, o.location, r.id resident_id, r.name FROM proofs p JOIN obligations o ON o.id=p.obligation_id
             LEFT JOIN residents r ON r.id=o.resident_id AND {COUNTS} WHERE p.status='ready' AND p.obligation_id=?
             AND NOT EXISTS (SELECT 1 FROM house_verdicts v WHERE v.obligation_id=o.id)""", (obligation_id,)).fetchone()
-    folder = Path(store.root) / "proofs" / str(obligation_id)
-    if row is None or not all((folder / f"{key}.jpg").exists() for key in STAGES):
+    if row is None:
         raise LookupError("This proof picture is no longer kept.")
-    cached = folder / f"collage-v{VERSION}-{row['resident_id'] or 0}.jpg"
+    data = json.loads(row["data"])
+    paths = {key: proof_path(store.root, obligation_id, key) for key, *_ in proof_panels(data)}
+    if len(paths) != 4 or not all(paths.values()):
+        raise LookupError("This proof picture is no longer kept.")
+    cached = paths['before'].parent / f"collage-v{VERSION}-{row['resident_id'] or 0}.jpg"
     with _render_lock:
         if not cached.exists():
-            data = json.loads(row["data"])
             meta = data | {"dish": _dish(row["dishes"], data), "location": place(row["location"])}
             tmp = cached.with_suffix(".tmp")
-            tmp.write_bytes(render(meta, {key: (folder / f"{key}.jpg").read_bytes() for key in STAGES}, row["name"]))
+            tmp.write_bytes(render(meta, {key: path.read_bytes() for key, path in paths.items()}, row["name"]))
             tmp.replace(cached)
         return cached.read_bytes()
 

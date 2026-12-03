@@ -14,7 +14,7 @@ import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-KINDS = frozenset(("person", "plate", "bowl", "cup", "fork", "knife", "spoon", "pot", "pan"))
+from .vision import OBSERVED_KINDS
 
 
 class Journal:
@@ -30,6 +30,7 @@ class Journal:
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.execute("PRAGMA cache_size=-1024")
         self.conn.execute("CREATE TABLE IF NOT EXISTS frames(at REAL PRIMARY KEY, detections TEXT NOT NULL) WITHOUT ROWID")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS replayed_frames(at REAL PRIMARY KEY, detections TEXT NOT NULL) WITHOUT ROWID")
         self.conn.commit()
         self.max_fps, self.batch_seconds, self.batch_size = max_fps, batch_seconds, batch_size
         self.pending: list[tuple[float, str]] = []
@@ -48,25 +49,17 @@ class Journal:
                 self.flush()
             if self.last_at is not None and abs(at - self.last_at) < 1 / self.max_fps - 1e-6:
                 return False
-            kept = []
-            for detection in detections:
-                kind, score, box = detection.get("kind"), detection.get("score"), detection.get("box")
-                if not isinstance(kind, str) or kind not in KINDS or not isinstance(score, (int, float)) or not math.isfinite(score) or not .2 <= score <= 1:
-                    continue
-                if not isinstance(box, (list, tuple)) or len(box) != 4 or not all(isinstance(v, (float, int)) and math.isfinite(v) for v in box):
-                    continue
-                x, y, w, h = (round(float(v), 4) for v in box)
-                if min(x, y) < 0 or min(w, h) <= 0 or x + w > 1.0001 or y + h > 1.0001:
-                    continue
-                item = {"kind": kind, "score": round(score, 4), "box": [x, y, w, h]}
-                if isinstance(detection.get("track_id"), int):
-                    item["track_id"] = detection["track_id"]
-                kept.append(item)
-            self.pending.append((at, json.dumps(kept, separators=(",", ":"))))
+            self.pending.append((at, _encode(detections, tracked=True)))
             self.last_at = at
             if len(self.pending) >= self.batch_size or time.monotonic() - self.last_flush >= self.batch_seconds:
                 self.flush()
             return True
+
+    def save_replay(self, frames: list[tuple[float, list[dict]]]) -> None:
+        """Commit a verified recording window without rewriting live observations."""
+        with self.lock, self.conn:
+            self.conn.executemany("INSERT OR IGNORE INTO replayed_frames VALUES(?,?)",
+                                  ((at, _encode(detections, tracked=False)) for at, detections in frames))
 
     def flush(self) -> None:
         with self.lock:
@@ -83,15 +76,32 @@ class Journal:
         with self.lock:
             self.flush()
             with self.conn:
-                return self.conn.execute("DELETE FROM frames WHERE at < ?", (now - buffer_hours * 3600,)).rowcount
+                cutoff = now - buffer_hours * 3600
+                self.conn.execute("DELETE FROM replayed_frames WHERE at < ?", (cutoff,))
+                return self.conn.execute("DELETE FROM frames WHERE at < ?", (cutoff,)).rowcount
 
-    def frames(self, t0: float, t1: float) -> Iterator[dict]:
+    def frames(self, t0: float, t1: float, *, include_replay: bool = False,
+               latest_gap: float | None = None) -> Iterator[dict]:
         """Stream an ordered snapshot without holding the writer's lock during a search."""
         self.flush()
         connection = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
         try:
             connection.execute("PRAGMA cache_size=-1024")
-            for at, detections in connection.execute("SELECT at,detections FROM frames WHERE at>=? AND at<=? ORDER BY at", (t0, t1)):
+            live = "SELECT at,detections FROM frames WHERE at BETWEEN :start AND :end"
+            replay = """SELECT at,detections FROM replayed_frames r WHERE at BETWEEN :start AND :end
+                        AND NOT EXISTS (SELECT 1 FROM frames f WHERE f.at=r.at)"""
+            query = f"{live} UNION ALL {replay}" if include_replay else live
+            params = {"start": t0, "end": t1}
+            if latest_gap is not None:
+                # The arrival state resets at a gap. Include the observation
+                # before it so a still-present item reports the gap as unknown.
+                boundary = connection.execute(f"""SELECT at FROM (
+                    SELECT at, lag(at) OVER (ORDER BY at DESC) AS later FROM ({query})
+                    ) WHERE later-at > :gap ORDER BY at DESC LIMIT 1""",
+                    params | {"gap": latest_gap}).fetchone()
+                if boundary is not None:
+                    params["start"] = boundary[0]
+            for at, detections in connection.execute(f"{query} ORDER BY at", params):
                 yield {"at": at, "detections": json.loads(detections)}
         finally:
             connection.close()
@@ -115,3 +125,21 @@ class Journal:
 
     def __exit__(self, *_):
         self.close()
+
+
+def _encode(detections: Iterable[dict], *, tracked: bool) -> str:
+    kept = []
+    for detection in detections:
+        kind, score, box = detection.get("kind"), detection.get("score"), detection.get("box")
+        if not isinstance(kind, str) or kind not in OBSERVED_KINDS or not isinstance(score, (int, float)) or not math.isfinite(score) or not .2 <= score <= 1:
+            continue
+        if not isinstance(box, (list, tuple)) or len(box) != 4 or not all(isinstance(v, (float, int)) and math.isfinite(v) for v in box):
+            continue
+        x, y, w, h = (round(float(v), 4) for v in box)
+        if min(x, y) < 0 or min(w, h) <= 0 or x + w > 1.0001 or y + h > 1.0001:
+            continue
+        item = {"kind": kind, "score": round(score, 4), "box": [x, y, w, h]}
+        if tracked and isinstance(detection.get("track_id"), int):
+            item["track_id"] = detection["track_id"]
+        kept.append(item)
+    return json.dumps(kept, separators=(",", ":"))

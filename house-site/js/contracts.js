@@ -92,6 +92,46 @@ function dispute(value) {
   };
 }
 /** @param {unknown} value */
+function timestamp(value) {
+  const at = string(value);
+  if (!Number.isFinite(Date.parse(at))) throw new Error("Invalid house timestamp");
+  return at;
+}
+/** @param {unknown} value */
+function claims(value) {
+  return value == null ? [] : array(value, (item) => {
+    const c = object(item);
+    const kind = string(c.kind), at = timestamp(c.at);
+    const footageAt = c.footage_at === undefined && !["visibility_gap", "firsthand"].includes(kind)
+      ? new Date(Math.max(0, Date.parse(at) - 5000)).toISOString()
+      : nullable(c.footage_at, timestamp);
+    return { kind, label: string(c.label), at, footage_at: footageAt, panel: nullable(c.panel, string),
+      dish_id: id(c.dish_id), image_url: nullable(c.image_url, string) };
+  });
+}
+/** @param {unknown} value */
+function coverage(value) {
+  if (value == null) return null;
+  const c = object(value);
+  if (c.state !== "ready" && c.state !== "paused" && c.state !== "unknown")
+    throw new Error("Invalid house coverage");
+  return { state: c.state, message: string(c.message), since: nullable(c.since, timestamp) };
+}
+/** @param {unknown} value */
+function cleanupItem(value) {
+  const c = object(value);
+  return { id: id(c.id), title: string(c.title), location: string(c.location),
+    last_seen_at: nullable(c.last_seen_at, timestamp), due_at: nullable(c.due_at, timestamp),
+    cleanup_status: string(c.cleanup_status),
+    visibility: nullable(c.visibility, string), evidence_id: nullable(c.evidence_id, string),
+    evidence_at: nullable(c.evidence_at, timestamp),
+    handling_at: nullable(c.handling_at, number), resident_name: nullable(c.resident_name, string),
+    sightings: c.sightings == null ? [] : array(c.sightings, (v) => {
+      const photo = object(v);
+      return { at: timestamp(photo.at), id: nullable(photo.id, string) };
+    }) };
+}
+/** @param {unknown} value */
 export function dish(value) {
   const d = object(value);
   return {
@@ -109,6 +149,8 @@ export function dish(value) {
     dispute: nullable(d.dispute, dispute),
     filmstrip_url: nullable(d.filmstrip_url, string),
     photo_url: nullable(d.photo_url, string),
+    claims: claims(d.claims),
+    verified_proof: d.verified_proof === true,
     ...mediaSize(d),
     can_name: boolean(d.can_name),
     can_dispute: boolean(d.can_dispute),
@@ -123,7 +165,9 @@ export function week(value) {
     weights = object(r.weights);
   const timezone = string(w.timezone);
   new Intl.DateTimeFormat("en", { timeZone: timezone });
+  const visits = array(x.visits, visit);
   return {
+    me: nullable(x.me, me),
     start_week: string(x.start_week),
     week: {
       start: string(w.start),
@@ -161,8 +205,15 @@ export function week(value) {
         why: string(d.why),
       };
     }),
-    dishes: array(x.dishes, dish),
-    visits: array(x.visits, visit),
+    dishes: x.dishes == null ? visits.flatMap((item) => item.dishes) : array(x.dishes, dish),
+    visits,
+    recent_proof: nullable(x.recent_proof, (item) => {
+      const proof = object(item);
+      return { id: id(proof.id), title: string(proof.title), location: string(proof.location), start: string(proof.start) };
+    }),
+    coverage: coverage(x.coverage ?? w.coverage),
+    answerable_visit_id: nullable(x.answerable_visit_id, id),
+    cleanup_items: x.cleanup_items == null ? [] : array(x.cleanup_items, cleanupItem),
     unnamed_count: number(x.unnamed_count),
     unreviewed_count: number(x.unreviewed_count),
     clear_count: number(x.clear_count),
@@ -235,6 +286,12 @@ export function visit(value) {
   const v = object(value);
   return {
     id: id(v.id),
+    visit_id: id(v.id),
+    dishes: v.dishes == null ? [] : array(v.dishes, dish),
+    item_id: /** @type {ReturnType<typeof id>|null} */ (null),
+    hidden: v.hidden === undefined ? false : boolean(v.hidden),
+    split: v.split === undefined ? false : boolean(v.split),
+    can_split: v.can_split === undefined ? null : boolean(v.can_split),
     dish_ids: array(v.dish_ids, id),
     title: string(v.title),
     area: string(v.area),
@@ -242,6 +299,7 @@ export function visit(value) {
     points: number(v.points),
     filmstrip_url: nullable(v.filmstrip_url, string),
     photo_url: nullable(v.photo_url, string),
+    claims: claims(v.claims),
     ...mediaSize(v),
     arrival_seen: boolean(v.arrival_seen),
     evidence: evidence(v.evidence),
@@ -256,6 +314,11 @@ export function visit(value) {
     can_dispute: boolean(v.can_dispute),
     can_settle: boolean(v.can_settle),
   };
+}
+
+/** @param {unknown} value */
+export function visitGuess(value) {
+  return nullable(object(value).guess, guess);
 }
 
 /** @param {unknown} value @returns {{kind:'not_dish'|'clean'|'duplicate'|'cant_tell',by:ReturnType<typeof resident>|null,at:string}} */
@@ -310,7 +373,17 @@ export function footage(value) {
     moments: array(v.moments, (item) => {
       const m = object(item), kind = string(m.kind);
       if (kind !== "dish" && kind !== "person") throw new Error("Invalid footage moment");
-      return { at: number(m.at), kind, label: string(m.label) };
+      const track = nullable(m.track, item => {
+        const t = object(item), clip = string(t.clip);
+        const frames = array(t.frames, item => {
+          const f = object(item), box = array(f.box, number), offset = number(f.offset);
+          if (box.length !== 4 || box.some(n => n > 1) || offset > 60) throw new Error("Invalid dish outline");
+          return { offset, box };
+        });
+        if (!/^[a-f0-9]{32}$/.test(clip) || frames.length > 16) throw new Error("Invalid marked recording");
+        return { clip, frames };
+      });
+      return { at: number(m.at), kind, label: string(m.label), track };
     }),
     clock_estimated: boolean(v.clock_estimated),
   };
@@ -322,4 +395,34 @@ export function footageChunk(value) {
   return { url: string(v.url), start, end, offset: number(v.offset),
     previous: nullable(v.previous, number), next: nullable(v.next, number),
     expires: number(v.expires), clock_estimated: boolean(v.clock_estimated) };
+}
+
+/** @param {unknown} value */
+export function investigation(value) {
+  const result = object(value), status = result.status ?? "complete";
+  if (status !== "running" && status !== "complete" && status !== "unavailable")
+    throw new Error("Invalid investigation status");
+  const job = nullable(result.id, string);
+  if (status === "running" && !job?.match(/^[a-z0-9-]+$/i))
+    throw new Error("Invalid investigation identity");
+  return { status, job, message: nullable(result.message, string),
+    coverage: nullable(result.coverage, (item) => {
+      const c = object(item);
+      return { sampled: number(c.sampled), start: number(c.start), end: number(c.end),
+        limited: boolean(c.budget_exhausted) };
+    }),
+    links: result.links == null ? [] : array(result.links, (item) => {
+      const link = object(item);
+      return { from: number(link.from), to: number(link.to), status: string(link.status) };
+    }),
+    segments: array(result.segments, (item) => {
+      const s = object(item);
+      return { at: number(s.at), label: string(s.label), kind: nullable(s.kind, string),
+        end: nullable(s.end_at, number), uncertainty: nullable(s.uncertainty, string) };
+    }),
+    gaps: result.gaps == null ? [] : array(result.gaps, (item) => {
+      const gap = object(item);
+      return { start: number(gap.start), end: number(gap.end) };
+    }),
+  };
 }

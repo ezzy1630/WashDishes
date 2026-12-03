@@ -224,7 +224,7 @@ function inline(wrap, o, action, done) {
 
 // Logging dishes by hand, for things the camera missed.
 export function logDishes() {
-  const kinds = ["plate", "bowl", "cup", "mug", "glass", "pot", "pan", "fork", "knife", "spoon", "cutlery", "other"];
+  const kinds = ["plate", "bowl", "cup", "mug", "glass", "pot", "pan", "griddle", "strainer", "baking tray", "fork", "knife", "spoon", "spatula", "cutlery", "other"];
   const rows = h("div", { class: "dish-rows" });
   const addRow = () => {
     if (rows.childElementCount >= 12) return;

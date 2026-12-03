@@ -5,13 +5,14 @@ import hashlib
 import io
 import json
 import os
-import threading
 from pathlib import Path
 
-from PIL import Image, ImageFont, UnidentifiedImageError
+from PIL import ImageFont
+from PIL.JpegImagePlugin import JpegImageFile
 
 from .media import Media
 from .notify import timezone
+from .process_lock import process_lock
 from .store import Store, parse_stamp, stamp, utcnow
 
 STAGES = ('before', 'using', 'leaving', 'later')
@@ -82,7 +83,7 @@ def render_collage(manifest: dict, pictures: dict[str, bytes]) -> bytes:
 class SequenceCollection:
     def __init__(self, store: Store, media: Media):
         self.store, self.media = store, media
-        self.lock = threading.RLock()
+        self.lock = process_lock(store.root, "sequences")
         self.error: str | None = None
 
     def _source_token(self, item: dict) -> str:
@@ -124,9 +125,9 @@ class SequenceCollection:
                 saved = self.store.evidence(candidate['id'])
                 try:
                     candidate_data = self.media.safe_path(saved['filename']).read_bytes()
-                    with Image.open(io.BytesIO(candidate_data)) as image:
+                    with JpegImageFile(io.BytesIO(candidate_data)) as image:
                         image.verify()
-                except (OSError, ValueError, UnidentifiedImageError):
+                except (OSError, ValueError, SyntaxError):
                     continue
                 photo, data = candidate, candidate_data
                 break

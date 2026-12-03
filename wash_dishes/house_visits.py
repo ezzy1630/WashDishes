@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from .evidence_claims import answerability
+
 
 def metadata(evidence: dict) -> dict | None:
     if evidence['kind'] != 'filmstrip' or evidence['label'] != 'arrival':
@@ -159,16 +161,20 @@ def serialize(group: dict, raw: dict[int, dict], dishes: dict[int, dict], *, gue
     def common(key):
         return first[key] if all(d[key] == first[key] for d in members) else None
     complete = set(group['dish_ids']) == set(group['all_dish_ids'])
-    return {'id': group['id'], 'dish_ids': group['dish_ids'],
+    split = any(raw[oid].get('house_split') for oid in group['dish_ids'])
+    claims = sorted((c for d in members for c in d['claims']), key=lambda c: c['at'])
+    return {'id': group['id'], 'dish_ids': group['dish_ids'], 'dishes': members, 'claims': claims,
+            'split': split, 'can_split': complete and len(members) > 1 and any(d['can_name'] for d in members),
+            'answerability': max((answerability(d['claims']) for d in members if d['can_name']), default=0),
             'title': title([raw[oid] for oid in group['dish_ids']]),
             'area': ', '.join(dict.fromkeys(d['location'] for d in members if d['location'])),
             'at': min(d['out_since'] for d in members), 'points': sum(d['points'] for d in members),
             'arrival_seen': group['arrival_seen'], 'alias_ids': group['alias_ids'],
-            'aliases': [dict(dishes[target], id=oid, duplicate_of=target, points=0,
+            'aliases': [dict(dishes[target], id=oid, duplicate_of=target, points=0, claims=[],
                              can_name=False, can_dispute=False, can_settle=False)
                         for oid, target in group['duplicate_of'].items()],
             'filmstrip_url': filmstrip_url, 'photo_url': first['photo_url'],
-            **{key: first[key] for key in ('filmstrip_width', 'filmstrip_height', 'photo_width', 'photo_height')},
+            **{key: first[key] for key in ('filmstrip_width', 'filmstrip_height', 'photo_width', 'photo_height') if key in first},
             'resident': common('resident'), 'named_by': common('named_by'), 'named_at': common('named_at'),
-            'guess': guess, 'dispute': common('dispute'),
-            **{key: complete and all(d[key] for d in members) for key in ('can_name', 'can_dispute', 'can_settle')}}
+            'guess': None if split else guess, 'dispute': common('dispute'),
+            **{key: complete and not split and all(d[key] for d in members) for key in ('can_name', 'can_dispute', 'can_settle')}}

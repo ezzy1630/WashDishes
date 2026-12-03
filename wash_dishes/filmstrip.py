@@ -967,7 +967,9 @@ class Filmstrips:
         if not self.identify:
             return None
         with self.store.lock:
-            row = self.store.conn.execute("""SELECT v.* FROM arrival_visits v JOIN evidence e ON e.id=v.evidence_id
+            # Start from visits awaiting identification. Starting from the expiry
+            # index scans every visit once per retained photo under the shared lock.
+            row = self.store.conn.execute("""SELECT v.* FROM arrival_visits v CROSS JOIN evidence e ON e.id=v.evidence_id
                 WHERE e.expired=0 AND e.expires_at>? AND json_extract(v.metadata,'$.identity_pending_id') IS NOT NULL
                 AND COALESCE(json_extract(v.metadata,'$.identity_attempted_at'),'')<=? ORDER BY v.created_at LIMIT 1""",
                 (stamp(now), stamp(now-RETRY_DELAY))).fetchone()

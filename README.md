@@ -37,6 +37,12 @@ The default run script stores data in `.data/live` and `.data/demo`. The install
 
 ## Use the dashboard
 
+The operator health line shows the last finished recording, analysis time, and last saved evidence.
+On the private API, `GET /api/health` checks whether the web service is running.
+`GET /api/ready` returns 200 when the recorder has finished a nonempty segment in the past
+30 seconds and analysis has recently confirmed the monitored areas. A paused or unknown
+state returns 503. Use this second check to monitor whether new kitchen activity can enter review.
+
 People starts with the weekly kitchen-duty league: verified late dish points,
 the current pick, who's on duty, and unnamed visits to review. Pick a past week
 to see its frozen result. Naming a visit names all dishes from that trip together;
@@ -179,7 +185,7 @@ Run `scripts/check-js.sh` for browser-module syntax checks and the JavaScript be
 
 **Kitchen checks.** At 23:00 and 07:00 (local time, `WASHDISHES_TIMEZONE`), once every area has been still with nobody in it for a minute, the camera looks at every counter and the sink. These are presence checks: a visible dish may be dirty, clean or drying; washing quality still needs review. Each dish found is linked to an open record where one matches; that record gets the photo as "Still out at the 11 PM kitchen check". Review shows the check first: tap any outline that isn't a dish, add how many it missed, save. The answers label the second look, and a check with nothing missed becomes a fully labelled training frame. Now shows the latest check's count and how many of those dishes had no record (what tracking missed). A check that finds no quiet moment within three hours is recorded as missed.
 
-On the Jetson, `scripts/install-improvement-timers.sh TRUTH_JSON FOOTAGE_DIR [TRUTH_JSON FOOTAGE_DIR ...]` installs three user timers: identity refit daily at 04:30 (low priority, alongside live analysis), second-look retraining daily at 04:45 (holding out the truth windows), and retraining on Sunday at 02:00, which stops `dish-watch` and always starts it again afterwards. The Jetson's clock can boot at 1970 and jump forward once synced; the retraining unit's `ExecCondition` skips any run outside early Sunday so that jump can't start it. Monitoring pauses for the run, typically a few hours.
+The Jetson installer enables nightly person matching, resident-feedback learning, and hourly proof review. Weekly detector retraining is optional. See [Jetson operations](docs/jetson-operations.md) for the schedule, last-run receipts and recovery procedure.
 
 ## Access from your laptop through Tailscale
 
@@ -191,7 +197,7 @@ scripts/tailscale-serve.sh
 
 The script uses `tailscale serve --bg http://127.0.0.1:8787`; it prints the private HTTPS address. Open that address on your laptop and log in with the household key. This uses **Serve**, not public Funnel. No router port forwarding is needed. Tailscale account enrollment and tailnet policy remain operator-controlled. [Official Serve documentation](https://tailscale.com/kb/1242/tailscale-serve)
 
-For a Linux service, first install this checkout and its virtual environment on the Jetson, then run `scripts/install-jetson-service.sh` there. It validates the user systemd unit, starts live mode, and waits for the health endpoint before reporting success. Use `systemctl --user status dish-watch`, `systemctl --user restart dish-watch`, and `systemctl --user stop dish-watch` to manage it. Logs on this Jetson are available with `sudo journalctl _SYSTEMD_USER_UNIT=dish-watch.service`; the unprivileged user journal is unavailable on its current OS image. User lingering is needed for unattended startup without login; configure that explicitly on the Jetson. This service installer and Tailscale sharing are not run during local development.
+On the Jetson, run `scripts/install-jetson-service.sh` after preparing the checkout and virtual environment. It installs separate user services for the API, recorder and analysis. Proof review can stop analysis while the resident API and recorder stay up. See [Jetson operations](docs/jetson-operations.md) for service controls and a private restore rehearsal.
 
 Deploy the checkout under the service user's home directory. Private runtime data defaults to `~/.local/share/washdishes/live`. Use `scripts/tailscale-serve.sh` to obtain your own private HTTPS address and the CLI's `access-key` command to retrieve the household key. Keep deployment inventories, network addresses, keys, and household media outside Git. The tested setup monitors visible counters, stove, sink, drying racks, and storage with a 120-minute grace period; end-to-end household attribution accuracy remains unverified.
 

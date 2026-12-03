@@ -3,7 +3,13 @@ import pytest
 cv2 = pytest.importorskip("cv2")
 np = pytest.importorskip("numpy")
 
-from wash_dishes.alignment import REANCHOR_SECONDS, STABLE_READINGS, UNMATCHED_SECONDS, ViewAlignment, shift_areas  # noqa: E402
+from wash_dishes.alignment import (  # noqa: E402
+    REANCHOR_SECONDS,
+    STABLE_READINGS,
+    UNMATCHED_SECONDS,
+    ViewAlignment,
+    shift_areas,
+)
 
 
 def scene(dx=0, dy=0, brightness=1.0, seed=3):
@@ -141,3 +147,22 @@ def test_areas_shift_but_stay_inside_the_picture():
     areas = [{"id": "a", "box": [0.01, 0.5, 0.2, 0.2]}]
     assert shift_areas(areas, (-0.05, 0.02))[0]["box"] == pytest.approx([0.0, 0.52, 0.2, 0.2])
     assert shift_areas(areas, (0.0, 0.0)) is areas
+
+
+def test_unchanged_production_size_frames_keep_their_reference_across_days(tmp_path):
+    # The production aspect ratio becomes 480 x 270, an exact OpenCV DFT size.
+    # The 720 x 400 fixtures above require padding and miss this code path.
+    day = cv2.resize(cv2.imdecode(np.frombuffer(scene(), np.uint8), 0), (960, 540))
+    day_jpeg = cv2.imencode(".jpg", day)[1].tobytes()
+    night = cv2.imencode(".jpg", (day * 0.65).astype(np.uint8))[1].tobytes()
+    view = ViewAlignment(tmp_path / "ref.npy")
+    view.set_reference(day_jpeg)
+    reference = view.reference.copy()
+    for hour in range(48):
+        view.observe(day_jpeg if 7 <= hour % 24 < 18 else night, now=3600 * hour)
+    assert np.array_equal(view.reference, reference)
+    assert view.settled and view.state == "aligned"
+    moved = cv2.imencode(".jpg", np.roll(day, 160, axis=1))[1].tobytes()
+    for reading in range(STABLE_READINGS):
+        view.observe(moved, now=48 * 3600 + reading * 2)
+    assert view.state == "moved" and not view.settled

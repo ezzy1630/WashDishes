@@ -155,7 +155,9 @@ class ViewAlignment:
         if reference is None or current is None or current.shape != reference.shape:
             return None
         window = cv2.createHanningWindow(current.shape[::-1], cv2.CV_32F)
-        (sx, sy), response = cv2.phaseCorrelate(reference, current, window)
+        # OpenCV applies the window in place when both dimensions already fit
+        # its Fourier transform. Both pictures may be reused as anchors.
+        (sx, sy), response = cv2.phaseCorrelate(reference.copy(), current.copy(), window)
         return sx / current.shape[1], sy / current.shape[0], float(response)
 
     def _from_anchor(self, current) -> tuple[float, float, float] | None:

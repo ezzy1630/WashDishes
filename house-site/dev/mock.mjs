@@ -41,6 +41,11 @@ const clipFile = path.join(fixtureRoot, "footage-demo.mp4");
 execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i",
   "testsrc2=size=640x360:rate=10:duration=30", "-pix_fmt", "yuv420p",
   "-movflags", "+faststart", clipFile]);
+const auditClip = path.join(fixtureRoot, "footage-kitchen.mp4");
+execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-loop", "1", "-i",
+  path.join(fixtureRoot, fixtureInfo["101"].photo), "-t", "30", "-r", "10",
+  "-vf", "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
+  "-pix_fmt", "yuv420p", "-movflags", "+faststart", auditClip]);
 const footageStart = Math.floor(Date.now() / 1000) - 3600;
 const at = "2026-11-03T01:00:00-08:00";
 let closesAt = null,
@@ -52,6 +57,10 @@ let learningState = "cards",
   learningAnswers = [],
   helpCards = [];
 let dishes = [];
+let auditMode = false, coverage = "ready";
+let washed = new Set(), splitVisits = new Set(), caseDisplays = new Set();
+let investigations = new Map();
+const skippedItems = new Set();
 let confirmed = new Set();
 let passwords = new Map();
 let invites = new Set();
@@ -106,6 +115,13 @@ function item(id, kind, owner = null, dispute = null) {
   };
 }
 function reset() {
+  auditMode = false;
+  coverage = "ready";
+  washed.clear();
+  skippedItems.clear();
+  splitVisits.clear();
+  caseDisplays.clear();
+  investigations.clear();
   learningAnswers = [];
   learningState = "cards";
   helpCards = ["present", "kind", "missed", "identity", "same"].map(
@@ -159,7 +175,7 @@ reset();
 function permissions(d, user) {
   return {
     ...d,
-    can_name: !d.resident && (!d.verdict || d.verdict.kind === "cant_tell"),
+    can_name: !skippedItems.has(`${user.id}:${d.id}`) && !d.resident && (!d.verdict || d.verdict.kind === "cant_tell"),
     can_dispute: d.resident?.id === user.id && !d.dispute,
     can_settle:
       d.dispute?.state === "open" &&
@@ -167,6 +183,18 @@ function permissions(d, user) {
       d.resident?.id !== user.id &&
       d.named_by?.id !== user.id,
   };
+}
+function claims(id) {
+  const observed = id === 101 ? [
+    ["before", "Before this change", 265, "103-later.jpg"],
+    ["use", "Possible use at the stove", 300, "101-later.jpg"],
+    ["movement", "Carried toward the sink", 330, "104-later.jpg"],
+    ["late", "Matching pan still out", 360, "101-later.jpg"],
+  ] : id === 102 ? [["presence", "Pot visible on the counter", 380, "103-later.jpg"]] : [];
+  return observed.map(([kind, label, time, file]) => ({
+    kind, label, at: new Date((footageStart + time) * 1000).toISOString(),
+    dish_id: id, footage_at: new Date((footageStart + time - 6) * 1000).toISOString(), image_url: `http://127.0.0.1:${port}/dev/photos/${file}`,
+  }));
 }
 function visits(records, user) {
   const groups = [
@@ -185,6 +213,7 @@ function visits(records, user) {
   return units
     .map((list) => {
       const first = list[0],
+        split = splitVisits.has(first.id),
         v = permissions(first, user),
         title =
           list.length === 4
@@ -200,6 +229,12 @@ function visits(records, user) {
         title,
         area: fixtureInfo[String(first.id)]?.area || first.location,
         at: first.out_since,
+        ...(auditMode ? {
+          claims: list.flatMap((dish) => claims(dish.id)),
+          dishes: list.map((dish) => ({ ...permissions(dish, user), claims: claims(dish.id), verified_proof: dish.id === 101 })),
+          split,
+          can_split: list.length > 1 && list.some((dish) => permissions(dish, user).can_name),
+        } : {}),
         points: list.reduce((n, d) => n + d.points, 0),
         filmstrip_url: first.filmstrip_url,
         photo_url: first.photo_url,
@@ -210,12 +245,12 @@ function visits(records, user) {
         arrival_seen: first.arrival_seen,
         evidence: first.evidence,
         reason: first.reason,
-        resident: v.resident,
+        resident: split ? null : v.resident,
         named_by: v.named_by,
         named_at: v.named_at,
         verdict: first.verdict,
         guess:
-          !first.resident && first.id === 101 && !confirmed.has(first.id)
+          !split && !first.resident && first.id === 101 && !confirmed.has(first.id)
             ? {
                 resident_id: 2,
                 name: "Wren",
@@ -224,9 +259,9 @@ function visits(records, user) {
               }
             : null,
         dispute: v.dispute,
-        can_name: v.can_name,
-        can_dispute: v.can_dispute,
-        can_settle: v.can_settle,
+        can_name: !split && v.can_name,
+        can_dispute: !split && v.can_dispute,
+        can_settle: !split && v.can_settle,
       };
     })
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
@@ -236,7 +271,7 @@ function visits(records, user) {
         { strong: 0, fair: 1, weak: 2 }[b.evidence],
     );
 }
-function week(start, user) {
+function week(start, user, includeGuess = true) {
   const old = start === "2026-10-26",
     older = start === "2026-10-19";
   const records = old
@@ -327,8 +362,25 @@ function week(start, user) {
                 ? "Set by the operator after a house vote."
                 : "Weekly pick: 5 points · 3 ahead.",
           },
-    dishes: records.map((d) => permissions(d, user)),
-    visits: visits(records, user).filter(
+    ...(auditMode ? {
+      coverage: {
+        state: coverage,
+        message: { ready: "The camera is recording and checking for dishes.", paused: "The camera is recording while new dish checks are paused.", unknown: "The last camera check is unavailable." }[coverage],
+        since: coverage === "paused" ? new Date(footageStart * 1000).toISOString() : null,
+      },
+      answerable_visit_id: records.some((dish) => dish.id === 101 && !dish.resident) ? "visit-101" : null,
+      cleanup_items: old || older || !records.length ? [] : [
+        { id: 101, title: "Pan", location: "Island sink", visibility: "last_seen", evidence_id: "sink-observation",
+          evidence_at: new Date((footageStart + 400) * 1000).toISOString(),
+          last_seen_at: new Date((footageStart + 400) * 1000).toISOString(), due_at: new Date((footageStart + 3600) * 1000).toISOString(),
+          cleanup_status: washed.has(101) ? "reported_washed" : "out" },
+        { id: 102, title: "Pot on the counter", location: "Counter",
+          last_seen_at: new Date((footageStart + 380) * 1000).toISOString(), due_at: null,
+          cleanup_status: "verified_removed" },
+      ],
+    } : { coverage: { state: "ready", message: "The camera is recording and checking for dishes.", since: null } }),
+    dishes: records.map((d) => ({ ...permissions(d, user), ...(auditMode ? { claims: claims(d.id) } : {}) })),
+    visits: visits(records, user).map((visit) => includeGuess ? visit : { ...visit, guess: null }).filter(
       (v) => !["not_dish", "clean", "duplicate"].includes(v.verdict?.kind),
     ),
     verdicts: visits(records, user)
@@ -491,7 +543,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (pathname === "/dev/footage.mp4") {
-      const clip = await readFile(clipFile),
+      const clip = await readFile(auditMode ? auditClip : clipFile),
         range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || "");
       const from = range ? Number(range[1]) : 0,
         to = range?.[2] ? Number(range[2]) : clip.length - 1;
@@ -507,6 +559,8 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/dev/control" && req.method === "POST") {
       const b = await body(req);
       if (b.reset) reset();
+      if ("auditMode" in b) auditMode = !!b.auditMode;
+      if (b.coverage) coverage = b.coverage;
       if (b.learningState) learningState = b.learningState;
       if (b.learningTask)
         helpCards.sort(
@@ -650,6 +704,10 @@ const server = http.createServer(async (req, res) => {
           json(res, 503, { detail: "Fixture save failed" });
           return;
         }
+        if (b.visit_id && !caseDisplays.has(`${user.id}:${b.visit_id}:${helpAnswer[1]}`)) {
+          json(res, 409, { detail: "Display the question before answering." });
+          return;
+        }
         const a = {
           id: learningAnswers.length + 1,
           qid: Number(helpAnswer[1]),
@@ -688,8 +746,115 @@ const server = http.createServer(async (req, res) => {
           200,
           malformed
             ? { week: "broken" }
-            : week(url.searchParams.get("start"), user),
+            : { ...week(url.searchParams.get("start"), user, url.searchParams.get("include_guess") !== "false"),
+                me: { resident: lookup(user.id), house: "Highest House" } },
         );
+        return;
+      }
+      if (auditMode && ["/dishes/101/proof.jpg", "/dishes/101/cleanup-photos/sink-observation"].includes(route)) {
+        res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" });
+        res.end(await readFile(path.join(fixtureRoot, fixtureInfo["101"].photo)));
+        return;
+      }
+      const guess = route.match(/^\/visits\/(visit-\d+)\/guess$/);
+      if (guess && req.method === "GET") {
+        const visit = visits(dishes, user).find((v) => v.id === guess[1]);
+        json(res, visit ? 200 : 404, { guess: visit?.guess ?? null });
+        return;
+      }
+      if (route === "/investigations" && req.method === "POST" && auditMode) {
+        const selection = await body(req);
+        const [x, y, w, h] = Array.isArray(selection.box) ? selection.box : [];
+        if (!Number.isFinite(selection.at) || selection.at < footageStart
+          || selection.at >= footageStart + 3000 || selection.box?.length !== 4
+          || ![x, y, w, h].every(Number.isFinite) || Math.min(x, y) < 0
+          || Math.min(w, h) < 0.005 || x + w > 1.000001 || y + h > 1.000001) {
+          json(res, 400, { detail: "Select a box inside a saved recording." });
+          return;
+        }
+        const id = `demo-${investigations.size + 1}`;
+        const anchor = { ...selection, kind: "anchor", label: "Selected dish" };
+        investigations.set(id, { user: user.id, anchor });
+        json(res, 202, { id, status: "running", segments: [anchor] });
+        return;
+      }
+      const investigation = route.match(/^\/investigations\/(demo-\d+)$/);
+      if (investigation && auditMode) {
+        const job = investigations.get(investigation[1]);
+        if (job?.user !== user.id) {
+          json(res, 404, { detail: "Search unavailable." });
+          return;
+        }
+        json(res, 200, { status: "complete", segments: [
+          { at: Math.max(footageStart, job.anchor.at - 20), label: "Possible sighting · prep table" },
+          { at: Math.max(footageStart, job.anchor.at - 10), label: "Possible handoff · sink" },
+          job.anchor,
+        ], gaps: [{ start: footageStart + 1200, end: footageStart + 1500 }] });
+        return;
+      }
+      const split = route.match(/^\/visits\/(visit-\d+)\/split$/);
+      if (split && req.method === "POST" && auditMode) {
+        const visit = visits(dishes, user).find((v) => v.id === split[1]);
+        const { items } = await body(req);
+        if (!visit?.can_split || !Array.isArray(items) || !items.length
+            || new Set(items.map((item) => item.dish_id)).size !== items.length
+            || items.some((item) => !visit.dish_ids.includes(item.dish_id)
+                || !["evidence", "firsthand"].includes(item.basis)
+                || (item.resident_id !== null && !lookup(item.resident_id)))) {
+          json(res, 400, { detail: "Choose dishes and names for this visit." });
+          return;
+        }
+        for (const item of items) if (item.resident_id !== null) {
+          const dish = dishes.find((candidate) => candidate.id === item.dish_id);
+          Object.assign(dish, { resident: lookup(item.resident_id), named_by: lookup(user.id), named_at: at, named_basis: item.basis });
+        }
+        splitVisits.add(visit.dish_ids[0]);
+        json(res, 200, visits(dishes, user).find((v) => v.id === split[1]));
+        return;
+      }
+      const dishAction = route.match(/^\/dishes\/(\d+)\/(washed|name|dispute|settle|verdict)$/);
+      if (dishAction && req.method === "POST" && auditMode) {
+        const dish = dishes.find((d) => d.id === Number(dishAction[1]));
+        const b = await body(req);
+        if (!dish) {
+          json(res, 404, { detail: "Dish unavailable." });
+          return;
+        }
+        const allowed = permissions(dish, user);
+        if (dishAction[2] === "washed" && dish.id === 101) {
+          washed.add(dish.id);
+        } else if (dishAction[2] === "verdict" && b.verdict === "cant_tell"
+            && !dish.resident && visits(dishes, user).some((v) => v.split && v.dish_ids.includes(dish.id))) {
+          skippedItems.add(`${user.id}:${dish.id}`);
+        } else if (dishAction[2] === "name" && allowed.can_name && lookup(b.resident_id)) {
+          Object.assign(dish, { resident: lookup(b.resident_id), named_by: lookup(user.id), named_at: at, named_basis: b.basis });
+        } else if (dishAction[2] === "dispute" && allowed.can_dispute && b.note?.trim()) {
+          dish.dispute = { state: "open", by: lookup(user.id), note: b.note, at, settled_by: null };
+        } else if (dishAction[2] === "settle" && allowed.can_settle && ["them", "not_them"].includes(b.decision)) {
+          Object.assign(dish.dispute, { state: b.decision === "them" ? "upheld" : "overturned", settled_by: lookup(user.id) });
+        } else {
+          json(res, 403, { detail: "This action isn’t available to you." });
+          return;
+        }
+        json(res, 200, permissions(dish, user));
+        return;
+      }
+      const prompt = route.match(/^\/visits\/((?:visit|dish)-\d+)\/learning-prompt$/);
+      if (prompt && req.method === "POST") {
+        const eligible = auditMode && (visits(dishes, user).some((visit) =>
+          visit.id === prompt[1] && visit.verdict?.by.id === user.id)
+          || (prompt[1].startsWith("dish-") && skippedItems.has(`${user.id}:${prompt[1].slice(5)}`)));
+        const question = eligible && !learningAnswers.some((answer) => answer.visit_id === prompt[1])
+          ? { ...helpCards.find((card) => card.task === "same"), id: 20 }
+          : null;
+        json(res, 200, { visit_id: prompt[1], question });
+        return;
+      }
+      const displayed = route.match(/^\/learning\/(\d+)\/displayed$/);
+      if (displayed && req.method === "POST") {
+        const b = await body(req);
+        caseDisplays.add(`${user.id}:${b.visit_id}:${displayed[1]}`);
+        json(res, 200, { ok: true });
         return;
       }
       const match = route.match(
@@ -722,6 +887,7 @@ const server = http.createServer(async (req, res) => {
           d.resident = lookup(b.resident_id);
           d.named_by = lookup(user.id);
           d.named_at = at;
+          d.named_basis = b.basis;
         } else if (
           match[2] === "dispute" &&
           can.can_dispute &&
@@ -754,6 +920,7 @@ const server = http.createServer(async (req, res) => {
           other.resident = d.resident;
           other.named_by = d.named_by;
           other.named_at = d.named_at;
+          other.named_basis = d.named_basis;
           other.dispute = d.dispute;
         }
         confirmed.add(d.id);

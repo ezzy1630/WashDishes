@@ -30,6 +30,7 @@ from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import league
+from .evidence_claims import valid_camera_box
 from .store import parse_stamp
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,41 @@ class Footage:
                     time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start)),
                     time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(end)))).fetchall()
         moments = [{'at': parse_stamp(r['created_at']).timestamp(), 'kind': 'dish', 'label': 'Dish first seen'} for r in rows]
+        # A transfer marker carries only observations in its retained playback clip.
+        transfers = store.root / 'transfer-reviews'
+        if transfers.is_dir() and not transfers.is_symlink():
+            with store.lock:
+                events = store.conn.execute("""SELECT e.id FROM events e JOIN obligations o ON o.id=e.obligation_id
+                    WHERE e.event='dish_picked_up' AND o.archived_at IS NULL AND o.lifecycle!='dismissed'
+                    AND e.created_at>=? AND e.created_at<=? ORDER BY e.id DESC LIMIT 250""",
+                    (time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(start)),
+                     time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(end)))).fetchall()
+            for event in events:
+                packet = transfers / str(event['id']) / 'review.json'
+                if packet.parent.is_symlink() or packet.is_symlink():
+                    continue
+                try:
+                    data = json.loads(packet.read_bytes())
+                    if data['status'] == 'possible_sink_transfer':
+                        path, label = data['possible'], 'Possible move to sink'
+                    elif data['status'] == 'last_seen_at_sink':
+                        path, label = data, 'Dish tracked to sink'
+                    else:
+                        continue
+                    sighting = path['last_seen']
+                    source = self.known.get(sighting['segment'])
+                    at = sighting['at']
+                    if source and source.id in self.by_id and source.end - 10 <= at <= source.end:
+                        frames = [{'offset': round(f['offset'], 3), 'box': [round(x, 4) for x in f['box']]}
+                                  for f in path.get('frames', []) if f.get('segment') == source.path.name
+                                  and at - 3.5 <= f['at'] <= at and valid_camera_box(f.get('box'))
+                                  and isinstance(f.get('offset'), (int, float)) and 0 <= f['offset'] <= 60]
+                        marker = {'at': max(source.end - 10, at - 3), 'kind': 'dish', 'label': label}
+                        if frames:
+                            marker['track'] = {'clip': source.id, 'frames': frames[-16:]}
+                        moments.append(marker)
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
         journal = store.root / 'journal.db'
         if journal.is_file():
             # An indexed one-frame sample per 30 seconds bounds work on the

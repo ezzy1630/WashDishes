@@ -1,88 +1,59 @@
 #!/usr/bin/env bash
+# On a clean host, install the household services and default timers.
+# TRUTH_JSON FOOTAGE_DIR pairs enable weekly detector retraining. --disable-improve turns it off.
 set -euo pipefail
-if [[ "$(uname -s)" != Linux ]]; then
-  printf '%s\n' 'This service installer is for the Jetson Linux host.' >&2
-  exit 1
-fi
-task_repo="$(cd -- "$(dirname -- "$0")/.." && pwd)"
-if [[ ! -x "$task_repo/.venv/bin/python" ]]; then
-  printf '%s\n' 'Prepare the virtual environment on the Jetson first.' >&2
-  exit 1
-fi
-export WASHDISHES_DATA_DIR="${WASHDISHES_DATA_DIR:-$HOME/.local/share/washdishes}"
-mkdir -p "$HOME/.config/systemd/user"
-task_unit="$HOME/.config/systemd/user/dish-watch.service"
-recorder_unit="$HOME/.config/systemd/user/dish-watch-recorder.service"
-# systemd specifiers are escaped; this installer never runs a remote shell.
-task_repo_escaped="${task_repo//%/%%}"
-task_data_escaped="${WASHDISHES_DATA_DIR//%/%%}"
-# The recorder is its own service so app restarts, deploys and crashes never cut footage.
-cat > "$recorder_unit" <<EOF
-[Unit]
-Description=Dish watch camera recorder
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-WorkingDirectory=$task_repo_escaped
-Environment="WASHDISHES_DATA_DIR=$task_data_escaped"
-Environment=PYTHONUNBUFFERED=1
-Environment="PATH=$task_repo_escaped/.tools/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart="$task_repo_escaped/.venv/bin/python" -m wash_dishes record
-Restart=always
-RestartSec=5
-UMask=0077
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=full
-
-[Install]
-WantedBy=default.target
-EOF
-cat > "$task_unit" <<EOF
-[Unit]
-Description=Dish watch local kitchen dashboard
-After=network-online.target dish-watch-recorder.service
-Wants=network-online.target dish-watch-recorder.service
-
-[Service]
-Type=simple
-WorkingDirectory=$task_repo_escaped
-Environment="WASHDISHES_DATA_DIR=$task_data_escaped"
-Environment=PYTHONUNBUFFERED=1
-Environment=WASHDISHES_RECORDER=external
-Environment="PATH=$task_repo_escaped/.tools/bin:/usr/local/bin:/usr/bin:/bin"
-ExecStart="$task_repo_escaped/.venv/bin/python" -m wash_dishes serve
-Restart=on-failure
-RestartSec=5
-UMask=0077
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=full
-
-[Install]
-WantedBy=default.target
-EOF
-systemd-analyze --user verify "$recorder_unit" "$task_unit"
+[[ "$(uname -s)" == Linux ]] || { echo 'Install on the Jetson Linux host.' >&2; exit 1; }
+repo="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+cd "$repo"
+python="$repo/.venv/bin/python"
+[[ -x "$python" ]] || { echo 'Prepare the virtual environment on the Jetson first.' >&2; exit 1; }
+base="$(realpath -m "${WASHDISHES_DATA_DIR:-$HOME/.local/share/washdishes}")"
+units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+stage="$(mktemp -d)"
+trap 'rm -rf -- "$stage"' EXIT
+"$python" -m wash_dishes.jetson_units --previous-policy "$base/live/scheduled-jobs/installed.json" "$repo" "$base" "$stage" "$@"
+systemd-analyze --user verify "$stage"/*.service "$stage"/*.timer
+# Stop legacy maintenance before switching its target from the API to analysis.
+for job in proof-review verifier improve identity learning; do
+  for type in timer service; do
+    unit="dish-watch-$job.$type"
+    if [[ "$(systemctl --user show -p LoadState --value "$unit")" == loaded ]]; then
+      systemctl --user stop "$unit"
+    fi
+  done
+done
+mkdir -p "$units"
+install -m 0644 "$stage"/*.service "$stage"/*.timer "$units"
 systemctl --user daemon-reload
-# An app from before the split holds the relay ports; stop it before the recorder
-# starts so the recorder owns the camera connection. Later runs cost no footage.
-systemctl --user stop dish-watch.service
-systemctl --user enable --now dish-watch-recorder.service
-systemctl --user enable --now dish-watch.service
-systemctl --user is-active --quiet dish-watch.service
-task_ready=false
-for task_attempt in {1..30}; do
-  if curl -fsS http://127.0.0.1:8787/api/health >/dev/null 2>&1; then
-    task_ready=true
+# Only the original combined unit owns the relay ports. Stop it before the first recorder start.
+systemctl --user stop dish-watch-analysis.service dish-watch.service
+systemctl --user enable --now dish-watch-recorder.service dish-watch.service dish-watch-analysis.service
+systemctl --user disable --now dish-watch-verifier.timer
+if "$python" -c 'import json, sys; sys.exit(not json.load(sys.stdin)["enabled"]["improve"])' < "$stage/installed.json"; then
+  systemctl --user enable --now dish-watch-improve.timer
+else
+  systemctl --user disable --now dish-watch-improve.timer
+fi
+systemctl --user enable --now dish-watch-identity.timer dish-watch-learning.timer dish-watch-proof-review.timer
+for job in identity learning proof-review; do
+  systemctl --user is-enabled --quiet "dish-watch-$job.timer"
+  systemctl --user is-active --quiet "dish-watch-$job.timer"
+done
+ready=false
+for attempt in {1..30}; do
+  if curl -fsS http://127.0.0.1:8787/api/health >/dev/null 2>&1 && systemctl --user is-active --quiet dish-watch-analysis.service; then
+    ready=true
     break
   fi
   sleep 1
 done
-if [[ "$task_ready" != true ]]; then
-  printf '%s\n' 'Dish watch did not become healthy. Check: systemctl --user status dish-watch' >&2
-  exit 1
+[[ "$ready" == true ]] || { echo 'Dish Watch API or analysis did not start. Inspect the user services.' >&2; exit 1; }
+install -d -m 0700 "$base/live/scheduled-jobs"
+install -m 0600 "$stage/installed.json" "$base/live/scheduled-jobs/installed.json"
+manifest_args=(--units "$units")
+if [[ -n "${WASHDISHES_FRONTEND_REVISION:-}" ]]; then
+  manifest_args+=(--frontend-revision "$WASHDISHES_FRONTEND_REVISION")
 fi
-printf '%s\n' 'Service installed. Check: systemctl --user status dish-watch'
-printf '%s\n' 'For startup without a login, enable user lingering using loginctl on this host.'
+WASHDISHES_DATA_DIR="$base" "$python" -m wash_dishes installation-manifest "${manifest_args[@]}"
+systemctl --user list-timers 'dish-watch-*'
+echo 'Dish Watch services are running. User lingering is required to start without a login.'

@@ -55,7 +55,7 @@ export function proofPage(main) {
     mode.hidden = !demo;
     mode.textContent = status.mode === 'demo' ? 'Demo · synthetic household' : 'Saved snapshot · not live';
     const stale = !status.analyzed_at || Date.parse(status.server_time) - Date.parse(status.analyzed_at) > 120000;
-    const problem = demo ? null : !cam.connected ? 'Camera offline. New visits may be missing.'
+    const problem = demo ? null : status.coverage && status.coverage.state !== 'ready' ? status.coverage.message : !cam.connected ? 'Camera offline. New visits may be missing.'
       : cam.view?.state === 'moved' ? 'Camera moved. New dishes are paused.'
       : !status.vision_enabled ? 'Detection is off. New visits are paused.'
       : stale ? 'Analysis is behind. New visits may be delayed.' : null;
@@ -63,6 +63,8 @@ export function proofPage(main) {
     fill(warning, problem ? [icon('alert', 16), h('div', {}, h('p', {}, problem), h('a', { class: 'link', href: '#/setup' }, 'Check camera & detection'))] : []);
     fill(health, h('span', {}, demo ? status.mode === 'demo' ? 'Demo · synthetic data' : 'Saved snapshot' : cam.connected ? 'Camera live' : 'Camera offline'),
       h('span', {}, status.analyzed_at ? `Last analysed ${ago(status.analyzed_at)}` : 'No analysis yet'),
+      h('span', {}, status.coverage?.recorded_at ? `Last recording ${ago(status.coverage.recorded_at)}` : 'Recording time unknown'),
+      h('span', {}, status.coverage?.last_evidence_at ? `Last evidence ${ago(status.coverage.last_evidence_at)}` : 'No saved evidence yet'),
       h('span', {}, status.footage_hours === null ? 'Footage hours unavailable' : `≈${status.footage_hours.toFixed(1)} h footage saved`),
       h('a', { class: 'link', href: '#/live' }, 'Inspect dishes in Live'));
   }

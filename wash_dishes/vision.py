@@ -13,10 +13,17 @@ import os
 import tempfile
 import threading
 import time
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Sequence
 
 KINDS = ("person", "plate", "bowl", "cup", "fork", "knife", "spoon", "pot", "pan")
+# Keep the nine training class indices stable for existing checkpoints and datasets.
+# Optional detectors can describe additional cookware in their own vocabulary.
+EXTRA_COOKWARE = frozenset(("griddle", "strainer", "baking tray", "spatula"))
+OBSERVED_KINDS = frozenset(KINDS) | EXTRA_COOKWARE
+COOKWARE_LABELS = {"cooking pot": "pot", "frying pan": "pan", "square griddle": "griddle",
+                   "metal colander": "strainer"}
 DETECTOR_NAME = "dishes-world.pt"
 # A detector fine-tuned on this kitchen's counters, used only for the per-area pass when present.
 # People and full frames stay with the stock detector: the kitchen labels have few people in them.
@@ -37,6 +44,11 @@ _MAX_ENROLLMENT_BYTES = 2 * 1024 * 1024
 
 class VisionError(RuntimeError):
     """A user-correctable local model, dependency, image, or enrollment error."""
+
+
+def detector_kind(label: str) -> str:
+    label = label.lower()
+    return COOKWARE_LABELS.get(label, label)
 
 
 def _resident_id(value: int) -> int:
@@ -274,7 +286,7 @@ def _import_yolo_offline(config_directory: Path | None = None) -> Any:
 class LocalVision:
     """Optional local detector and face adapter; identity remains a review candidate."""
 
-    def __init__(self, root: Path, model_path: Path | None = None, dish_model_path: Path | None = None):
+    def __init__(self, root: Path, model_path: Path | None = None, dish_model_path: Path | None = None, *, device: str | None = None):
         self.root = Path(root)
         self.model_path = Path(model_path) if model_path is not None else self.root / "models" / DETECTOR_NAME
         self.dish_model_path = Path(dish_model_path) if dish_model_path is not None else next(
@@ -300,6 +312,7 @@ class LocalVision:
         # Clips are read on the media thread while frames are analysed on another; one ArcFace net serves both.
         self._face_lock = threading.Lock()
         self._device = "cpu"
+        self._requested_device = device
         self._gpu_unavailable = False
         self._load_error: str | None = None
 
@@ -373,8 +386,9 @@ class LocalVision:
             YOLO = _import_yolo_offline(self.root / "vision-settings")
             import torch
             available = torch.cuda.is_available()
-            self._device = os.getenv("WASH_DISHES_VISION_DEVICE", "cuda:0" if available else "cpu")
-            self._gpu_unavailable = bool(torch.version.cuda) and not available and not os.getenv("WASH_DISHES_VISION_DEVICE")
+            requested = self._requested_device or os.getenv("WASH_DISHES_VISION_DEVICE")
+            self._device = requested or ("cuda:0" if available else "cpu")
+            self._gpu_unavailable = bool(torch.version.cuda) and not available and not requested
             if self.model_path.suffix.lower() == ".engine" and not torch.cuda.is_available():
                 raise VisionError("TensorRT inference requires a supported NVIDIA GPU. Use the local .pt model on this Mac.")
             detector = self._open_detector(YOLO, self.model_path)
@@ -565,7 +579,7 @@ class LocalVision:
     def _open_detector(YOLO: Any, path: Path) -> Any:
         detector = YOLO(str(path.resolve()), task="detect")
         names = detector.names
-        labels = {str(name).lower() for name in (names.values() if isinstance(names, dict) else names)}
+        labels = {detector_kind(str(name)) for name in (names.values() if isinstance(names, dict) else names)}
         missing = set(KINDS) - labels
         if missing:
             raise VisionError(f"Detector vocabulary missing in {path.name}: " + ", ".join(sorted(missing)) + ". Prepare the dish vocabulary or supply matching custom weights.")
@@ -599,8 +613,8 @@ class LocalVision:
         height, width = image.shape[:2]
         ox, oy, ow, oh = offset
         for raw_box, score, class_id in zip(result.boxes.xyxy.cpu().tolist(), result.boxes.conf.cpu().tolist(), result.boxes.cls.cpu().tolist()):
-            kind = str(result.names[int(class_id)]).lower()
-            if kind not in KINDS or not math.isfinite(score) or len(raw_box) != 4 or not all(math.isfinite(v) for v in raw_box):
+            kind = detector_kind(str(result.names[int(class_id)]))
+            if kind not in OBSERVED_KINDS or not math.isfinite(score) or len(raw_box) != 4 or not all(math.isfinite(v) for v in raw_box):
                 continue
             x1, y1, x2, y2 = raw_box
             x1, x2 = ox + ow * max(0.0, min(1.0, x1 / width)), ox + ow * max(0.0, min(1.0, x2 / width))
@@ -725,11 +739,15 @@ class LocalVision:
         deep = _unit_vector(features.float().cpu().reshape(-1).tolist())
         return _unit_vector([0.75 * v for v in deep] + [0.66 * v for v in self._colour(crop, bands)])
 
-    def people(self, jpeg: bytes) -> list[dict[str, Any]]:
-        """Person detections in any saved picture, without touching live tracking state."""
+    def recorded_detections(self, jpeg: bytes) -> list[dict[str, Any]]:
+        """Room detections in a saved picture without touching live tracking state."""
         image = self._image(jpeg)
         self._load_detector()
-        return [d for d in self._detect(image) if d["kind"] == "person"]
+        return self._detect(image)
+
+    def people(self, jpeg: bytes) -> list[dict[str, Any]]:
+        """Person detections in a saved picture."""
+        return [d for d in self.recorded_detections(jpeg) if d["kind"] == "person"]
 
     def describe_person(self, jpeg: bytes, box: Sequence[float]) -> tuple[dict[str, list[float]], bytes]:
         """Identity cues for one sighting, plus a JPEG crop for review.
@@ -776,10 +794,14 @@ class LocalVision:
         return grey - cv.GaussianBlur(grey, (0, 0), 9)
 
     def capture_reference(self, jpeg: bytes, area_id: str, box: Sequence[float]) -> None:
+        from .media import atomic_write
+
         image = self._image(jpeg)
         directory = self.root / "references"
         directory.mkdir(exist_ok=True, mode=0o700)
-        self._np.save(directory / f"{area_id}.npy", self._zone_texture(image, box))
+        data = BytesIO()
+        self._np.save(data, self._zone_texture(image, box))
+        atomic_write(directory / f"{area_id}.npy", data.getvalue())
         self._references.pop(area_id, None)
 
     def has_reference(self, area_id: str) -> bool:

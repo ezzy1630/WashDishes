@@ -6,15 +6,16 @@ import math
 import os
 import secrets
 import sqlite3
-import threading
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .config import DEFAULT_SETTINGS, validate_settings
+from .config import DEFAULT_SETTINGS, monitoring_areas, validate_settings
 from .evidence import evidence_timeline
+from .process_lock import process_lock
 from .remembered import MAX_EXEMPLARS, SIMILARITY_THRESHOLD, similarity, unit_embedding
+from .vision import EXTRA_COOKWARE
 
 # Legacy ranking features remain useful for fit diagnostics. Displaying a guess additionally requires
 # an absolute visual match and separation from the next resident; clothing never crosses local dates.
@@ -51,7 +52,7 @@ AUTO_WINDOW = 50
 AUTO_SPOT_CHECK_EVERY = 5
 AUTO_MAX_AGE = timedelta(hours=24)
 COLORS = ("#496855", "#596d8c", "#a07653", "#877294", "#a36969", "#56858a", "#7c8051", "#796a57", "#6b769e", "#927450")
-DISH_KINDS = {"plate", "bowl", "cup", "mug", "glass", "pot", "pan", "fork", "knife", "spoon", "cutlery", "other"}
+DISH_KINDS = {"plate", "bowl", "cup", "mug", "glass", "pot", "pan", "fork", "knife", "spoon", "cutlery", "other"} | EXTRA_COOKWARE
 
 
 def utcnow() -> datetime:
@@ -125,8 +126,12 @@ def identity_prediction(features: list[tuple[int, dict[str, float], dict[str, fl
 class Store:
     def __init__(self, root: Path):
         self.root = root
-        self.lock = threading.RLock()
+        self.lock = process_lock(root, "history")
         self._weights_cache: tuple[float | None, dict[str, float]] = (None, {})
+        with self.lock:
+            self._open(root)
+
+    def _open(self, root: Path) -> None:
         self.conn = sqlite3.connect(root / "history.db", check_same_thread=False, timeout=10)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
@@ -216,7 +221,7 @@ class Store:
                                  # NULL: named by a person. 'camera': named automatically. 'camera_reviewed': a person then confirmed or corrected it.
                                  ("attribution", "TEXT"),
                                  # Where the dish was in the "left unattended" photo: [x, y, w, h], for training from Review answers.
-                                 ("box", "TEXT"), ("archived_at", "TEXT"), ("left_out_at", "TEXT"), ("closure_kind", "TEXT")):
+                                 ("box", "TEXT"), ("archived_at", "TEXT"), ("left_out_at", "TEXT"), ("closure_kind", "TEXT"), ("location_context", "TEXT")):
             if name not in columns:
                 self.conn.execute(f"ALTER TABLE obligations ADD COLUMN {name} {definition}")
         resident_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(residents)")}
@@ -234,9 +239,36 @@ class Store:
             self.conn.execute("ALTER TABLE dish_samples ADD COLUMN tight_embedding TEXT")
         from .house_schema import migrate
         migrate(self.conn)
-        self.conn.execute("PRAGMA user_version=8")
+        if "location_context" not in columns:
+            self._migrate_sink_locations()
+        self.conn.execute("PRAGMA user_version=9")
         self.conn.commit()
         (root / "history.db").chmod(0o600)
+
+    def _migrate_sink_locations(self) -> None:
+        """Retain legacy visible sink transfers where the scene and saved move agree."""
+        areas = {a["id"]: a for a in monitoring_areas(self.settings()) if a["role"] == "sink"}
+        scene = self.load_scene()
+        for item in scene:
+            area = areas.get(item.get("area_id"))
+            oid = item.get("obligation_id")
+            if not oid or not area or item.get("role") != "sink" or not item.get("sink_seen") or not item.get("last_seen_at"):
+                continue
+            row = self.conn.execute("SELECT location FROM obligations WHERE id=? AND archived_at IS NULL "
+                                    "AND lifecycle IN ('open','disputed')", (oid,)).fetchone()
+            move = self.conn.execute("""SELECT event,description FROM events WHERE obligation_id=?
+                AND event IN ('dish_moved','dish_picked_up','cleanup_candidate') ORDER BY id DESC LIMIT 1""", (oid,)).fetchone()
+            if (not row or row["location"] == area["name"] or not move or move["event"] != "dish_moved"
+                    or not move["description"].endswith(" to " + area["name"])):
+                continue
+            observed = item["last_seen_at"]
+            context = {"area_id": area["id"], "name": area["name"], "role": "sink", "at": observed,
+                       "visibility": "last_seen", "evidence_id": None}
+            item.update(sink_tracked=True, area_name=area["name"], unseen_since=observed)
+            self.conn.execute("UPDATE obligations SET location_context=?,last_seen_at=? WHERE id=?",
+                              (json.dumps(context), observed, oid))
+        if any(i.get("sink_tracked") for i in scene):
+            self.conn.execute("UPDATE scene_state SET payload=? WHERE id=1", (json.dumps(scene),))
 
     def close(self) -> None:
         with self.lock:
@@ -350,12 +382,17 @@ class Store:
 
     def _format(self, row: sqlite3.Row, now: datetime) -> dict:
         item = dict(row)
+        item["location_context"] = json.loads(item["location_context"]) if item["location_context"] else None
         if item["lifecycle"] != "open":
             status = item["lifecycle"]
         elif item["confidence"] != "confirmed" or item["review_pending"]:
             status = "review"
         else:
-            status = "overdue" if item["timing_known"] and parse_stamp(item["due_at"]) <= now else ("pending" if item["timing_known"] else "review")
+            due = item["timing_known"] and parse_stamp(item["due_at"]) <= now
+            if due:
+                status = "review" if item["location_context"] and not item["overdue_verified"] else "overdue"
+            else:
+                status = "pending" if item["timing_known"] else "review"
         item.update(status=status, dishes=json.loads(item["dishes"]), overdue_verified=bool(item["overdue_verified"]), timing_known=bool(item["timing_known"]),
                     closed_by_camera=item["lifecycle"] == "resolved" and (item["closure_kind"] is not None or item["reason"] in CAMERA_CLOSED_NOTES),
                     box=json.loads(item["box"]) if item.get("box") else None)
@@ -446,6 +483,8 @@ class Store:
             for item in scene:
                 if item.get('obligation_id') is None or item['obligation_id'] <= obligation_id:
                     item.update(obligation_id=None, background=True, timing_known=False, placed_at=None)
+                    item.pop("sink_tracked", None)
+                    item.pop("stationary_seen_at", None)
             self.conn.execute('INSERT INTO scene_state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload', (json.dumps(scene),))
             self._event(None, 'feed_archived', 'Previous records archived; labels and evidence retained', {'through': obligation_id, 'count': count})
             return count
@@ -472,7 +511,7 @@ class Store:
 
     def _action_locked(self, obligation_id: int, action: str, *, resident_id: int | None = None,
                        cleaner_id: int | None = None, note: str = '', resolved_at: datetime | None = None,
-                       now: datetime) -> dict:
+                       now: datetime, teach_identity: bool = True) -> dict:
         """Caller owns the transaction, including when several review facts change together."""
         item = self.obligation(obligation_id, now=now)
         if action in ('confirm', 'reassign', 'dispute'):
@@ -486,7 +525,9 @@ class Store:
             if when > now + timedelta(seconds=5) or when < parse_stamp(item["created_at"]):
                 raise ValueError("Cleanup must fall between deposit time and now.")
             cleaner = self._resident(cleaner_id)
-            late = item["confidence"] == "confirmed" and item["timing_known"] and when > parse_stamp(item["due_at"])
+            late = (item["confidence"] == "confirmed" and item["timing_known"]
+                    and when > parse_stamp(item["due_at"])
+                    and (not item["location_context"] or self.observed_left_out_at(item) is not None))
             self.conn.execute("UPDATE obligations SET lifecycle='resolved', closure_kind=NULL,resolved_at=?,cleaner_id=?,overdue_verified=?,review_pending=0,reason=? WHERE id=?", (stamp(when), cleaner_id, int(late), note.strip(), obligation_id))
             description = f"{self.dish_description(item['dishes'])} marked clean" + (f" by {cleaner['name']}" if cleaner else "")
         elif action in ("confirm", "reassign"):
@@ -496,7 +537,7 @@ class Store:
             lifecycle = ("resolved" if item["resolved_at"] else "open") if item["lifecycle"] in ("disputed", "dismissed") else item["lifecycle"]
             camera_closed = item["closed_by_camera"]
             late = (bool(item["timing_known"] and item["resolved_at"] and parse_stamp(item["resolved_at"]) > parse_stamp(item["due_at"]))
-                    if lifecycle == "resolved" and not camera_closed else item["overdue_verified"])
+                    if lifecycle == "resolved" and not camera_closed and not item["location_context"] else item["overdue_verified"])
             # The camera photographs a dish still out after its deadline before anyone is named.
             # Keep the after-deadline sighting separately from the dirty-dish verdict.
             # Naming alone cannot trigger an accusation; the incident review gate owns that.
@@ -507,11 +548,12 @@ class Store:
             if photographed_late:
                 self._retain_review_evidence(obligation_id, now)
             # Each human decision labels the saved appearance of whoever handled the dish.
-            self.conn.execute("UPDATE person_samples SET resident_id=? WHERE obligation_id=?", (resident_id, obligation_id))
-            self.conn.execute("UPDATE obligations SET named_by=NULL,named_at=? WHERE id=?", (stamp(now), obligation_id))
+            self.conn.execute("UPDATE person_samples SET resident_id=? WHERE obligation_id=?",
+                              (resident_id if teach_identity else None, obligation_id))
+            self.conn.execute("UPDATE obligations SET named_by=NULL,named_at=?,named_basis=NULL WHERE id=?", (stamp(now), obligation_id))
             if item['dispute_state'] == 'open':
                 self.conn.execute("UPDATE obligations SET dispute_state='upheld',dispute_settled_by=NULL,dispute_settled_at=? WHERE id=?", (stamp(now), obligation_id))
-            if item["suggested_resident_id"] is not None and item["suggestion_correct"] is None:
+            if teach_identity and item["suggested_resident_id"] is not None and item["suggestion_correct"] is None:
                 self.conn.execute("UPDATE obligations SET suggestion_correct=? WHERE id=?", (int(item["suggested_resident_id"] == resident_id), obligation_id))
             description = f"Responsibility confirmed as {resident['name']}"
         elif action == "start_timer":
@@ -547,12 +589,64 @@ class Store:
         until = stamp(at + timedelta(days=self.settings()["review_days"]))
         self.conn.execute("UPDATE evidence SET expires_at=max(expires_at,?) WHERE obligation_id=? AND expired=0 AND kind!='filmstrip'", (until, obligation_id))
 
+    def record_tracked_move(self, obligation_id: int, origin: dict, destination: dict, *,
+                            at: datetime, visibility: str, evidence_id: str | None, scene: list[dict]) -> bool:
+        """Save the observed location and its physical track together, retaining the deposit anchor."""
+        observed = stamp(at)
+        with self.lock, self.conn:
+            row = self.conn.execute("SELECT * FROM obligations WHERE id=?", (obligation_id,)).fetchone()
+            if not row or row["archived_at"] or row["lifecycle"] not in ("open", "disputed"):
+                return False
+            context = json.loads(row["location_context"]) if row["location_context"] else None
+            if context and (context["at"] > observed or (context["at"] == observed and context["area_id"] == destination["id"])):
+                return False
+            context = {"area_id": destination["id"], "name": destination["name"], "role": destination["role"],
+                       "at": observed, "visibility": visibility, "evidence_id": evidence_id}
+            self.conn.execute("UPDATE obligations SET location_context=?,last_seen_at=? WHERE id=?",
+                              (json.dumps(context), observed, obligation_id))
+            self.conn.execute("INSERT INTO scene_state VALUES(1,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                              (json.dumps(scene),))
+            self._event(obligation_id, "dish_moved", f"Dish seen moving from {origin['name']} to {destination['name']}",
+                        {"from": {k: origin[k] for k in ("id", "name", "role")},
+                         "to": {k: destination[k] for k in ("id", "name", "role")}, "evidence_id": evidence_id}, at)
+            if visibility == "visible" and destination["role"] in ("clean", "storage"):
+                self._propose_cleanup_locked(obligation_id, at=at, evidence_id=evidence_id)
+            return True
+
+    def rename_tracked_location(self, obligation_id: int, area_id: str, name: str) -> None:
+        with self.lock, self.conn:
+            self.conn.execute("""UPDATE obligations SET location_context=json_set(location_context,'$.name',?)
+                WHERE id=? AND json_extract(location_context,'$.area_id')=?""", (name, obligation_id, area_id))
+
+    def tracked_visibility(self, obligation_id: int, visibility: str, *, at: datetime,
+                           evidence_id: str | None = None) -> None:
+        """A miss changes visibility only. A fresh localized sighting can refresh it."""
+        observed = stamp(at)
+        with self.lock, self.conn:
+            row = self.conn.execute("SELECT location_context FROM obligations WHERE id=? AND archived_at IS NULL "
+                                    "AND lifecycle IN ('open','disputed')", (obligation_id,)).fetchone()
+            if not row or not row[0]:
+                return
+            context = json.loads(row[0])
+            if observed < context["at"] or (visibility == "last_seen" and context["visibility"] == visibility):
+                return
+            if visibility == "visible":
+                context["at"] = observed
+            if evidence_id is not None:
+                context["evidence_id"] = evidence_id
+            if visibility == "last_seen" and context["visibility"] != visibility:
+                self._event(obligation_id, "dish_not_seen", "Camera lost sight of the tracked dish",
+                            {"last_seen_at": context["at"], "location": context["name"]}, at)
+            context["visibility"] = visibility
+            self.conn.execute("UPDATE obligations SET location_context=?,last_seen_at=? WHERE id=?",
+                              (json.dumps(context), context["at"], obligation_id))
+
     def record_seen(self, obligation_id: int, at: datetime | None = None, *, reliable: bool = True) -> None:
         """Only the matching visible dish track can provide continuing dirty evidence."""
         at = at or utcnow()
         with self.lock, self.conn:
             item = self.obligation(obligation_id, now=at)
-            if item['archived_at']:
+            if item['archived_at'] or item["location_context"]:
                 return
             observed_late = (reliable and item["lifecycle"] == "open" and not item["review_pending"]
                              and at >= parse_stamp(item["followup_at"])
@@ -569,16 +663,25 @@ class Store:
 
     def propose_cleanup(self, obligation_id: int, *, at: datetime | None = None) -> bool:
         with self.lock, self.conn:
-            item = self.obligation(obligation_id)
-            if item["lifecycle"] != "open" or item['archived_at']:
-                return False
-            observed = self.observed_left_out_at(item)
-            early = (at or utcnow()) < parse_stamp(item['followup_at'])
-            lifecycle = 'cleared' if early and not observed else 'resolved'
-            self.conn.execute("UPDATE obligations SET lifecycle=?,closure_kind='removed',resolved_at=?,review_pending=0,reason=?,left_out_at=? WHERE id=?",
-                              (lifecycle, stamp(at), PUT_AWAY_NOTE, observed, obligation_id))
-            self._event(obligation_id, "cleanup_candidate", "Put to dry or away; washing not verified", at=at)
-            return True
+            return self._propose_cleanup_locked(obligation_id, at=at or utcnow())
+
+    def _propose_cleanup_locked(self, obligation_id: int, *, at: datetime, evidence_id: str | None = None) -> bool:
+        item = self.obligation(obligation_id)
+        if item['archived_at'] or item["lifecycle"] not in ("open", "disputed"):
+            return False
+        if item["lifecycle"] == "disputed":
+            if item["location_context"]:
+                self._event(obligation_id, "cleanup_candidate", "Put to dry or away; washing not verified",
+                            {"evidence_id": evidence_id}, at)
+            return False
+        observed = self.observed_left_out_at(item)
+        early = at < parse_stamp(item['followup_at'])
+        lifecycle = 'cleared' if early and not observed else 'resolved'
+        self.conn.execute("UPDATE obligations SET lifecycle=?,closure_kind='removed',resolved_at=?,review_pending=0,reason=?,left_out_at=? WHERE id=?",
+                          (lifecycle, stamp(at), PUT_AWAY_NOTE, observed, obligation_id))
+        self._event(obligation_id, "cleanup_candidate", "Put to dry or away; washing not verified",
+                    {"evidence_id": evidence_id} if evidence_id else None, at)
+        return True
 
     def scan_deadlines(self, now: datetime | None = None) -> int:
         now = now or utcnow()
@@ -586,7 +689,7 @@ class Store:
             self._clear_removed(now)
             self._close_taken(now)
             self._retire_unprovable(now)
-            rows = self.conn.execute("SELECT id FROM obligations WHERE archived_at IS NULL AND lifecycle='open' AND timing_known=1 AND deadline_notified=0 AND due_at<=?", (stamp(now),)).fetchall()
+            rows = self.conn.execute("SELECT id FROM obligations WHERE archived_at IS NULL AND lifecycle='open' AND location_context IS NULL AND timing_known=1 AND deadline_notified=0 AND due_at<=?", (stamp(now),)).fetchall()
             for row in rows:
                 self.conn.execute("UPDATE obligations SET deadline_notified=1 WHERE id=?", (row["id"],))
                 self._event(row["id"], "deadline_passed", "Cleanup deadline passed; current dish state may need review", at=now)
@@ -640,7 +743,7 @@ class Store:
         success or a new late verdict. Existing observed lateness remains historical.
         """
         rows = self.conn.execute("""SELECT * FROM obligations WHERE lifecycle='open' AND source IN ('vision','baseline')
-            AND coalesce(last_seen_at,created_at)<=?""", (stamp(now - UNPROVABLE_AFTER),)).fetchall()
+            AND location_context IS NULL AND coalesce(last_seen_at,created_at)<=?""", (stamp(now - UNPROVABLE_AFTER),)).fetchall()
         for row in rows:
             item = dict(row)
             self._close_missing(item, now, observed=self.observed_left_out_at(item), missing=True)
@@ -659,7 +762,7 @@ class Store:
         with self.lock, self.conn:
             rows = self.conn.execute("""SELECT * FROM obligations WHERE
                 (lifecycle='dismissed' AND reason IN (?,?) AND created_at>=?) OR
-                (lifecycle='open' AND source IN ('vision','baseline') AND coalesce(last_seen_at,created_at)<=?)
+                (lifecycle='open' AND source IN ('vision','baseline') AND location_context IS NULL AND coalesce(last_seen_at,created_at)<=?)
                 ORDER BY id""", (UNCLAIMED_NOTE, UNPROVABLE_NOTE, stamp(since) if since else '',
                                   stamp(now - UNPROVABLE_AFTER))).fetchall()
             for row in rows:
@@ -688,7 +791,7 @@ class Store:
         """
         rows = self.conn.execute("""SELECT o.id, o.due_at, o.confidence, e.event, e.created_at moved_at FROM obligations o
             JOIN events e ON e.id=(SELECT max(id) FROM events WHERE obligation_id=o.id AND event IN ('dish_picked_up','dish_moved','cleanup_candidate'))
-            WHERE o.archived_at IS NULL AND o.lifecycle='open' AND o.timing_known=1 AND e.created_at<=?
+            WHERE o.archived_at IS NULL AND o.lifecycle='open' AND o.location_context IS NULL AND o.timing_known=1 AND e.created_at<=?
             AND (e.event='cleanup_candidate' OR (e.event='dish_picked_up' AND e.created_at>=o.due_at))
             AND NOT EXISTS (SELECT 1 FROM events r WHERE r.obligation_id=o.id AND r.event='reopen' AND r.id>e.id)""",
             (stamp(now - CARRY_WINDOW),)).fetchall()
@@ -713,13 +816,18 @@ class Store:
         the carry window since. Where it went is not observed, so this is never counted as washed,
         and a person reopening the record keeps it open.
         """
-        rows = self.conn.execute("""SELECT o.id, e.created_at picked_at FROM obligations o
+        rows = self.conn.execute("""SELECT o.id, o.due_at, e.created_at picked_at,
+            json_extract(e.data,'$.first_missing_at') first_missing FROM obligations o
             JOIN events e ON e.obligation_id=o.id
                 AND e.id=(SELECT max(id) FROM events WHERE obligation_id=o.id AND event IN ('dish_picked_up','dish_moved'))
-            WHERE o.archived_at IS NULL AND o.lifecycle='open' AND o.timing_known=1 AND e.event='dish_picked_up' AND e.created_at<o.due_at AND e.created_at<=?
+            WHERE o.archived_at IS NULL AND o.lifecycle='open' AND o.location_context IS NULL AND o.timing_known=1 AND e.event='dish_picked_up' AND e.created_at<o.due_at AND e.created_at<=?
             AND NOT EXISTS (SELECT 1 FROM events r WHERE r.obligation_id=o.id AND r.event='reopen' AND r.id>e.id)""",
             (stamp(now - CARRY_WINDOW),)).fetchall()
         for row in rows:
+            if row["first_missing"] and row["first_missing"] >= row["due_at"]:
+                item = self.obligation(row["id"], now=now)
+                self._close_missing(item, now, observed=self.observed_left_out_at(item), missing=True)
+                continue
             self.conn.execute("UPDATE obligations SET lifecycle='cleared',review_pending=0,reason=? WHERE id=?",
                               ("Picked up before its deadline and not put down again in view. Where it went was not observed.", row["id"]))
             self._event(row["id"], "cleared_before_deadline", "Taken away before the deadline; no late dish recorded", {"picked_up_at": row["picked_at"]}, now)
@@ -1031,17 +1139,20 @@ class Store:
                 self.conn.execute("UPDATE obligations SET review_pending=1,reason='Dish reappeared after an observation gap. Confirm that this is still the same dish before using its deadline evidence.' WHERE id=?", (obligation_id,))
                 self._event(obligation_id, "dish_continuity_uncertain", "Dish visibility was interrupted; matching and outcome need review")
 
-    def note_gone(self, obligation_id: int, location: str) -> None:
-        """Gone from its spot while the camera kept watching, though nobody was seen taking it (often from
-        behind whoever stood there). Recorded as picked up when last seen, so it closes like any dish carried
-        off: never as washed, and late only if it was seen after its deadline. Until 2026-10-23 these waited
-        a day for a review nobody gave. None of the 78 was seen again; in the four checked by eye, each was a
-        stove pot or pan swapped for another (or a detection on an empty burner)."""
+    def note_gone(self, obligation_id: int, location: str, *, first_missing: datetime | None = None,
+                  checked_at: datetime | None = None, box: list[float] | None = None,
+                  area_id: str | None = None, areas: list[dict] | None = None) -> None:
+        """Remember both sides of an unseen departure so retained footage can resolve it."""
         with self.lock, self.conn:
             item = self.obligation(obligation_id)
             if item["lifecycle"] == "open" and not item["archived_at"]:
+                last = parse_stamp(item["last_seen_at"] or item["created_at"])
+                observation = {}
+                if first_missing is not None and checked_at is not None and last <= first_missing <= checked_at:
+                    observation = {"last_seen_at": stamp(last), "first_missing_at": stamp(first_missing),
+                                   "checked_at": stamp(checked_at), "box": box, "area_id": area_id, "areas": areas}
                 self._event(obligation_id, "dish_picked_up", f"Gone from {location}; nobody was seen taking it",
-                            at=parse_stamp(item["last_seen_at"] or item["created_at"]))
+                            data=observation, at=last)
 
     def note_missing(self, obligation_id: int, location: str) -> None:
         """Gone when monitoring resumed: moved or cleaned unobserved. Never counts as washed."""
@@ -1056,7 +1167,7 @@ class Store:
         """Close an unnamed startup episode; preserve a dish observed out past its follow-up."""
         with self.lock, self.conn:
             item = self.obligation(obligation_id)
-            if item["lifecycle"] != "open" or item["timing_known"] or item["resident_id"] is not None:
+            if item["lifecycle"] != "open" or item["location_context"] or item["timing_known"] or item["resident_id"] is not None:
                 return False
             observed = self.observed_left_out_at(item)
             if observed:
@@ -1067,7 +1178,7 @@ class Store:
 
     def unclaimed(self) -> list[int]:
         with self.lock:
-            return [row[0] for row in self.conn.execute("SELECT id FROM obligations WHERE archived_at IS NULL AND lifecycle='open' AND timing_known=0 AND resident_id IS NULL")]
+            return [row[0] for row in self.conn.execute("SELECT id FROM obligations WHERE archived_at IS NULL AND lifecycle='open' AND location_context IS NULL AND timing_known=0 AND resident_id IS NULL")]
 
     def cleaned_today(self, now: datetime | None = None) -> int:
         now = now or utcnow()

@@ -5,6 +5,8 @@ import re
 import subprocess
 import time
 
+from .video_frames import passthrough_option, source_frame_filter
+
 
 def motion_samples(segments, start, end, box, *, deadline):
     """Decode tiny grey crops at 2 fps; encode full photos only for proposals.
@@ -27,8 +29,8 @@ def motion_samples(segments, start, end, box, *, deadline):
         lo,hi = max(0,start-a),min(b,end)-a
         command = ['nice','-n','15','ffmpeg','-nostdin','-hide_banner','-loglevel','info',
                    '-threads','1','-t',str(hi),'-i',str(path),'-an','-filter_threads','1',
-                   '-vf',f'trim=start={lo}:end={hi},fps=2,crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale=32:32,format=gray,showinfo',
-                   '-threads','1','-f','rawvideo','-']
+                   '-vf',f'trim=start={lo}:end={hi},{source_frame_filter(2)},crop=iw*{w}:ih*{h}:iw*{x}:ih*{y},scale=32:32,format=gray,showinfo',
+                   '-threads','1',passthrough_option(),'passthrough','-f','rawvideo','-']
         try:
             run = subprocess.run(command,capture_output=True,timeout=max(.01,min(10,deadline-time.monotonic())))
         except subprocess.TimeoutExpired:

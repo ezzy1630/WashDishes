@@ -281,7 +281,8 @@ def test_kind_change_during_transfer_does_not_split_cookware(store, media):
     now = utcnow()
     source = {'item': {'kind': 'pan'}, 'handler': {'track': 7}, 'at': now-timedelta(seconds=10)}
     inventory.in_hand = [source]
-    assert inventory._carried({'kind': 'lid'}, {'track': 7}, now) is source
+    destination = Zone({'id': 'counter', 'role': 'dirty'})
+    assert inventory._carried(destination, {'kind': 'lid'}, {'track': 7}, now, None) is source
 
 
 @pytest.mark.parametrize('localized', [True, False])

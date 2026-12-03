@@ -1,7 +1,9 @@
 # Highest House API
 
-The Jetson exposes only `/house/api/*` and signed still images `/house/media/*`.
-No video, buffers, faces, full activity logs, or server secrets enter this API.
+The house tunnel serves resident data under `/house/api/*`, signed evidence photos, and
+authenticated playback of retained silent recordings. Residents receive bounded playback
+clips with short-lived signed URLs. Camera live streams, raw buffer paths, full activity
+logs and credentials stay on the Jetson.
 
 ## Configuration and security
 
@@ -16,7 +18,7 @@ only `^/house/` and refuse other paths. Its ingress upstream must be:
 service: http://127.0.0.1:8788
 ```
 
-`serve` runs both listeners in one process: the existing private/Tailscale upstream
+`serve --external-analysis` runs both HTTP listeners in one process, separate from the camera recorder and analysis: the existing private/Tailscale upstream
 at `127.0.0.1:8787` (`--host`/`--port`) and the tunnel-only loopback listener at
 `127.0.0.1:8788` (`--tunnel-port`). Ports must differ. The ASGI `server` port
 identifies ingress; Uvicorn proxy-header rewriting is disabled. The tunnel socket
@@ -46,6 +48,11 @@ Limits reset on restart. Demo/snapshot accounts are off.
 
 - `GET /house/api/me` → `{"resident":{"id":1,"name":"Alex"},"house":"Highest House"}`.
 - `GET /house/api/week?start=YYYY-MM-DD` (Monday; default current) → shape below.
+- The resident site requests `compact=true&include_guess=false`. Compact weeks
+  include `me` with the same identity as `/me` and send dishes and their claims
+  once in `visits[].dishes`. The top-level `dishes`, visit-level `claims`, and
+  JPEG dimensions are omitted. The default week and mutation contracts still
+  include their existing media dimensions.
 
 ```text
 Person = {id: integer, name: string}
@@ -58,7 +65,8 @@ Dish = {
   dispute: Dispute|null, filmstrip_url: URL|null, photo_url: URL|null,
   filmstrip_width: integer|null, filmstrip_height: integer|null,
   photo_width: integer|null, photo_height: integer|null,
-  can_name: boolean, can_dispute: boolean, can_settle: boolean
+  can_name: boolean, can_dispute: boolean, can_settle: boolean,
+  verified_proof: boolean
 }
 Visit = {
   id: string, dish_ids: [integer], alias_ids: [integer],
@@ -84,6 +92,7 @@ WeekResponse = {
          reason: string},
   on_duty: {resident_id: integer, name: string, since: UTC_ISO, why: string}|null,
   dishes: [Dish], visits: [Visit], unnamed_count: integer, unreviewed_count: integer,
+  recent_proof: {id: integer, title: string, location: string, start: LOCAL_DATE}|null,
   clear_count: integer, weak_count: integer,
   verdicts: [{visit_id: string, title: string, kind: "not_dish"|"clean"|"duplicate",
               by: Person|null, at: UTC_ISO, of_visit_id: string|null}],
@@ -97,6 +106,20 @@ short filmstrips and later photos. Unavailable/expired media has null dimensions
 legacy unreadable JPEG headers also yield null. The API reads JPEG headers only
 (no pixel decoding) and caches up to 2048 sizes by path, modification time and
 file size for the process lifetime. Replaced files invalidate the cached size.
+
+When a dish has `verified_proof: true`, the authenticated
+`GET /house/api/dishes/{id}/proof.jpg` renders a private, no-store JPEG without
+resident names. The default `view=pair` shows the dish in use and the same dish
+after the deadline. Use `view=collage` for Before, a wider use view, a detail of
+use, and the late photo. Both variants require a passed review with at least
+two linked use frames, a marked dish in a photo taken at or after its deadline,
+and all four retained files.
+Unverified, withdrawn, hidden, and unavailable proof returns 404.
+
+The current resident week may include `recent_proof` for the newest retained
+verified proof from an earlier deadline week. `start` is the Monday to request
+for its case. A review that finishes after that week closes can add evidence to
+an existing case. Its membership, attribution and scores stay frozen.
 
 `arrival_seen=false` means the arrival was not recorded, including singleton
 fallbacks. Show “Arrival not recorded — only name someone if you know”; a camera
@@ -529,3 +552,28 @@ suffix ranges, HEAD and unsatisfiable ranges are supported. CORS permits range
 requests and exposes range headers. Vercel must deploy the `/footage` rewrite,
 `footage.css`, and the CSP `media-src` Jetson origin; `dev/prepare.mjs` keeps that
 origin aligned with public configuration.
+
+## Resident review, cleanup and investigations
+
+| Resident action | HTTP request under `/house/api` | Result |
+|---|---|---|
+| Open This week | `GET /week?include_guess=false` | Current coverage, cleanup list and the most answerable open visit. Per-dish claims include the observation time, signed picture when retained and an optional playback time with five seconds of context. |
+| Reveal a suggestion | `GET /visits/{id}/guess` | A possible name when the identity display gate permits one. |
+| Name a visit | `POST /visits/{id}/name` | Send `resident_id` and `basis` of `firsthand` or `evidence`. |
+| Split a visit | `POST /visits/{id}/split` | Send `items` with `dish_id`, nullable `resident_id`, and `basis`. An unknown dish stays open. Individual names, disputes and settlements then use `/dishes/{id}/name`, `/dispute`, and `/settle`. A personal skip uses `/dishes/{id}/verdict` with `{"verdict":"cant_tell"}`. |
+| Open a cleanup photo | `GET /dishes/{id}/cleanup-photos/{evidence_id}` | A signed-in resident can open the retained observation referenced by the current cleanup list. The photo has its own capture time in `evidence_at`. |
+| Compare two sightings | `GET /dishes/{id}/sightings.jpg` | An open cleanup card can include two `sightings` at the same location. The JPEG marks the observed dish in both original snapshots and labels their capture times. The later capture meets the recorded follow-up time. A case with unknown deposit time keeps a null cleanup deadline. These observations carry no attribution or points. |
+| Share the sightings | Same authenticated JPEG | The resident can attach the two photos through the device share sheet or download the JPEG. The image itself says that use and washing are unconfirmed. |
+| Flag an incorrect sighting | `POST /dishes/{id}/sightings/feedback` | Send the later photo’s `evidence_id`. If the photo changed, reopen the sightings. An independent resident’s flag records one answer about the marked object. Someone involved in the case can request independent review. Repeated flags from one resident count once. |
+| Report washing | `POST /dishes/{id}/washed` | An empty object records a self-report. Independent evidence of removal updates its verification status. |
+| Investigate a dish | `POST /investigations` | Send the paused frame’s Unix timestamp as `at` and normalized `[left,top,width,height]` as `box`. Poll the returned `poll_url` with the same account. Results distinguish possible sightings, short tracks, ambiguous links and recording gaps. |
+| Teach from a case | `POST /visits/{id}/learning-prompt` | After skipping or correcting a case, request a question with an empty object. Report display to `/learning/{qid}/displayed` with `visit_id` after its images load. Answer through `/learning/{qid}/answer` with `visit_id` and `answer`. |
+
+The operator Learning page reports feedback offers, displays, answers, consensus and scheduled job results. Its 30-day medians measure completed dish disputes and reported washes with a known arrival time. Confirmed removal has its own count and median. A closed week's decisions and scores stay frozen.
+
+For a local comparison of naming with and without camera suggestions, use `scripts/attribution_study.py`. Prepare a private JSON file with `residents`, distinct `reviewers`, and held-out `cases`. Each case has an `id`, ordered local JPEG or PNG `images`, an independently verified `truth` (a resident name or null), and a `suggestion`. Run the two commands below with the same study and seed. Each reviewer receives one offline HTML packet and can save their answers after the last case. Each arm's results give equal weight to each case answered in both arms. Timing starts when the evidence loads.
+
+```sh
+python scripts/attribution_study.py study.json packets private-packets
+python scripts/attribution_study.py study.json score answers/*.json
+```

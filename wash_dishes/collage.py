@@ -12,14 +12,16 @@ from datetime import timezone as utc
 from functools import cache
 from pathlib import Path
 
-from PIL import ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+from .evidence_claims import proof_panels
 from .notify import timezone
 from .store import Store
+from .vision import COOKWARE_LABELS
 
 STAGES = ("before", "putting", "left", "late")
 # Part of every cached picture's name, so a new design is never hidden behind an old cached copy.
-VERSION = 5
+VERSION = 6
 
 WIDTH, MARGIN, GAP = 1080, 40, 24
 PANEL_W = (WIDTH - 2 * MARGIN - GAP) // 2
@@ -51,7 +53,7 @@ def _later(seconds: float) -> str:
 
 
 # The dish check's words for the detector's cup, pot and pan.
-SAME_KIND = {"mug": "cup", "drinking glass": "cup", "cooking pot": "pot", "frying pan": "pan"}
+SAME_KIND = {"mug": "cup", "drinking glass": "cup", **COOKWARE_LABELS}
 
 
 def dish_name(dishes: list[dict], looks_like: str | None = None) -> str:
@@ -146,37 +148,88 @@ def _mark(draw: ImageDraw.ImageDraw, rect: tuple[float, float, float, float], st
 def render(meta: dict, pictures: dict[str, bytes], name: str | None) -> bytes:
     from . import evidence_image as visual
     day = datetime.fromtimestamp(meta['putting_at'],utc.utc).astimezone(timezone())
-    boxes = [meta['box'],*([meta['late_box']] if meta.get('late_box') else [])]
-    bounds = visual.region(boxes,pictures['left'])
+    using_dishes = meta.get('using_dish_boxes') or [meta['box'], meta['box']]
+    boxes = [meta['box'], *using_dishes, *([meta['late_box']] if meta.get('late_box') else [])]
     panels = []
-    if meta.get('using_at'):
-        # Found by the footage check (proof_review.py): someone using the dish, then the dish left there.
-        for n,(at,person) in enumerate(zip(meta['using_at'],meta['using_boxes']),1):
-            meta = meta | {f'using{n}_at':at,f'using{n}_box':person}
-        stages = (('before','Before · check this spot'),('using1','Using it'),('using2','Using it'),
-                  ('late','Still here · '+_later(meta['late_at']-meta['using_at'][-1])))
-    else:
-        stages = (('before','Before · check this spot'),('putting','Who was at the counter'),
-                  ('left','After'),('late','Seen again · '+_later(meta['late_at']-meta['left_at'])))
-    for key,label in stages:
+    # The same panels and labels are used in the operator and house claim records.
+    bounds = visual.region(boxes, pictures.get('left') or pictures['before'])
+    for key, at, _, label in proof_panels(meta):
         if key not in pictures:
             continue
         box = meta.get('late_box') if key == 'late' else meta['box']
-        people = meta.get('person_box') if key == 'putting' else meta.get(f'{key}_box') if key.startswith('using') else None
+        people = meta.get('person_box') if key == 'putting' else None
+        if key.startswith('using'):
+            people = meta['using_boxes'][int(key[-1]) - 1]
         if people:
             x,y,w,h = people
             box = [x,y,w,min(h,max(w,h*.6))]
         if key.startswith('using'):
             # Both outlined: the dish (yellow) and the person using it.
-            panels.append({'jpeg':pictures[key],'label':label,'time':_clock(meta[key+'_at']),
-                           'boxes':[meta['box']],'person_boxes':[box],'people':True})
+            panels.append({'jpeg':pictures[key],'label':label,'time':_clock(at),
+                           'boxes':[using_dishes[int(key[-1]) - 1]],'person_boxes':[box],'people':True})
             continue
-        panels.append({'jpeg':pictures[key],'label':label,'time':_clock(meta[key+'_at']),
+        panels.append({'jpeg':pictures[key],'label':label,'time':_clock(at),
                        'boxes':[box or meta['box']],'people':bool(people),'expected':key == 'before',
                        **({} if people else {'region':bounds})})
     title = f"{name} · {meta['dish']}" if name else meta['dish'].capitalize()
     return visual.render(title,f"{day:%b %-d} · {place(meta['location'])}",panels,
                          ['Only name someone if you know they left these dishes'])
+
+
+def render_resident(meta: dict, pictures: dict[str, bytes], *, pair: bool) -> bytes:
+    """Render use and lateness in two photos, or the full four-photo timeline."""
+    from . import evidence_image as visual
+
+    times = dict(before=meta['before_at'], using1=meta['using_at'][0],
+                 using2=meta['using_at'][1], late=meta['late_at'])
+    labels = {'before': 'Before', 'using1': 'In use', 'using2': 'In use', 'late': 'Still there'}
+    stages = ('using1', 'late') if pair else ('before', 'using1', 'using2', 'late')
+    title_height = 144
+    row_height = PANEL_H + CAPTION_H + GAP
+    canvas = Image.new('RGB', (WIDTH, MARGIN + title_height + row_height * (len(stages) // 2)), PAPER)
+    draw = ImageDraw.Draw(canvas)
+    day = datetime.fromtimestamp(times['using1'], utc.utc).astimezone(timezone())
+    title, font = _fit(draw, meta['dish'].capitalize(), range(68, 47, -2), 600, WIDTH - 2 * MARGIN)
+    draw.text((MARGIN, 24), title, font=font, fill=INK)
+    caption = f"{day:%b %-d} · {place(meta['location'])}"
+    if meta.get('resident_name'):
+        caption += f" · Household attribution: {meta['resident_name']}"
+    subtitle, font = _fit(draw, caption, range(38, 27, -2), 450,
+                          WIDTH - 2 * MARGIN)
+    draw.text((MARGIN, 104), subtitle, font=font, fill=MUTED)
+    for i, key in enumerate(stages):
+        picture = pictures[key]
+        box = meta['late_box'] if key == 'late' else meta['box']
+        context = [box]
+        if key.startswith('using'):
+            frame = int(key[-1]) - 1
+            box = (meta.get('using_dish_boxes') or [box, box])[frame]
+            x, y, w, height = box
+            dx, dy = max(w, 0.08), max(height, 0.09)
+            left, top = max(0, x - dx), max(0, y - dy)
+            right, bottom = min(1, x + w + dx), min(1, y + height + dy / 2)
+            context = [[left, top, right - left, bottom - top]]
+            if frame == 0 and (person := (meta.get('using_boxes') or [None])[0]):
+                # Keep the head and upper body in the wide shot. The second
+                # use photo in the full collage concentrates on the action.
+                x, y, w, height = person
+                context.append([x, y, w, min(height, max(w, height * 0.55))])
+        bounds = visual.region(context, picture, display_aspect=PANEL_W / PANEL_H)
+        image = ImageOps.contain(visual.crop(picture, bounds), (PANEL_W, PANEL_H), Image.Resampling.LANCZOS)
+        left = MARGIN + (i % 2) * (PANEL_W + GAP)
+        top = MARGIN + title_height + (i // 2) * row_height
+        px, py = left + (PANEL_W - image.width) // 2, top + (PANEL_H - image.height) // 2
+        canvas.paste(image, (px, py))
+        x0, y0, x1, y1 = bounds
+        x, y, w, height = box
+        sx, sy = image.width / (x1 - x0), image.height / (y1 - y0)
+        rect = (px + (x - x0) * sx, py + (y - y0) * sy,
+                px + (x + w - x0) * sx, py + (y + height - y0) * sy)
+        _mark(draw, rect, 'dashed' if key == 'before' else 'corners' if key.startswith('using') else 'solid')
+        draw.text((left, top + PANEL_H + 6), labels[key], font=_type(41, 600), fill=INK)
+        clock = datetime.fromtimestamp(times[key], utc.utc).astimezone(timezone()).strftime('%-I:%M:%S %p')
+        draw.text((left, top + PANEL_H + 54), clock, font=_type(34), fill=MUTED)
+    return visual.jpeg(canvas)
 
 
 def render_out(meta: dict, picture: bytes, name: str | None) -> bytes:

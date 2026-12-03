@@ -5,13 +5,14 @@ import json
 import os
 import shutil
 import subprocess
-import threading
+import tempfile
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from .activity import ActivityPhotos
+from .process_lock import process_lock
 from .store import Store, parse_stamp, stamp, utcnow
 
 
@@ -20,7 +21,7 @@ class Media:
         self.root, self.store = root, store
         self.media = root / "media"
         self.buffer = root / "buffer"
-        self.lock = threading.RLock()
+        self.lock = process_lock(root, "media")
         self.activity = ActivityPhotos(self)
         with store.lock, store.conn:
             store.conn.execute("""CREATE TABLE IF NOT EXISTS clip_jobs(
@@ -244,7 +245,10 @@ class Media:
 
 
 def atomic_write(path: Path, data: bytes) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_bytes(data)
-    temporary.chmod(0o600)
-    os.replace(temporary, path)
+    descriptor, temporary = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'wb') as output:
+            output.write(data)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)

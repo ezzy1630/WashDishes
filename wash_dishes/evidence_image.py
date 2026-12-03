@@ -59,10 +59,10 @@ def jpeg(canvas: Image.Image) -> bytes:
     raise ValueError("Evidence image exceeds the 350 KB budget.")
 
 
-def region(boxes: list, picture: bytes, *, people=False) -> tuple:
+def region(boxes: list, picture: bytes, *, people=False, display_aspect=(WIDTH - 2 * MARGIN) / PHOTO_H) -> tuple:
     """Tight context around all actual boxes; include the whole head/torso for people."""
     with Image.open(io.BytesIO(picture)) as src:
-        aspect = (WIDTH - 2 * MARGIN) / PHOTO_H * src.height / src.width
+        aspect = display_aspect * src.height / src.width
     if not boxes:
         return (0.0, 0.0, 1.0, 1.0)
     x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)

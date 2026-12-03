@@ -12,11 +12,13 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .media import atomic_write
+from .process_lock import process_lock
 from .store import parse_stamp, stamp, utcnow
 
 MAX_SAMPLES = 360
@@ -46,7 +48,7 @@ class TraceSearch:
     def __init__(self, root, store, media, dataset):
         self.root = Path(root) / "traces"
         self.store, self.media, self.dataset = store, media, dataset
-        self.lock = threading.RLock()
+        self.lock = process_lock(Path(root), "traces")
         self.clip_lock = threading.Lock()
         self.stopped = threading.Event()
         self.thread = None
@@ -334,3 +336,305 @@ class TraceSearch:
                 shutil.rmtree(folder)
                 used -= size
                 jobs.remove(job)
+
+
+def recorded_detections(path: Path):
+    """Read-only journal access for historical searches, including when analysis is stopped."""
+    import sqlite3
+    from contextlib import closing
+
+    return closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.25))
+
+
+def recorded_frames(connection, start: float, end: float):
+    for at, detections in connection.execute(
+        'SELECT at,detections FROM frames WHERE at BETWEEN ? AND ? ORDER BY at', (start, end)
+    ):
+        yield {'at': at, 'detections': json.loads(detections)}
+
+
+def retained_segments(buffer: Path):
+    """Conservative bounds for closed recorder segments, with write gaps left open."""
+    entries = []
+    for path in buffer.glob('*.ts'):
+        try:
+            if not path.is_symlink() and path.is_file():
+                entries.append((path.stat().st_mtime, path))
+        except FileNotFoundError:
+            continue
+    entries.sort()
+    return [(max(end - 10, entries[i - 1][0]) if i else end - 10, end, path)
+            for i, (end, path) in enumerate(entries[:-1])]
+
+
+def recording_gaps(segments, start: float, end: float, *, tolerance: float = 2.0) -> list[dict]:
+    gaps, cursor = [], start
+    for first, last, _ in segments:
+        if last <= cursor:
+            continue
+        if first >= end:
+            break
+        if first - cursor > tolerance:
+            gaps.append({'start': cursor, 'end': first, 'kind': 'recording_gap'})
+        cursor = max(cursor, last)
+    if end - cursor > tolerance:
+        gaps.append({'start': cursor, 'end': end, 'kind': 'recording_gap'})
+    return gaps
+
+
+def recorded_photos(segments, times, *, deadline: float) -> dict:
+    """Group requested pictures by segment and keep their estimated source clocks."""
+    from bisect import bisect_left
+
+    from .putdown import decoded_photos
+
+    ends = [s[1] for s in segments]
+    groups: dict[int, list] = {}
+    for at in times:
+        i = bisect_left(ends, at)
+        if i < len(ends) and segments[i][0] <= at:
+            groups.setdefault(i, []).append(at)
+    result = {}
+    for i, wanted in groups.items():
+        if time.monotonic() >= deadline:
+            break
+        photos = decoded_photos(segments[i], sample_times=wanted, deadline=min(deadline, time.monotonic() + 5))
+        for at in wanted:
+            nearest = min(photos, key=lambda p: abs(p[0] - at), default=None)
+            if nearest and abs(nearest[0] - at) <= .6:
+                result[at] = nearest
+    return result
+
+
+class ObjectAppearance:
+    """Compare a drawn box at several scales anywhere in the same camera view."""
+
+    def __init__(self, jpeg: bytes, box: list[float]):
+        import cv2
+
+        image = self._frame(jpeg)
+        h, w = image.shape
+        x, y, bw, bh = box
+        self.box = box
+        self.patch = image[int(y*h):math.ceil((y+bh)*h), int(x*w):math.ceil((x+bw)*w)]
+        self.templates = []
+        if min(self.patch.shape) >= 7 and float(self.patch.std()) >= 3:
+            for scale in (.5, .7, 1, 1.4, 1.8):
+                tw, th = round(self.patch.shape[1] * scale), round(self.patch.shape[0] * scale)
+                if 6 <= tw < w and 6 <= th < h:
+                    self.templates.append(cv2.resize(self.patch, (tw, th)))
+        # Textureless or undersized selections offer no reliable re-identification.
+        self.usable = bool(self.templates)
+
+    @staticmethod
+    def _frame(jpeg):
+        import cv2
+        import numpy as np
+
+        image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            raise ValueError('A recorded frame could not be decoded.')
+        h, w = image.shape
+        if w > 960:
+            image = cv2.resize(image, (960, round(h * 960 / w)), interpolation=cv2.INTER_AREA)
+        # Remove broad exposure changes while preserving rims, handles and texture.
+        return image.astype(np.float32) - cv2.GaussianBlur(image, (0, 0), 2).astype(np.float32)
+
+    def candidates(self, jpeg: bytes) -> list[dict]:
+        import cv2
+
+        from .vision import box_iou
+
+        image = self._frame(jpeg)
+        height, width = image.shape
+        peaks = []
+        for template in self.templates:
+            h, w = template.shape
+            if h > height or w > width:
+                continue
+            scores = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
+            for _ in range(2):
+                _, score, _, (x, y) = cv2.minMaxLoc(scores)
+                if score < .43:
+                    break
+                peaks.append({'box': [x / width, y / height, w / width, h / height], 'similarity': round(score, 3)})
+                scores[max(0, y-h//2):y+h//2+1, max(0, x-w//2):x+w//2+1] = -1
+        distinct = []
+        for match in sorted(peaks, key=lambda p: p['similarity'], reverse=True):
+            if all(box_iou(match['box'], p['box']) < .28 for p in distinct):
+                distinct.append(match)
+                if len(distinct) == 2:
+                    break
+        return distinct
+
+
+def follow_object(before: bytes, after: bytes, box: list[float]) -> list[float] | None:
+    """Short motion link. Require an agreeing group of features tracked both ways."""
+    import cv2
+    import numpy as np
+
+    start, end = (np.clip(ObjectAppearance._frame(jpeg) + 128, 0, 255).astype(np.uint8)
+                  for jpeg in (before, after))
+    if start.shape != end.shape:
+        return None
+    h, w = start.shape
+    x, y, bw, bh = box
+    mask = np.zeros((h, w), np.uint8)
+    mask[round((y + .08*bh)*h):round((y + .92*bh)*h),
+         round((x + .08*bw)*w):round((x + .92*bw)*w)] = 255
+    points = cv2.goodFeaturesToTrack(start, maxCorners=45, qualityLevel=.025, minDistance=3, mask=mask)
+    if points is None or len(points) < 8:
+        return None
+    options = {'winSize': (23, 23), 'maxLevel': 3}
+    forward, seen, _ = cv2.calcOpticalFlowPyrLK(start, end, points, None, **options)
+    if forward is None:
+        return None
+    reverse, returned, _ = cv2.calcOpticalFlowPyrLK(end, start, forward, None, **options)
+    if reverse is None:
+        return None
+    valid = (seen.ravel() != 0) & (returned.ravel() != 0) & (np.linalg.norm(points - reverse, axis=2).ravel() <= 1.4)
+    if valid.sum() < 8:
+        return None
+    transform, agreeing = cv2.estimateAffinePartial2D(points[valid], forward[valid], ransacReprojThreshold=2)
+    if transform is None or agreeing.sum() < max(8, .75 * len(points)):
+        return None
+    corners = np.float32([[[x*w, y*h], [(x+bw)*w, y*h], [x*w, (y+bh)*h], [(x+bw)*w, (y+bh)*h]]])
+    projected = cv2.transform(corners, transform)[0] / [w, h]
+    left, top = projected.min(axis=0)
+    right, bottom = projected.max(axis=0)
+    if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1
+            and .75 <= (right-left)/bw <= 1.4 and .75 <= (bottom-top)/bh <= 1.4
+            and math.hypot(left-x, top-y) < .16):
+        return None
+    return [float(v) for v in (left, top, right - left, bottom - top)]
+
+
+def alternate_times(connection, box: list[float], start: float, end: float, *, require_journal_gap: bool = False):
+    """Schedule clear Before, contact, and After views from an earlier journal window."""
+    from .proof_checks import _body, _coverage
+    from .putdown import JOURNAL_SAMPLE_GAP, _matches, _reach
+
+    clear, contact, episodes = [], [], []
+    previous_at = None
+    for frame in recorded_frames(connection, start - 120, end + 8):
+        at, detections = frame['at'], frame['detections']
+        # Cap dense decoding at 30 seconds per episode.
+        gap = ((previous_at, at) if require_journal_gap and clear and previous_at == clear[-1]
+               and JOURNAL_SAMPLE_GAP < at - previous_at <= 30 else None)
+        previous_at = at
+        present = any(_matches(d, box, None) for d in detections)
+        people = [d for d in detections if d['kind'] == 'person' and d['score'] >= .3]
+        near = [d for d in people if _reach(box, d['box']) <= .10]
+        covered = any(_coverage(box, _body(d['box'])) > .3 for d in people)
+        if not present and not near and not covered:
+            clear.append(at)
+            continue
+        if len(near) == 1 and not covered:
+            contact.append(at)
+        if present and not near and start <= at < end:
+            before = next((t for t in reversed(clear) if 5 <= at - t <= 120), None)
+            touches = [t for t in contact[-120:] if at - 20 <= t < at and before is not None and t > before]
+            if require_journal_gap and (gap is None or touches):
+                continue
+            if before is not None and (not episodes or at - episodes[-1][0] > 25):
+                episodes.append((at, before, touches, gap))
+    # Spread the bounded decoding over the window so a busy sink cannot use the entire budget.
+    from .story_use import scan_order
+
+    for i in scan_order(len(episodes))[:5]:
+        left_at, before_at, touches, gap = episodes[i]
+        putting_times = touches[-4:] or ([] if gap else [left_at - 1])
+        # Try the nearest clear view and older clear views from the same interval.
+        before_times = [before_at]
+        for age in (12, 30, 60):
+            earlier = next((t for t in reversed(clear) if left_at - 120 <= t <= before_at - age), None)
+            if earlier is not None:
+                before_times.append(earlier)
+        yield left_at, before_times, putting_times, gap if not touches else None
+
+
+def _arrival_during_journal_gap(segments, gap, box, left, *, deadline):
+    """Find stable before views and a contact window missed by the journal."""
+    from .proof_checks import Thresholds, _crop, _image, crop_change
+    from .putdown import decoded_photos
+
+    start, end = gap
+    # A journal blind spot is recoverable only when the intervening video exists.
+    if recording_gaps(segments, start, end):
+        return [], []
+    reference = _crop(_image(left['jpeg']), box)
+    minimum_change = Thresholds().before_change
+    frames = []
+    for segment in segments:
+        if segment[1] <= start:
+            continue
+        if segment[0] >= end or time.monotonic() >= deadline:
+            break
+        frames.extend(decoded_photos(segment, fps=4, t0=start, t1=end, deadline=deadline))
+    if not frames or frames[-1][0] < end - 1:
+        return [], []
+    # Walk back from the settled dish, never from the first detection alone.
+    # Stop at a different look or an undecodable stretch. The exact-frame
+    # ProofChecker still judges the actor, Before, and later dish identity.
+    settled = left['at']
+    changed = False
+    for at, jpeg in reversed(frames):
+        if at >= settled:
+            continue
+        if settled - at > 1:
+            return [], []
+        if crop_change(_crop(_image(jpeg), box), reference) >= minimum_change:
+            changed = True
+            break
+        settled = at
+    if not changed or left['at'] - settled < .5:
+        return [], []
+    contact = [{'at': at, 'jpeg': jpeg} for at, jpeg in frames if settled - 2 <= at <= settled + .5]
+    # Journal timestamps can land on a moving person. Offer a few other steady
+    # views from before the release so the checker can test them for occlusion.
+    before = []
+    earlier = [(at, jpeg) for at, jpeg in frames if at <= settled - 5]
+    for (prev_at, prev), (at, jpeg) in zip(reversed(earlier[:-1]), reversed(earlier[1:])):
+        if time.monotonic() >= deadline or len(before) == 3:
+            break
+        if at - prev_at > .5 or before and before[-1]['at'] - at < 3:
+            continue
+        patch = _crop(_image(jpeg), box)
+        if (crop_change(patch, reference) >= minimum_change
+                and crop_change(patch, _crop(_image(prev), box)) < minimum_change):
+            before.append({'at': at, 'jpeg': jpeg})
+    return before, contact
+
+
+def alternate_arrival(connection, segments, box: list[float], start: float, end: float, *, deadline: float,
+                      require_journal_gap: bool = False):
+    """Decode independent proposals, to be judged by the existing exact-frame checker."""
+    from .proof_checks import Thresholds, _crop, _image, crop_change
+
+    minimum_change = Thresholds().before_change
+    for left_at, before_times, putting_times, gap in alternate_times(
+            connection, box, start, end, require_journal_gap=require_journal_gap):
+        if time.monotonic() >= deadline:
+            break
+        before_times = [at for at in before_times if not recording_gaps(segments, at, left_at)]
+        if not before_times:
+            continue
+        photos = recorded_photos(segments, [left_at, *putting_times, *before_times], deadline=deadline)
+        if left_at not in photos:
+            continue
+        left = dict(zip(('at', 'jpeg'), photos[left_at]))
+        left_patch = _crop(_image(left['jpeg']), box)
+        candidates = [dict(zip(('at', 'jpeg'), photos[t])) for t in putting_times if t in photos and photos[t][0] < left['at']]
+        before_frames = [dict(zip(('at', 'jpeg'), photos[t])) for t in dict.fromkeys(before_times) if t in photos]
+        if gap:
+            earlier, candidates = _arrival_during_journal_gap(segments, gap, box, left, deadline=deadline)
+            before_frames = earlier + before_frames
+        if not candidates:
+            continue
+        for before in before_frames:
+            if not before['at'] < candidates[0]['at'] < left['at']:
+                continue
+            if crop_change(_crop(_image(before['jpeg']), box), left_patch) < minimum_change:
+                continue
+            yield {'method': 'earlier_clear_sighting', 'before': before,
+                   'putting': candidates[0], 'left': left, 'candidates': candidates}

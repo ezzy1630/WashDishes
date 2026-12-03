@@ -130,3 +130,9 @@ export function learningFeedback(value) {
     independent_review: data.independent_review,
   };
 }
+
+/** @param {unknown} value */
+export function learningPrompt(value) {
+  const data = object(value);
+  return { visit_id: data.visit_id == null ? null : string(data.visit_id), question: data.question == null ? null : question(data.question) };
+}

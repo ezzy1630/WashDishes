@@ -1,7 +1,7 @@
 // Undo cancels an unsent answer. Saved names still follow the server's dispute rules.
 // Serialize writes so a slow response cannot replace newer weekly totals.
 /** @typedef {import('./types.js').Visit} Visit */
-/** @typedef {{visit:Visit,action:'name'|'verdict',body:unknown,message:string,saving:boolean,timer:ReturnType<typeof setTimeout>|null}} Answer */
+/** @typedef {{visit:Visit,action:'name'|'split'|'verdict',body:unknown,message:string,saving:boolean,timer:ReturnType<typeof setTimeout>|null}} Answer */
 /** @param {{send:(entry:Answer)=>Promise<void>,changed:()=>void,saved:(entry:Answer)=>Promise<void>,failed:(entry:Answer,error:unknown)=>void,delay?:number}} options */
 export function pendingAnswers({ send, changed, saved, failed, delay = 5000 }) {
   /** @type {Map<string|number,Answer>} */
@@ -30,7 +30,7 @@ export function pendingAnswers({ send, changed, saved, failed, delay = 5000 }) {
   }
   return {
     entries,
-    /** @param {Visit} visit @param {"name"|"verdict"} action @param {unknown} body @param {string} message */
+    /** @param {Visit} visit @param {"name"|"split"|"verdict"} action @param {unknown} body @param {string} message */
     add(visit, action, body, message) {
       if (entries.has(visit.id)) return;
       /** @type {Answer} */

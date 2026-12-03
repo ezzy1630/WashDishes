@@ -47,6 +47,15 @@ def validate_rectangle(box: list) -> None:
         raise ValueError("Areas must fit inside the camera image.")
 
 
+def is_store_directory(path: Path) -> bool:
+    marker = path / "history.db"
+    if not marker.is_file():
+        return False
+    # An empty sqlite placeholder can coexist with an installed live store.
+    live = path / "live" / "history.db"
+    return marker.stat().st_size > 0 or not live.is_file() or live.stat().st_size == 0
+
+
 @dataclass(frozen=True)
 class Config:
     root: Path
@@ -55,12 +64,24 @@ class Config:
     password: str | None = None
     port: int = 8787
     snapshot: bool = False
+    external_analysis: bool = False
 
     @classmethod
-    def environment(cls, *, demo: bool | None = None, workers: bool = True) -> Config:
+    def environment(cls, *, demo: bool | None = None, workers: bool = True, external_analysis: bool = False) -> Config:
         demo = os.getenv("WASHDISHES_DEMO", "0") == "1" if demo is None else demo
-        base = Path(os.getenv("WASHDISHES_DATA_DIR", str(Path.home() / ".local/share/washdishes"))).expanduser()
-        return cls(base / ("demo" if demo else "live"), demo, workers, os.getenv("WASHDISHES_ACCESS_KEY"), int(os.getenv("WASHDISHES_PORT", "8787")))
+        base = Path(os.getenv("WASHDISHES_DATA_DIR", str(Path.home() / ".local/share/washdishes"))).expanduser().resolve()
+        if is_store_directory(base):
+            raise ValueError(f"WASHDISHES_DATA_DIR must be the parent of the live and demo stores; use {base.parent}.")
+        return cls(base / ("demo" if demo else "live"), demo, workers, os.getenv("WASHDISHES_ACCESS_KEY"),
+                   int(os.getenv("WASHDISHES_PORT", "8787")), external_analysis=external_analysis)
+
+    def existing_database(self, expected: Path | None = None) -> Path:
+        database = (self.root / "history.db").resolve()
+        if expected is not None and database != expected.resolve():
+            raise ValueError(f"Resolved household database {database} differs from configured database {expected}.")
+        if not database.is_file():
+            raise ValueError(f"Household database missing: {database}. Start the API with the intended data directory first.")
+        return database
 
     def prepare(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)

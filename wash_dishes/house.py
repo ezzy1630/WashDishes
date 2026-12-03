@@ -14,20 +14,32 @@ import threading
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import lru_cache, wraps
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.routing import APIRoute
-from PIL import Image
+from PIL.JpegImagePlugin import JpegImageFile
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import house_verdicts, house_visits, league, review_evidence, review_objects
+from . import (
+    collage,
+    evidence_claims,
+    evidence_image,
+    house_cleanup,
+    house_verdicts,
+    house_visits,
+    league,
+    review_evidence,
+    review_objects,
+)
+from .coverage import coverage
 from .house_auth import HouseConfig, JWTVerifier, SupabaseAdmin
 from .house_images import Thumbnails
 from .house_schema import slug_for
@@ -37,16 +49,67 @@ from .store import parse_stamp, stamp, utcnow
 @lru_cache(maxsize=2048)
 def _jpeg_size(path: Path, modified: int, size: int) -> tuple[int, int]:
     # File identity invalidates replacements; Pillow reads only the JPEG header.
-    with Image.open(path) as image:
+    with JpegImageFile(path) as image:
         return image.size
+
+
+def _reviewed_use(store, oid: int, data: dict, due_at: str | None) -> bool:
+    review = data.get('review')
+    if not isinstance(review, dict) or review.get('passed') is not True:
+        return False
+    scores = review.get('scores')
+    linked = scores.get('linked') if isinstance(scores, dict) else None
+    if type(linked) is not int or linked < 2:
+        return False
+    using = data.get('using_at')
+    if not due_at or not isinstance(using, list) or len(using) != 2 or not evidence_claims.valid_camera_box(data.get('late_box')):
+        return False
+    times = [data.get('before_at'), *using, data.get('late_at')]
+    return (all(type(at) in (int, float) for at in times)
+            and all(a < b for a, b in zip(times, times[1:]))
+            and times[-1] >= evidence_claims.personal_deadline(store, oid, using[-1]))
+
+
+@lru_cache(maxsize=24)
+def _resident_jpeg(data: str, title: str, location: str, frames: tuple, pair: bool) -> bytes:
+    return collage.render_resident(json.loads(data) | {'dish': title, 'location': location},
+                                   {key: path.read_bytes() for key, path, _, _ in frames}, pair=pair)
+
+
+@lru_cache(maxsize=12)
+def _sightings_jpeg(location: str, frames: tuple, resident_name: str | None = None) -> bytes:
+    pictures = [path.read_bytes() for path, *_ in frames]
+    if pictures[0] == pictures[1]:
+        raise ValueError('The two observations have the same picture.')
+    boxes = [box for _, _, _, _, box in frames]
+    region = evidence_image.region(boxes, pictures[0])
+    panels = [{'jpeg': photo, 'label': label, 'time': parse_stamp(at).astimezone(collage.timezone()).strftime('%a, %b %-d · %-I:%M:%S %p'),
+               'boxes': [box], 'region': region}
+              for (_, _, _, at, box), photo, label in zip(frames, pictures, ('First seen', 'Seen again'), strict=True)]
+    subtitle = f'Household attribution: {resident_name} · Washing unconfirmed' if resident_name else 'Use and washing are unconfirmed.'
+    return evidence_image.render(collage.place(location), subtitle, panels)
 
 
 class Write(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
 
+NamingBasis = Literal['firsthand', 'evidence']
+
+
 class Name(Write):
     resident_id: int = Field(ge=1, strict=True)
+    basis: NamingBasis | None = None
+
+
+class SplitItem(Write):
+    dish_id: int = Field(ge=1, strict=True)
+    resident_id: int | None = Field(ge=1, strict=True)
+    basis: NamingBasis
+
+
+class Split(Write):
+    items: list[SplitItem] = Field(min_length=1)
 
 
 class Dispute(Write):
@@ -358,11 +421,11 @@ class House:
             info = path.stat()
             width, height = _jpeg_size(path, info.st_mtime_ns, info.st_size)
             return {'width': width, 'height': height}
-        except (OSError, ValueError):
+        except (OSError, ValueError, SyntaxError):
             return {'width': None, 'height': None}
 
     def dish(self, item: dict, residents: list[dict], settings: dict, *, actor: dict | None, closed: bool,
-             evidence: list[dict]) -> dict:
+             evidence: list[dict], proof=None, live_proof=None, claim_ids=None, reviewed=False, dimensions=True) -> dict:
         people = {r['id']: {'id': r['id'], 'name': r['name']} for r in residents}
         owner = people.get(item['resident_id']) if item['confidence'] == 'confirmed' and league.human_named(item) else None
         by = people.get(item.get('named_by'))
@@ -389,19 +452,36 @@ class House:
                 return None
             return f"/api/evidence/{evidence['id']}" if operator else self.signed_url(evidence)
         strip_url, still_url = photo_url(filmstrip), photo_url(photo)
+        claims = evidence_claims.dish_claims(item, [e for e in evidence if claim_ids is None or e['id'] in claim_ids], proof)
+        by_id = {e['id']: e for e in evidence}
+        for observation in claims:
+            if actor is not None:
+                observation.pop('reason', None)
+            if eid := observation.get('evidence_id'):
+                entry = by_id[eid]
+                with suppress(ValueError):
+                    if (url := photo_url(entry)) and self.media.safe_path(entry['filename']).is_file():
+                        observation['image_url'] = url
+            elif ((key := observation.get('panel')) and proof == live_proof
+                  and evidence_claims.proof_retained(proof) and evidence_claims.proof_path(self.store.root, item['id'], key)):
+                observation['image_url'] = self.proof_frame_url(observation, actor)
+        verified = (reviewed and proof == live_proof
+                    and {c.get('panel') for c in claims if c['image_url']} >= {'before', 'using1', 'using2', 'late'})
         return {'id': item['id'], 'kind': item['dishes'][0]['kind'],
                 'title': self.store.dish_description(item['dishes']), 'location': item['location'],
                 'out_since': item['created_at'], 'due_at': item['due_at'], 'gone_at': item['resolved_at'],
                 'points': 0 if open_dispute else league.points(item, settings), 'resident': owner,
-                'named_by': by, 'named_at': item.get('named_at'), 'dispute': dispute,
+                'named_by': by, 'named_at': item.get('named_at'), 'named_basis': item.get('named_basis'),
+                'dispute': dispute, 'claims': claims, 'verified_proof': verified,
                 'filmstrip_url': strip_url, 'photo_url': still_url,
-                **{f'filmstrip_{k}': v for k, v in self.image_size(filmstrip, strip_url).items()},
-                **{f'photo_{k}': v for k, v in self.image_size(photo, still_url).items()},
+                **({f'filmstrip_{k}': v for k, v in self.image_size(filmstrip, strip_url).items()}
+                   | {f'photo_{k}': v for k, v in self.image_size(photo, still_url).items()} if dimensions else {}),
                 'can_name': not closed and not open_dispute and (operator or owner is None),
                 'can_dispute': not closed and owner is not None and not open_dispute and (operator or owner['id'] == actor_id),
                 'can_settle': not closed and open_dispute and eligible_settler}
 
-    def week(self, start: str | None, actor: dict | None, *, _include_hidden=False) -> dict:
+    def week(self, start: str | None, actor: dict | None, *, _include_hidden=False, include_guess=True,
+             dimensions=True) -> dict:
         # Copy a week-scoped snapshot under the camera lock. Signing, formatting,
         # JPEG header I/O and response serialization must never hold that lock.
         with self.store.lock:
@@ -409,6 +489,7 @@ class House:
             closed = data['week']['closed']
             residents = data.get('residents') or self.store.residents()
             evidence = data.get('evidence', []) if closed else self.evidence_for([d['id'] for d in data['dishes']])
+            claim_ids = {e['id'] for e in evidence} if closed else None
             if closed:
                 # Backfill may add pictures after a week's decisions froze. Read
                 # only those independent story images; never rewrite the snapshot
@@ -421,17 +502,30 @@ class House:
                 (json.dumps([e['id'] for e in evidence]),))}
             evidence = [e | live[e['id']] for e in evidence if e['id'] in live]
             raw = {d['id']: d for d in data['dishes']}
-            basis = data.get('guess_basis', {}) if closed else self.store.suggestion_basis(list(raw))
+            live_proofs = evidence_claims.proof_records(self.store, list(raw))
+            proofs = data.get('proof_claim_records', {}) if closed else live_proofs
+            reviewed = {oid for oid, proof_data in self.store.conn.execute(
+                """SELECT obligation_id,data FROM proofs
+                   WHERE obligation_id IN (SELECT value FROM json_each(?)) AND status='ready'
+                   AND json_type(data,'$.review.passed')='true'""",
+                (json.dumps(list(raw)),)) if _reviewed_use(self.store, oid, json.loads(proof_data), raw[oid]['due_at'])} if live_proofs else set()
+            # A new review can finish after the scores froze. Refresh its evidence
+            # for existing members while retaining the week's names and standings.
+            proofs = proofs | {str(oid): live_proofs[str(oid)] for oid in reviewed}
+            cleanup = house_cleanup.items(self.store, utcnow()) if data['week']['start'] == league.week_bounds()['start'] else []
             samples = {r['obligation_id']: dict(r) for r in self.store.conn.execute(
                 'SELECT obligation_id,embedding,tight_embedding FROM dish_samples WHERE id IN (SELECT max(id) FROM dish_samples WHERE obligation_id IN (SELECT value FROM json_each(?)) GROUP BY obligation_id)',
                 (json.dumps(list(raw)),))}
             memories = [dict(r) for r in self.store.conn.execute('SELECT m.embedding,m.area_id,m.area_role,r.verdict FROM remembered_objects m JOIN dish_reviews r ON r.event_id=m.event_id')]
             areas = self.store.settings()['areas']
             hidden = set() if _include_hidden else {r[0] for r in self.store.conn.execute('SELECT visit_id FROM house_hidden_visits WHERE resident_id=?', (actor['id'] if actor else 0,))}
-            first = league.week_times(league.week_bounds())[0]
+            current = league.week_bounds()
+            first = league.week_times(current)[0]
             beginning = league.start_week(self.store)
             history = {r['start']: r['pick_name'] for r in self.store.conn.execute(
                 "SELECT start,json_extract(snapshot,'$.pick.name') pick_name FROM league_weeks WHERE start>=?", ((first.date() - timedelta(weeks=7)).isoformat(),))}
+            recent = (self.recent_proof(actor, current['start'], beginning)
+                      if actor and not _include_hidden and data['week']['start'] == current['start'] else None)
         data = league.project(data)
         probe = review_evidence.kitchen_probe(self.store.root)
         object_probe = review_objects.probe(self.store.root)
@@ -456,13 +550,29 @@ class House:
         evidence_by_dish = {}
         for entry in evidence:
             evidence_by_dish.setdefault(entry['obligation_id'], []).append(entry)
-        dishes = [self.dish(d, residents, data['rules'], actor=actor, closed=closed, evidence=evidence_by_dish.get(d['id'], [])) for d in data['dishes']]
-        visits = self.visits(data['dishes'], dishes, evidence, residents, basis, actor=actor,
+        dishes = [self.dish(d, residents, data['rules'], actor=actor, closed=closed,
+                            evidence=evidence_by_dish.get(d['id'], []),
+                            proof=proofs.get(str(d['id'])), live_proof=live_proofs.get(str(d['id'])), claim_ids=claim_ids,
+                            reviewed=d['id'] in reviewed, dimensions=dimensions)
+                  for d in data['dishes']]
+        skipped_items = {d['id'] for d in dishes if raw[d['id']].get('house_split') and not d['resident']
+                         and f"dish-{d['id']}" in hidden and not closed}
+        for dish in dishes:
+            if dish['id'] in skipped_items:
+                dish['can_name'] = False
+        visits = self.visits(data['dishes'], dishes, evidence, residents, actor=actor,
                              groups=data.get('visit_groups'), duplicates=data.get('duplicates'),
-                             alias_guesses=data.get('alias_guesses', {}), signals=signals)
+                             signals=signals, include_guess=include_guess, dimensions=dimensions)
+        # A personal skip should never hide a subsequent attribution from its subject.
+        if actor:
+            hidden.difference_update(v['id'] for v in visits if any(
+                (d['resident'] or {}).get('id') == actor['id'] for d in v['dishes']))
         # Keep records/history, but closed weak unnamed visits are no longer pending.
-        pending = [v for v in visits if v['resident'] is None and (v['dispute'] or {}).get('state') != 'open'
+        pending = [v for v in visits if (any(d['id'] not in skipped_items and d['resident'] is None and (d['dispute'] or {}).get('state') != 'open'
+                                             for d in v['dishes']))
                    and not (closed and v['evidence'] == 'weak') and v['id'] not in hidden]
+        answerable = next((v for v in pending if not closed and v['answerability'] == 3
+                           and (v['can_name'] or v['can_split'])), None)
         hidden_dishes = {oid for v in visits if v['id'] in hidden for oid in v['dish_ids']}
         visits = [v for v in visits if v['id'] not in hidden]
         dishes = [d for d in dishes if d['id'] not in hidden_dishes]
@@ -478,19 +588,24 @@ class House:
             weeks.append({'start': start_date, 'pick_name': history.get(start_date), 'closed': start_date in history})
         return {k: data[k] for k in ('week', 'rules', 'standings', 'pick', 'on_duty')} | {
             'start_week': beginning,
-            'dishes': dishes, 'visits': visits, 'unnamed_count': sum(d['resident'] is None for d in dishes),
+            'dishes': dishes, 'visits': visits, 'unnamed_count': sum(d['resident'] is None and d['id'] not in skipped_items for d in dishes),
             'unreviewed_count': len(pending),
             'clear_count': sum(v['evidence'] != 'weak' for v in pending),
             'weak_count': sum(v['evidence'] == 'weak' for v in pending),
-            'verdicts': verdicts, 'weeks': weeks}
+            'answerable_visit_id': answerable['id'] if answerable else None,
+            'cleanup_items': cleanup, 'verdicts': verdicts, 'weeks': weeks, 'recent_proof': recent}
 
-    def visits(self, raw_dishes, dishes, evidence, residents, basis, *, actor, groups=None, duplicates=None, alias_guesses=None, signals=None):
+    def visits(self, raw_dishes, dishes, evidence, residents, *, actor, groups=None, duplicates=None, signals=None,
+               include_guess=True, dimensions=True):
         raw = {d['id']: d for d in raw_dishes}
         formatted = {d['id']: d for d in dishes}
         people = {r['id']: r for r in residents}
         visits = []
         evidence_by_id = {e['id']: e for e in evidence}
-        gate = self.store.identity_display_gate()
+        now = utcnow()
+        stories = {e['obligation_id']: e for e in evidence
+                   if e['label'] == 'dish story' and not e['expired'] and parse_stamp(e['expires_at']) > now}
+        gate = self.store.identity_display_gate() if include_guess else {'active': False}
         for group in house_visits.groups(raw_dishes, evidence, visits=groups, duplicates=duplicates):
             guess = None
             source = house_visits.identity_capture(self.store, group) if gate['active'] else None
@@ -506,21 +621,18 @@ class House:
             filmstrip = group['filmstrip']
             canonical = [oid for oid in group['dish_ids'] if oid not in group['duplicate_of']]
             if len(canonical) == 1:
-                story = next((e for e in reversed(evidence) if e['obligation_id'] == canonical[0]
-                              and e['label'] == 'dish story' and not e['expired']
-                              and parse_stamp(e['expires_at']) > utcnow()), None)
-                filmstrip = story or filmstrip
+                filmstrip = stories.get(canonical[0]) or filmstrip
             # Refresh retention from live evidence; never fall back to a superseded strip.
             filmstrip = evidence_by_id.get(filmstrip['id']) if filmstrip else None
             url = None
-            if filmstrip and not filmstrip['expired'] and parse_stamp(filmstrip['expires_at']) > utcnow():
-                url = self.signed_url(filmstrip) if actor else f"/api/evidence/{filmstrip['id']}"
+            if filmstrip and not filmstrip['expired'] and parse_stamp(filmstrip['expires_at']) > now:
+                url = self.signed_url(filmstrip, now=now) if actor else f"/api/evidence/{filmstrip['id']}"
+            size = {f'filmstrip_{k}': v for k, v in self.image_size(filmstrip, url).items()} if dimensions else {}
             for oid in group['dish_ids']:
-                if len(canonical) > 1 and any(e['obligation_id'] == oid and e['label'] == 'dish story'
-                                             and not e['expired'] and parse_stamp(e['expires_at']) > utcnow() for e in evidence):
+                if len(canonical) > 1 and oid in stories:
                     continue
                 formatted[oid]['filmstrip_url'] = url
-                formatted[oid].update({f'filmstrip_{k}': v for k, v in self.image_size(filmstrip, url).items()})
+                formatted[oid].update(size)
             member_signals = [(signals or {}).get(oid, {}) for oid in group['dish_ids']]
             rating_capture = group.get('capture', {})
             if filmstrip and filmstrip['label'] == 'dish story':
@@ -540,10 +652,18 @@ class House:
                 non_dish=bool(member_signals) and all(s.get('non_dish', False) or s.get('remembered_non_dish', False)
                                                      for s in member_signals),
                 dish_likely=bool(member_signals) and all(s.get('dish_likely', False) for s in member_signals))
+            for oid in group['dish_ids']:
+                if group['arrival_seen']:
+                    formatted[oid]['claims'].extend(evidence_claims.strip_claims(
+                        oid, group.get('capture', {}).get('frames', []), 'arrival'))
+                    formatted[oid]['claims'].sort(key=lambda c: c['at'])
+            if any(formatted[oid]['verified_proof'] for oid in group['dish_ids']):
+                rating = {'evidence': 'strong', 'reason': None}
             visits.append(house_visits.serialize(group, raw, formatted, guess=guess, filmstrip_url=url) | rating)
         # Stable passes preserve newest first within each evidence tier.
         visits.sort(key=lambda v: (parse_stamp(v['at']), v['id']), reverse=True)
         visits.sort(key=lambda v: {'strong': 0, 'fair': 1, 'weak': 2}[v['evidence']])
+        visits.sort(key=lambda v: -v['answerability'] if v['answerability'] >= 2 else 0)
         return visits
 
     def visit_for_dish(self, oid: int) -> dict | None:
@@ -557,26 +677,64 @@ class House:
             return {'id': f'dish-{canonical}', 'dish_ids': [canonical]}
         return None
 
+    def review_visit(self, visit_id, actor):
+        store = self.store
+        league.close_weeks(store)
+        group = self.visit_group(visit_id)
+        items = [store.obligation(oid) for oid in group['dish_ids']]
+        for item in items:
+            try:
+                league.assert_unfrozen(store, item)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from None
+        if not items[0]['followup_at']:
+            raise HTTPException(404, 'That visit is not in the house league.')
+        week = league.week_bounds(now=parse_stamp(items[0]['followup_at']))['start']
+        current = next((v for v in self.week(week, actor, _include_hidden=True, include_guess=False)['visits']
+                        if v['id'] == visit_id), None)
+        if current is None or set(current['dish_ids']) != set(group['dish_ids']):
+            raise HTTPException(409, 'Some dishes in this visit cannot be reviewed. Refresh the week.')
+        return group, week, current
+
+    def split_visit(self, visit_id: str, choices: list[SplitItem], actor: dict) -> dict:
+        store = self.store
+        with store.lock:
+            group, week, current = self.review_visit(visit_id, actor)
+            members = {d['id']: d for d in current['dishes']}
+            ids = {choice.dish_id for choice in choices}
+            if len(ids) != len(choices) or not ids <= members.keys():
+                raise HTTPException(400, 'Choose each dish in this visit at most once.')
+            if not (current['can_split'] or current['split']):
+                raise HTTPException(409, 'There are no dishes available to split in this visit.')
+            with store.conn:
+                at = utcnow()
+                for choice in choices:
+                    if choice.resident_id is None:
+                        continue
+                    dish = members[choice.dish_id]
+                    if ((dish['resident'] or {}).get('id') == choice.resident_id
+                            and (dish['named_by'] or {}).get('id') == actor['id']
+                            and dish['named_basis'] == choice.basis and (dish['dispute'] or {}).get('state') != 'open'):
+                        continue
+                    self.change(choice.dish_id, 'name', choice.model_dump(), actor, _in_visit=True, _at=at)
+                store.conn.executemany('UPDATE obligations SET house_split=1 WHERE id=? AND house_split=0',
+                                       [(oid,) for oid in group['dish_ids']])
+            return next(v for v in self.week(week, actor, _include_hidden=True, include_guess=False)['visits']
+                        if v['id'] == visit_id)
+
     def change_visit(self, visit_id: str, action: str, body: dict, actor: dict | None) -> dict:
         store = self.store
         with store.lock:
-            league.close_weeks(store)
-            group = self.visit_group(visit_id)
-            first = store.obligation(group['dish_ids'][0])
-            try:
-                league.assert_unfrozen(store, first)
-            except ValueError as exc:
-                raise HTTPException(409, str(exc)) from None
-            week = league.week_bounds(now=parse_stamp(first['followup_at']))['start']
-            current = next((v for v in self.week(week, actor, _include_hidden=True)['visits'] if v['id'] == visit_id), None)
-            if current is None or set(current['dish_ids']) != set(group['dish_ids']):
-                raise HTTPException(409, 'Some dishes in this visit cannot be reviewed. Refresh the week.')
+            group, week, current = self.review_visit(visit_id, actor)
+            if current['split']:
+                raise HTTPException(409, 'This visit was split. Review each dish separately.')
             with store.conn:
                 at = utcnow()
-                if action == 'name' or (action == 'settle' and body['decision'] == 'them'):
+                if ((action == 'name' and not body.get('basis'))
+                        or (action == 'settle' and body['decision'] == 'them'
+                            and not any(d['named_basis'] for d in current['dishes']))):
                     source = house_visits.identity_capture(store, group)
-                    # Exactly one arrival capture teaches once, regardless of dish count.
-                    # All other camera samples (including later movers) are cleared.
+                    # Teach only from the legacy arrival decision that actually links the person's crop.
                     for oid in group['dish_ids']:
                         selected = source if source and source['obligation_id'] == oid else None
                         identity = selected['identity'] if selected else {}
@@ -584,9 +742,8 @@ class House:
                             at=parse_stamp(selected['created_at']) if selected else at, context=identity.get('context'))
                 for oid in group['dish_ids']:
                     self.change(oid, action, body, actor, _in_visit=True, _at=at)
-            first = store.obligation(group['dish_ids'][0])
-            week = league.week_bounds(now=parse_stamp(first['followup_at']))['start']
-            return next(v for v in self.week(week, actor, _include_hidden=True)['visits'] if v['id'] == visit_id)
+            return next(v for v in self.week(week, actor, _include_hidden=True, include_guess=False)['visits']
+                        if v['id'] == visit_id)
 
     def visit_group(self, visit_id: str, *, allow_member=False) -> dict:
         visits = house_visits.catalog(self.store)
@@ -721,16 +878,14 @@ class House:
         with store.lock:
             if not _in_visit:
                 group = self.visit_for_dish(oid)
-                if group:
+                if group and not any(store.obligation(member).get('house_split') for member in group['dish_ids']):
                     visit = self.change_visit(group['id'], action, body, actor)
                     canonical = house_visits.duplicate_map(store).get(oid, oid)
-                    item = store.obligation(canonical)
-                    item['due_at'] = item['followup_at']
-                    result = self.dish(item, store.residents(), league.rules(store), actor=actor,
-                                       closed=False, evidence=self.evidence_for([canonical]))
-                    result.update({k: visit[k] for k in ('filmstrip_url', 'filmstrip_width', 'filmstrip_height')})
+                    result = next(d for d in visit['dishes'] if d['id'] == canonical)
                     return result if canonical == oid else result | {'id': oid, 'duplicate_of': canonical, 'points': 0,
                         'can_name': False, 'can_dispute': False, 'can_settle': False}
+                if group and oid not in group['dish_ids']:
+                    raise HTTPException(409, 'Review the original dish in this split visit.')
                 league.close_weeks(store, now=now)
             item = store.obligation(oid)
             item['due_at'] = item['followup_at']
@@ -751,16 +906,20 @@ class House:
                 actor_id = actor['id'] if actor else None
                 named = item['resident_id'] is not None and item['confidence'] == 'confirmed' and league.human_named(item)
                 disputed = item['dispute_state'] == 'open' or item['lifecycle'] == 'disputed'
+                basis = body.get('basis') if action == 'name' else item.get('named_basis')
+                teach_identity = basis is None and not item.get('house_split')
                 if action == 'name':
                     if disputed:
                         raise HTTPException(409, 'Settle the dispute before naming this dish.')
                     if named and not operator:
                         raise HTTPException(409, 'This dish is already named. The named person can dispute it.')
                     resident = store._resident(body['resident_id'])
-                    store._action_locked(oid, 'confirm', resident_id=resident['id'], note=item['reason'], now=now)
-                    store.conn.execute('UPDATE obligations SET named_by=?,named_at=? WHERE id=?', (actor_id, stamp(now), oid))
+                    store._action_locked(oid, 'confirm', resident_id=resident['id'], note=item['reason'], now=now,
+                                         teach_identity=teach_identity)
+                    store.conn.execute('UPDATE obligations SET named_by=?,named_at=?,named_basis=? WHERE id=?',
+                                       (actor_id, stamp(now), basis, oid))
                     store._event(oid, 'house_named', f"Named as {resident['name']} by {actor['name'] if actor else 'the operator'}.",
-                                 {'resident_id': resident['id'], 'actor_id': actor_id}, at=now)
+                                 {'resident_id': resident['id'], 'actor_id': actor_id, 'basis': basis}, at=now)
                 elif action == 'dispute':
                     if not named or (not operator and actor_id != item['resident_id']):
                         raise HTTPException(403, 'Only the person named can dispute this dish.')
@@ -783,23 +942,26 @@ class House:
                     lifecycle = 'resolved' if item['resolved_at'] else 'open'
                     previous = json.loads(item['dispute_previous'] or '{}')
                     store.conn.execute('''UPDATE obligations SET dispute_state=?,dispute_settled_by=?,dispute_settled_at=?,
-                        lifecycle=?,review_pending=0,resident_id=?,confidence=?,named_by=?,named_at=? WHERE id=?''',
+                        lifecycle=?,review_pending=0,resident_id=?,confidence=?,named_by=?,named_at=?,named_basis=? WHERE id=?''',
                         ('upheld' if upheld else 'overturned', actor_id, stamp(now), lifecycle,
                          item['resident_id'] if upheld else None, 'confirmed' if upheld else 'unknown',
-                         item['named_by'] if upheld else None, item['named_at'] if upheld else None, oid))
+                         item['named_by'] if upheld else None, item['named_at'] if upheld else None, basis if upheld else None, oid))
                     if 'reason' in previous:
                         store.conn.execute('UPDATE obligations SET reason=? WHERE id=?', (previous['reason'], oid))
                     store.conn.execute('UPDATE person_samples SET resident_id=?,hint_resident_id=NULL WHERE obligation_id=?',
-                                       (item['resident_id'] if upheld else None, oid))
+                                       (item['resident_id'] if upheld and teach_identity else None, oid))
                     store._refresh_identity_suggestions()
                     store._event(oid, 'house_dispute_settled', 'It was them; points restored.' if upheld else 'Not them; back to unnamed.',
                                  {'actor_id': actor_id, 'decision': body['decision'], 'resident_id': item['resident_id']}, at=now)
                 from .learning import capture_action
-                capture_action(store, oid, action, body, actor)
+                if teach_identity:
+                    capture_action(store, oid, action, body, actor)
                 updated = store.obligation(oid)
                 updated['due_at'] = updated['followup_at']
                 updated['human_named'] = item['human_named'] or bool(updated['named_at'])
-                return self.dish(updated, store.residents(), league.rules(store), actor=actor, closed=False, evidence=self.evidence_for([oid]))
+                proof = evidence_claims.proof_records(store, [oid]).get(str(oid))
+                return self.dish(updated, store.residents(), league.rules(store), actor=actor, closed=False,
+                                 evidence=self.evidence_for([oid]), proof=proof, live_proof=proof)
 
     def join_link(self, resident_id: int) -> dict:
         if not self.config.site_origin:
@@ -885,6 +1047,139 @@ class House:
                 self.store._event(None, 'house_account_ready', f"House sign-in saved for {resident['name']}.", {'resident_id': resident['id']})
         return {'login': slug}
 
+    def proof_frame_url(self, observation, actor):
+        oid, key, at = (observation[k] for k in ('dish_id', 'panel', 'at'))
+        if actor is None:
+            return evidence_claims.operator_proof_url(observation)
+        if not self.config.public_origin:
+            return None
+        exp = int(utcnow().timestamp()) + 1800
+        message = f'proof:{oid}:{key}:{at}:{exp}'
+        sig = hmac.new(self.media_key, message.encode(), hashlib.sha256).hexdigest()
+        return f'{self.config.public_origin}/house/proof-media/{oid}/{key}?at={quote(at, safe="")}&exp={exp}&sig={sig}'
+
+    def proof_membership(self, oid, week):
+        """Use the same deadline-week membership as the resident case list."""
+        store = self.store
+        frozen = store.conn.execute('SELECT snapshot FROM league_weeks WHERE start=?', (week['start'],)).fetchone()
+        if frozen:
+            snapshot = json.loads(frozen[0])
+            items = [d for d in snapshot['dishes'] if d['id'] == oid]
+            visits = snapshot.get('visit_groups', [])
+        else:
+            visits = league.week_catalog(store, week)
+            items = league.left_out(store, *league.week_times(week), visits=visits, ids=[oid])
+        group = next((v for v in visits if oid in v['dish_ids']), None)
+        return (items[0] if items else None), (group['id'] if group else f'dish-{oid}'), snapshot if frozen else None
+
+    def proof_visible(self, oid, week, actor):
+        item, visit_id, _ = self.proof_membership(oid, week)
+        if not item:
+            return None
+        if item['resident_id'] == actor['id'] and league.human_named(item):
+            return item
+        hidden = self.store.conn.execute(
+            'SELECT 1 FROM house_hidden_visits WHERE resident_id=? AND visit_id IN (?,?)',
+            (actor['id'], visit_id, f'dish-{oid}')).fetchone()
+        return None if hidden else item
+
+    def recent_proof(self, actor, current, beginning):
+        now = utcnow()
+        store = self.store
+        for row in store.conn.execute(
+            """SELECT p.obligation_id,p.created_at,p.data,o.due_at FROM proofs p
+               JOIN obligations o ON o.id=p.obligation_id
+               WHERE p.status='ready' AND json_type(p.data,'$.review.passed')='true'
+               AND julianday(p.created_at)>julianday(?) AND o.due_at IS NOT NULL
+               ORDER BY p.created_at DESC,p.obligation_id DESC""",
+            (stamp(now - evidence_claims.PROOF_KEEP),),
+        ):
+            week = league.week_bounds(now=parse_stamp(row['due_at']))
+            if not beginning <= week['start'] < current:
+                continue
+            data = json.loads(row['data'])
+            if not _reviewed_use(store, row['obligation_id'], data, row['due_at']):
+                continue
+            oid = row['obligation_id']
+            if (item := self.proof_visible(oid, week, actor)) and all(
+                evidence_claims.proof_path(store.root, oid, key) for key in ('before', 'using1', 'using2', 'late')
+            ):
+                return {'id': oid, 'title': self.store.dish_description(item['dishes']),
+                        'location': item['location'], 'start': week['start']}
+        return None
+
+    def proof_frame(self, oid, key, at, *, exp=None, sig=None):
+        now = utcnow()
+        if sig is not None:
+            expected = hmac.new(self.media_key, f'proof:{oid}:{key}:{at}:{exp}'.encode(), hashlib.sha256).hexdigest()
+            if not int(now.timestamp()) < exp <= int(now.timestamp()) + 1800 or not hmac.compare_digest(expected, sig):
+                raise HTTPException(403, 'Refresh the week to see this picture.')
+        store = self.store
+        with store.lock:
+            proof = evidence_claims.proof_records(store, [oid]).get(str(oid))
+            if (not evidence_claims.proof_retained(proof, now)
+                    or not any(c.get('panel') == key and c['at'] == at for c in evidence_claims.proof_claims(oid, proof))):
+                raise HTTPException(404, 'This proof frame is no longer kept.')
+            if sig is not None:
+                item = store.obligation(oid)
+                if not item or not item['due_at']:
+                    raise HTTPException(404, 'This frame is no longer in the house league.')
+                week = league.week_bounds(now=parse_stamp(item['due_at']))
+                league.close_weeks(store, now=now)
+                if week['start'] < league.start_week(store):
+                    raise HTTPException(404, 'This frame is no longer in the house league.')
+                member, _, snapshot = self.proof_membership(oid, week)
+                if member is None:
+                    raise HTTPException(404, 'This frame is no longer in the house league.')
+                if snapshot is not None and snapshot.get('proof_claim_records', {}).get(str(oid)) != proof:
+                    review = store.conn.execute('SELECT data FROM proofs WHERE obligation_id=?', (oid,)).fetchone()
+                    if not review or not _reviewed_use(store, oid, json.loads(review[0]), item['due_at']):
+                        raise HTTPException(404, 'This frame is no longer in the house league.')
+        path = evidence_claims.proof_path(store.root, oid, key)
+        if path is None:
+            raise HTTPException(404, 'This proof frame is no longer kept.')
+        return FileResponse(path, media_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
+
+    def resident_proof(self, oid: int, actor: dict, *, pair: bool) -> bytes:
+        store, now = self.store, utcnow()
+        unavailable = HTTPException(404, 'Verified proof is no longer available.')
+        with store.lock:
+            row = store.conn.execute(
+                """SELECT p.data,p.created_at,o.due_at,o.dishes,o.location FROM proofs p
+                   JOIN obligations o ON o.id=p.obligation_id
+                   WHERE p.obligation_id=? AND p.status='ready' AND json_type(p.data,'$.review.passed')='true'""",
+                (oid,)).fetchone()
+            if not row or not row['due_at'] or not evidence_claims.proof_retained(dict(row) | {'status': 'ready'}, now):
+                raise unavailable
+            data = json.loads(row['data'])
+            if not _reviewed_use(store, oid, data, row['due_at']):
+                raise unavailable
+            week = league.week_bounds(now=parse_stamp(row['due_at']))
+            league.close_weeks(store, now=now)
+            if week['start'] < league.start_week(store):
+                raise unavailable
+            item = self.proof_visible(oid, week, actor)
+            if not item:
+                raise unavailable
+            owner = store.conn.execute('SELECT name FROM residents WHERE id=?', (league.report_resident_id(item),)).fetchone()
+        frames = []
+        try:
+            for key in ('before', 'using1', 'using2', 'late'):
+                path = evidence_claims.proof_path(store.root, oid, key)
+                if path is None:
+                    raise unavailable
+                info = path.stat()
+                if not pair or key in ('using1', 'late'):
+                    frames.append((key, path, info.st_mtime_ns, info.st_size))
+            title = collage.dish_name(json.loads(row['dishes']), data.get('checks', {}).get('looks_like'))
+            if owner:
+                data['resident_name'] = owner['name']
+            else:
+                data.pop('resident_name', None)
+            return _resident_jpeg(json.dumps(data, sort_keys=True), title, row['location'], tuple(frames), pair)
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            raise unavailable from None
+
     def media_file(self, evidence_id: str, exp: int, sig: str, *, thumbnail: bool = False):
         now = utcnow()
         expected = hmac.new(self.media_key, f'{evidence_id}:{exp}'.encode(), hashlib.sha256).hexdigest()
@@ -952,16 +1247,149 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
     app.add_middleware(HouseBoundary, site_origin=house.config.site_origin, tunnel_port=app.state.house_tunnel_port)
     router = APIRouter(prefix='/house', route_class=HouseRoute)
 
-    @router.get('/api/me')
-    def me(resident=Depends(house.resident)):
+    def identity(resident):
         return {'resident': {'id': resident['id'], 'name': resident['name']}, 'house': 'Highest House'}
 
+    @router.get('/api/me')
+    def me(resident=Depends(house.resident)):
+        return identity(resident)
+
     @router.get('/api/week')
-    def week(start: str | None = None, resident=Depends(house.resident)):
+    def week(start: str | None = None, include_guess: bool = True, compact: bool = False,
+             resident=Depends(house.resident)):
         with house.week_budget.admit(f"user:{resident['id']}"):
             # The house projection already contains JSON primitives. Avoid
             # walking/copying this entire nested graph in jsonable_encoder too.
-            return JSONResponse(house.week(start, resident))
+            result = house.week(start, resident, include_guess=include_guess, dimensions=not compact)
+            if not result["week"]["closed"] and result["week"]["start"] == league.week_bounds()["start"]:
+                result["coverage"] = coverage(house.store)
+            if compact:
+                result['me'] = identity(resident)
+                result.pop('dishes')
+                for visit in result['visits']:
+                    visit.pop('claims')
+            return JSONResponse(result)
+
+    @router.get('/api/dishes/{oid}/proof.jpg')
+    def proof_jpeg(oid: int, view: Literal['pair', 'collage'] = 'pair', resident=Depends(house.resident)):
+        with house.media_budget.admit(f"proof:{resident['id']}"):
+            jpeg = house.resident_proof(oid, resident, pair=view == 'pair')
+        return Response(jpeg, media_type='image/jpeg', headers={
+            'Content-Disposition': f'inline; filename="dish-{oid}-proof.jpg"',
+            'X-Content-Type-Options': 'nosniff',
+        })
+
+    @router.get('/api/visits/{visit_id}/guess')
+    def visit_guess(visit_id: str, start: str | None = None, resident=Depends(house.resident)):
+        with house.week_budget.admit(f"user:{resident['id']}"):
+            visit = next((v for v in house.week(start, resident)['visits'] if v['id'] == visit_id), None)
+            if visit is None:
+                raise HTTPException(404, 'That visit is no longer available.')
+            return {'guess': visit['guess']}
+
+    @router.get('/api/dishes/{oid}/sightings.jpg')
+    def sightings_photo(oid: int, view: Literal['sightings', 'activity', 'sequence'] = 'sightings', resident=Depends(house.resident)):
+        missing = HTTPException(404, 'These sightings are no longer available.')
+        with house.media_budget.admit(f"cleanup:{resident['id']}"):
+            try:
+                with house.store.lock:
+                    item = next((r for r in house_cleanup.items(house.store, utcnow()) if r['id'] == oid), None)
+                    if not item or not item.get('sightings'):
+                        raise missing
+                    frames = []
+                    for photo in item['sightings']:
+                        evidence = house.store.evidence(photo['id'])
+                        path = house.media.safe_path(evidence['filename'])
+                        stat = path.stat()
+                        frames.append((path, stat.st_mtime_ns, stat.st_size, photo['at'], tuple(photo['box'])))
+                if view == 'sightings':
+                    jpeg = _sightings_jpeg(item['location'], tuple(frames), item.get('resident_name'))
+                else:
+                    receipt = house_cleanup.activity_receipt(house.store.root, oid, item['sightings'])
+                    if not receipt:
+                        raise missing
+                    folder = house.store.root/'activity-reviews'/str(oid)
+                    panels = []
+                    def panel(jpeg, label, at, box, person=None, *, expected=False):
+                        clock = at.astimezone(collage.timezone()).strftime('%a, %b %-d · %-I:%M:%S %p')
+                        context = [box]
+                        if person:
+                            x, y, w, h = person
+                            # Include the cook's head and the working dish without filling the panel with legs.
+                            context.append([x, y, w, min(h, w * 1.4)])
+                        return {'jpeg': jpeg, 'label': label, 'time': clock, 'boxes': [box], 'expected': expected,
+                                'region': evidence_image.region(context, jpeg)}
+                    earlier = receipt.get('earlier')
+                    if view == 'sequence' and earlier:
+                        original = house.store.evidence(earlier['id'])
+                        if (original and original['obligation_id'] == oid and not original['expired']
+                                and parse_stamp(original['expires_at']) > utcnow()):
+                            pic = house.media.safe_path(original['filename']).read_bytes()
+                            panels.append(panel(pic, 'Before handling', parse_stamp(earlier['at']), earlier['box'], expected=True))
+                    for n, frame in enumerate(receipt['frames'], 1):
+                        if n == 2 and view == 'activity':
+                            break
+                        photo = (folder/f'activity{n}.jpg').read_bytes()
+                        panels.append(panel(photo, 'Earlier handling' if n == 1 else 'Handling detail',
+                            datetime.fromtimestamp(frame['at'], collage.timezone()), frame['box'],
+                            frame['person_box'] if n == 1 else None))
+                    if view == 'sequence' and len(panels) == 2:
+                        panels.append(panel(frames[0][0].read_bytes(), 'First unattended sighting',
+                                            parse_stamp(frames[0][3]), frames[0][4]))
+                    late = parse_stamp(frames[1][3])
+                    minutes = int((late.timestamp() - receipt['frames'][0]['at']) // 60)
+                    hours, minutes = divmod(minutes, 60)
+                    elapsed = f'{hours}h {minutes}m later' if hours else f'{minutes}m later'
+                    panels.append(panel(frames[1][0].read_bytes(), elapsed, late, frames[1][4]))
+                    subtitle = 'Possible match · Washing unconfirmed'
+                    if item.get('resident_name'):
+                        subtitle = f"Household attribution: {item['resident_name']} · {subtitle}"
+                    jpeg = evidence_image.render(collage.place(item['location']), subtitle, panels)
+            except (OSError, ValueError):
+                raise missing from None
+        return Response(jpeg, media_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
+
+    @router.get('/api/dishes/{oid}/cleanup-photos/{eid}')
+    def cleanup_photo(oid: int, eid: str, resident=Depends(house.resident)):
+        missing = HTTPException(404, 'This cleanup photo is no longer available.')
+        with house.media_budget.admit(f"cleanup:{resident['id']}"), house.store.lock:
+            rows = house_cleanup.items(house.store, utcnow())
+            if not any(row['id'] == oid and row.get('evidence_id') == eid for row in rows):
+                raise missing
+            evidence = house.store.evidence(eid)
+            if not evidence or evidence['obligation_id'] != oid or evidence['kind'] != 'snapshot':
+                raise missing
+            try:
+                path = house.media.safe_path(evidence['filename'])
+            except ValueError:
+                raise missing from None
+            if not path.is_file():
+                raise missing
+        return FileResponse(path, media_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
+
+    @router.post('/api/dishes/{oid}/washed')
+    def washed(oid: int, body: Write, resident=Depends(house.resident)):
+        return house_cleanup.report(house.store, oid, resident['id'])
+
+    @router.post('/api/dishes/{oid}/verdict')
+    def skip_split_item(oid: int, body: Verdict, resident=Depends(house.resident)):
+        if body.verdict != 'cant_tell' or body.of_visit_id is not None:
+            raise HTTPException(400, 'Only an individual skip is available here.')
+        with house.store.lock:
+            parent = house.visit_for_dish(oid)
+            if not parent or oid not in parent['dish_ids']:
+                raise HTTPException(404, 'This dish is not part of a split visit.')
+            _, _, current = house.review_visit(parent['id'], resident)
+            if not current['split'] or not any(d['id'] == oid and d['can_name'] for d in current['dishes']):
+                raise HTTPException(409, 'This item is no longer open for individual review.')
+            with house.store.conn:
+                house.store.conn.execute('INSERT OR IGNORE INTO house_hidden_visits VALUES(?,?)',
+                                         (resident['id'], f'dish-{oid}'))
+            return {'hidden': True}
+
+    @router.post('/api/visits/{visit_id}/split')
+    def split_visit(visit_id: str, body: Split, resident=Depends(house.resident)):
+        return house.split_visit(visit_id, body.items, resident)
 
     @router.post('/api/dishes/{oid}/name')
     def name(oid: int, body: Name, resident=Depends(house.resident)):
@@ -1019,14 +1447,25 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
         with house.media_budget.admit('ip:' + client_identity(request)):
             return house.media_file(evidence_id, exp, sig, thumbnail=w is not None)
 
+    @router.get('/proof-media/{oid}/{key}')
+    def proof_frame(oid: int, key: str, at: str, exp: int, sig: str, request: Request):
+        with house.media_budget.admit('ip:' + client_identity(request)):
+            return house.proof_frame(oid, key, at, exp=exp, sig=sig)
+
     from .house_footage import install as install_footage
+    from .house_investigations import install as install_investigations
     install_footage(router, house)
+    install_investigations(router, house)
     app.include_router(router)
     operator = APIRouter(prefix='/api/league', dependencies=[Depends(authenticated)])
 
     @operator.get('/week')
     def operator_week(start: str | None = None):
         return house.week(start, None)
+
+    @operator.get('/proof-media/{oid}/{key}')
+    def operator_proof_frame(oid: int, key: str, at: str):
+        return house.proof_frame(oid, key, at)
 
     @operator.get('/share')
     def share_week(start: str | None = None):

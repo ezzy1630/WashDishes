@@ -6,7 +6,7 @@ from datetime import timedelta
 from .store import parse_stamp, stamp, utcnow
 
 
-def note(root, frame_at, people, *, loaded):
+def note(root, frame_at, people, *, loaded, zones_settled=None):
     path = root / 'learning-camera.json'
     now = utcnow()
     try:
@@ -21,6 +21,9 @@ def note(root, frame_at, people, *, loaded):
     quiet_since = old.get('quiet_since') if not people and old.get('people') == 0 else None
     payload = {'at': stamp(now), 'frame_at': frame_at, 'people': people,
                'quiet_since': quiet_since or (stamp(now) if not people else None), 'models_loaded': loaded}
+    if zones_settled is not None:
+        payload['zones_settled'] = zones_settled
+        payload['zone_state_since'] = (old.get('zone_state_since') if old.get('zones_settled') is zones_settled else None) or frame_at
     temporary = path.with_suffix('.tmp')
     try:
         temporary.write_text(json.dumps(payload))

@@ -15,7 +15,7 @@ await mkdir(`${output}/tmp`, { recursive: true });
 process.env.TMPDIR = `${output}/tmp`;
 const browser = await chromium.launch({
   executablePath:
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    process.env.CHROME_EXECUTABLE || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   headless: true,
 });
 const context = await browser.newContext(),
@@ -113,7 +113,7 @@ try {
   await page.getByLabel("Your name").fill("ezzy");
   await page.getByLabel("Password", { exact: true }).fill("house-demo");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.getByRole("heading", { name: "This week", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Dishes", exact: true }).waitFor();
   assert.equal(
     await page.evaluate(
       () => JSON.parse(localStorage.getItem("highest-house-auth")).access_token,
@@ -126,7 +126,7 @@ try {
     localStorage.setItem("highest-house-auth", JSON.stringify(session));
   });
   await page.reload();
-  await page.getByRole("heading", { name: "This week", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Dishes", exact: true }).waitFor();
   assert.equal(
     await page.evaluate(
       () => JSON.parse(localStorage.getItem("highest-house-auth")).access_token,
@@ -134,8 +134,12 @@ try {
     fresh,
   );
   assert.ok(calls.some((c) => c.grant === "refresh_token"));
-  await page.locator(".tab", { hasText: "Me" }).click();
-  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  // Me is a header button on phones and a sidebar tab on wide screens.
+  const wide = (page.viewportSize()?.width ?? 0) >= 900;
+  if (wide) await page.locator(".tab", { hasText: /^Me$/ }).click();
+  else await page.getByRole("link", { name: "Me", exact: true }).click();
+  await page.locator(".mine-page").waitFor();
+  await page.getByRole("button", { name: "Sign Out", exact: true }).click();
   await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
   assert.equal(
     await page.evaluate(() => localStorage.getItem("highest-house-auth")),

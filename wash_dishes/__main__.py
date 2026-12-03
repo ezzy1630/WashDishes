@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from .config import Config
 
 
-def main() -> None:
+def main(argv=None) -> None:
+    run_command(argv)
+
+
+def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
     parser = argparse.ArgumentParser(description="Run Dish watch on this machine.")
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve")
@@ -13,7 +18,9 @@ def main() -> None:
     serve.add_argument("--port", type=int, default=8787)
     serve.add_argument("--tunnel-port", type=int, default=8788, help="House-only loopback listener for cloudflared")
     serve.add_argument("--host", default="127.0.0.1", help="Loopback by default; use Tailscale Serve for remote access")
+    serve.add_argument("--external-analysis", action="store_true", help="Keep inference in the separate analysis process")
     sub.add_parser("record", help="Record the camera only, as its own service, so app restarts never cut footage")
+    sub.add_parser("analyze", help="Analyze the external recorder's stream without serving HTTP")
     sub.add_parser("access-key", help="Print the generated household key locally")
     models = sub.add_parser("models", help="Explicit one-time local model preparation")
     models.add_argument("kind", choices=("faces", "dishes", "teacher", "verifier", "all"), default="all", nargs="?")
@@ -40,7 +47,8 @@ def main() -> None:
     teach.add_argument("--footage", help="Folder of recorded .ts segments to sample extra frames from first")
     teach.add_argument("--every", type=float, default=60, help="Seconds between sampled frames")
     teach.add_argument("--skip", action="append", default=[], metavar="START/END", help="ISO time range to leave out, such as an evaluation window")
-    sub.add_parser("learn-nightly", help="Quiet-hour, consensus-only learning; skips while the camera is active")
+    learning = sub.add_parser("learn-nightly", help="Quiet-hour, consensus-only learning; skips while the camera is active")
+    learning.add_argument("--expect-database", type=Path, help="Require this existing household database")
     improve = sub.add_parser("improve", help="Weekly: retrain the kitchen detector and adopt it only if it scores better on recorded truth")
     improve.add_argument("--truth", required=True, action="append", help="Truth JSON for an evaluation window; repeat with --footage for more periods")
     improve.add_argument("--footage", required=True, action="append", help="Recorded segments covering that truth window, in the same order")
@@ -55,14 +63,61 @@ def main() -> None:
     repair = sub.add_parser("repair-left-out", help="Restore observed left-out dismissals and close stale camera episodes")
     repair.add_argument("--since", help="Recover auto-dismissals deposited since this local date (YYYY-MM-DD); stale opens have no date cutoff")
     repair.add_argument("--dry-run", action="store_true", help="Print proposed changes without changing records")
-    review = sub.add_parser("review-proofs", help="Hourly, with live analysis stopped: a local vision-language model looks in the footage for someone using each held proof's dish")
+    review = sub.add_parser("review-proofs", help="Look for visible use in retained footage with a local vision-language model")
     review.add_argument("--model-dir", help="Qwen3.5-2B folder (default: <data dir>/vlm/qwen3.5-2b)")
+    review.add_argument("--motion-model-dir", type=Path, help="Local SAM 2 video model for private follow-up on withheld cases")
     review.add_argument("--device", help="cuda or cpu (default: cuda when available)")
     review.add_argument("--pending", action="store_true", help="Only check: exit 0 when a proof is held for review, 1 otherwise (for systemd ExecCondition)")
+    transfer = sub.add_parser("review-transfers", help="Trace unseen departures across retained footage for private operator review")
+    transfer.add_argument("--model-dir", required=True, type=Path, help="Local SAM 2 video model directory")
+    transfer.add_argument("--device", choices=("cuda", "cpu"))
+    activity = sub.add_parser("review-activity", help="Find earlier handling around the two retained cleanup sightings")
+    activity.add_argument("--model-dir", required=True, type=Path)
+    activity.add_argument("--encoder", required=True, type=Path)
+    activity.add_argument("--head", required=True, type=Path)
+    activity.add_argument("--device", choices=("cuda", "cpu"))
+    activity.add_argument("--as-of", help="Use the original recording clock for an offline replay")
     reset = sub.add_parser("league-reset-start", help="Start the league this week and remove pre-start frozen results")
     reset.add_argument("--dry-run", action="store_true", help="Print proposed changes without changing the database")
-    args = parser.parse_args()
-    config = Config.environment(demo=getattr(args, "demo", False))
+    from .scheduled import JOBS
+    job = sub.add_parser("scheduled-job", help="Run one scheduled household job and write its operator receipt")
+    job.add_argument("--expect-database", type=Path, required=True)
+    job.add_argument("--interrupted", action="store_true", help="Complete systemd cleanup after the service exits")
+    job.add_argument("job", choices=JOBS)
+    job.add_argument("job_args", nargs=argparse.REMAINDER)
+    manifest = sub.add_parser('installation-manifest', help='Record code, models, calibration, units and frontend in the private data root')
+    manifest.add_argument('--units', type=Path, required=True)
+    manifest.add_argument('--frontend-revision', help='The independently verified deployed Vercel revision or deployment ID')
+    restore = sub.add_parser('restore-copy', help='Restore a disconnected private copy from an existing staged backup')
+    restore.add_argument('source', type=Path, help='Backup base containing live/ and any proof review model files')
+    restore.add_argument('destination', type=Path, help='New isolated data base directory')
+    args = parser.parse_args(argv)
+    if args.command == 'restore-copy':
+        from .installation import restore_copy
+        print(restore_copy(args.source, args.destination))
+        return None
+    try:
+        config = Config.environment(demo=getattr(args, "demo", False), external_analysis=getattr(args, "external_analysis", False))
+        if args.command in ('learn-nightly', 'scheduled-job'):
+            config.existing_database(args.expect_database)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.command == 'installation-manifest':
+        from .installation import manifest as record_manifest
+        print(record_manifest(config, units=args.units, frontend_revision=args.frontend_revision))
+        return None
+    if args.command == 'scheduled-job':
+        import json
+
+        from .scheduled import interrupted, run_scheduled
+        if args.interrupted:
+            interrupted(config.root, args.job)
+        else:
+            receipt = run_scheduled(config, args.job, expected=args.expect_database, command_args=args.job_args, execute=run_command)
+            print(json.dumps(receipt))
+            if receipt['status'] in ('failed', 'partial'):
+                raise SystemExit(1)
+        return None
     if args.command == "league-reset-start":
         import json
         import sqlite3
@@ -100,6 +155,9 @@ def main() -> None:
             server = uvicorn.Server(uvicorn.Config(create_app(config, house_tunnel_port=args.tunnel_port),
                 proxy_headers=False, log_level='warning'))
             asyncio.run(server.serve(sockets=[tailnet, tunnel]))
+    elif args.command == 'analyze':
+        from .service_runtime import run_analysis
+        run_analysis(config)
     elif args.command == "record":
         import signal
         import threading
@@ -188,7 +246,6 @@ def main() -> None:
         store.close()
     elif args.command == "evaluate":
         import json
-        from pathlib import Path
 
         from .evaluation import evaluate
         from .store import Store
@@ -204,30 +261,80 @@ def main() -> None:
             Path(args.out).write_text(json.dumps(report, indent=1))
         summary = {key: report[key] and {k: v for k, v in report[key].items() if k not in ("missed", "extra")} for key in ("changes", "left_out", "deployed_left_out")}
         print(json.dumps(summary, indent=1))
+    elif args.command == "review-activity":
+        import json
+
+        from .proof_activity import review_activity
+        from .store import Store, parse_stamp
+        store = Store(config.root)
+        try:
+            result = review_activity(store, args.model_dir, args.encoder, args.head, args.device,
+                                     now=parse_stamp(args.as_of) if args.as_of else None)
+            print(json.dumps(result, indent=2))
+            return result
+        finally:
+            store.close()
+    elif args.command == "review-transfers":
+        import json
+
+        from .proof_transfer import review_transfers
+        from .store import Store
+        store = Store(config.root)
+        try:
+            result = review_transfers(store, args.model_dir, args.device)
+            print(json.dumps(result, indent=2))
+            return result
+        finally:
+            store.close()
     elif args.command == "review-proofs":
         import json
-        from pathlib import Path
 
         from .journal import Journal
+        from .journal_replay import ProofJournal
+        from .proof_motion import inspect_withheld, pending_motion
         from .proof_review import Judge, footage_moments, load_head, review
+        from .proof_transfer import review_transfers
+        from .scheduled import observation_queue
         from .store import Store
         store = Store(config.root)
         try:
             exists = store.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proofs'").fetchone()
             pending = exists and store.conn.execute("SELECT count(*) FROM proofs WHERE status='review'").fetchone()[0]
+            motion_count = len(pending_motion(store)) if exists and args.motion_model_dir else 0
+            transfers, activity = observation_queue(store) if args.motion_model_dir else ([], [])
+            encoder, activity_head = (config.root/'models'/name for name in ('encoder6-fp32.onnx', 'three-head.npz'))
             if args.pending:
+                if args.motion_model_dir:
+                    print(f"{motion_count} withheld proofs awaiting private motion review")
+                    print(f"{len(transfers)} disappearances awaiting private transfer review")
+                    print(f"{len(activity)} cleanup cards awaiting handling review")
                 print(f"{pending or 0} proofs held for review")
-                raise SystemExit(0 if pending else 1)
-            if not pending:
+                raise SystemExit(0 if pending or motion_count or transfers or activity else 1)
+            if not (pending or motion_count or transfers or activity):
                 print(json.dumps({"reviewed": 0}))
-                return
+                return []
             head = load_head(config.root)
-            if head is None:
+            result = []
+            if head is None and (pending or motion_count) and not (transfers or activity):
                 raise SystemExit("No adopted head (models/proof-review-head.json); held proofs stay held.")
+            if head is None and (pending or motion_count):
+                result.append({'error': 'Missing personal review head; held proofs remain queued.'})
             model = Path(args.model_dir) if args.model_dir else config.root.parent / "vlm" / "qwen3.5-2b"
-            judge = Judge(model, head, device=args.device)
-            with Journal(config.root / "journal.db") as journal:
-                print(json.dumps(review(config.root, store, judge, footage_moments(journal, config.root / "buffer")), indent=1))
+            if pending and head is not None:
+                with Journal(config.root / "journal.db") as journal:
+                    judge = Judge(model, head, device=args.device, require_exclusive=require_exclusive)
+                    result = review(config.root, store, judge, footage_moments(ProofJournal(journal), config.root / "buffer"))
+                del judge
+            if motion_count and head is not None:
+                result.extend(inspect_withheld(store, args.motion_model_dir, model, args.device, require_exclusive=require_exclusive))
+            if transfers:
+                result.extend(review_transfers(store, args.motion_model_dir, args.device, require_exclusive=require_exclusive))
+            if activity:
+                from .proof_activity import review_activity
+                result.extend(review_activity(store, args.motion_model_dir, encoder, activity_head, args.device,
+                                              require_exclusive=require_exclusive))
+            print(json.dumps(result, indent=1))
+            return result
         finally:
             store.close()
     elif args.command == "learn-nightly":
@@ -237,13 +344,14 @@ def main() -> None:
         from .store import Store
         store = Store(config.root)
         try:
-            print(json.dumps(nightly(store), indent=1))
+            result = nightly(store)
+            print(json.dumps(result, indent=1))
+            return result
         finally:
             store.close()
     elif args.command == "train-verifier":
         import json
         from datetime import datetime
-        from pathlib import Path
 
         from .store import Store
         from .verifier import refit_kitchen
@@ -271,14 +379,15 @@ def main() -> None:
             store.close()
     elif args.command in ("improve", "rollback-detector", "fit-identity"):
         import json
-        from pathlib import Path
 
         from .store import Store
         store = Store(config.root)
         try:
             if args.command == "fit-identity":
                 from .identity_fit import refit
-                print(json.dumps({k: v for k, v in refit(store).items()}, indent=1))
+                result = refit(store)
+                print(json.dumps(result, indent=1))
+                return result
             elif args.command == "rollback-detector":
                 from .improve import rollback
                 rollback(config.root, store)
@@ -303,6 +412,7 @@ def main() -> None:
                              evaluate=lambda model: combine([evaluate(config, store, t, f, dish_detector=model) for t, f in periods]),
                              evaluate_stills=lambda model: evaluate_frames(config.root, store, dish_detector=model))
                 print(json.dumps(result, indent=1))
+                return result
         finally:
             store.close()
     elif args.command == "add-faces":

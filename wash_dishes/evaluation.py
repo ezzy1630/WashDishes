@@ -9,6 +9,7 @@ down and called the wrong kind is still a dish found.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,7 @@ from .alignment import ViewAlignment, shift_areas
 from .config import Config, monitoring_areas
 from .inventory import Inventory
 from .store import Store, parse_stamp
+from .video_frames import passthrough_option, source_frame_filter, timestamped_jpegs
 from .vision import LocalVision, box_iou
 
 TOLERANCE_SECONDS = 90
@@ -52,14 +54,20 @@ def frames(folder: Path, start: datetime, end: datetime, fps: float) -> Iterator
     for ended, path in found:
         if not start - timedelta(seconds=10) <= ended <= end + timedelta(seconds=10):
             continue
-        data = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-vf", f"fps={fps}", "-q:v", "3",
-                               "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"], capture_output=True).stdout
-        images, position = [], 0
-        while (begin := data.find(b"\xff\xd8", position)) >= 0 and (finish := data.find(b"\xff\xd9", begin + 2)) >= 0:
-            images.append(data[begin:finish + 2])
-            position = finish + 2
-        for index, jpeg in enumerate(images):
-            at = ended - timedelta(seconds=(len(images) - index) / fps)
+        # A short first segment and a stalled camera both invalidate the frame-count clock.
+        probed = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                 "-show_entries", "stream=duration", "-of", "csv=p=0", str(path)],
+                                check=True, capture_output=True, timeout=10)
+        duration = float(probed.stdout.splitlines()[0].strip().rstrip(b","))
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError(f"Invalid recorded duration for {path.name}")
+        began = ended - timedelta(seconds=duration)
+        decoded = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-i", str(path),
+                                  "-map", "0:v:0", "-an", "-vf", source_frame_filter(fps) + ",showinfo",
+                                  passthrough_option(), "passthrough", "-q:v", "3", "-f", "image2pipe", "-vcodec",
+                                  "mjpeg", "pipe:1"], check=True, capture_output=True)
+        for offset, jpeg in timestamped_jpegs(decoded):
+            at = began + timedelta(seconds=offset)
             if start <= at <= end:
                 yield at, jpeg
 

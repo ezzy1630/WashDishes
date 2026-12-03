@@ -1,4 +1,5 @@
 import os
+import subprocess
 import threading
 import time
 
@@ -58,11 +59,17 @@ def test_recorder_role_owns_the_camera_and_writes_only_segments(store, media, mo
     assert process.kwargs['stdout'] is not None and camera.reader is None
 
 
-def test_analyze_role_reads_the_recorders_relay_and_never_records(store, media, monkeypatch):
-    camera, process, ensured = started_command(store, media, monkeypatch, 'analyze')
+def test_analyze_role_reads_the_recorders_relay_and_never_records(store, media, monkeypatch, stalled_video):
+    with monkeypatch.context() as patch:
+        camera, process, ensured = started_command(store, media, patch, 'analyze')
     assert not ensured, 'The app must not open its own camera connection beside the recorder.'
     assert process.command[process.command.index('-i') + 1] == camera.relay.rtsp()
     assert 'segment' not in process.command and 'pipe:1' in process.command
+    # Feed the analysis output its real three-picture stream, including the four-second stall.
+    output_args = process.command[process.command.index('-i') + 2:]
+    run = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(stalled_video), *output_args],
+                         check=True, capture_output=True)
+    assert run.stdout.count(b'\xff\xd8') == 3
 
 
 def test_combined_role_is_unchanged(store, media, monkeypatch):
@@ -97,3 +104,20 @@ def test_recorder_restarts_when_one_segment_never_ends(store, media, monkeypatch
 def test_unknown_role_is_rejected(store, media):
     with pytest.raises(ValueError):
         Camera(store.root, store, media, role='other')
+
+
+def test_recording_timestamp_only_advances_when_a_nonempty_segment_closes(store, media):
+    camera = Camera(store.root, store, media, role='record')
+    camera.segment_prefix = '123'
+    marker = store.root / 'last-closed-segment'
+    first = media.buffer / '123-000000.ts'
+    first.write_bytes(b'closed video')
+    camera._recording()
+    assert not marker.exists()
+    second = media.buffer / '123-000001.ts'
+    second.write_bytes(b'ongoing video')
+    camera._recording()
+    assert marker.stat().st_mtime_ns == first.stat().st_mtime_ns
+    second.touch()
+    camera._recording()
+    assert marker.stat().st_mtime_ns == first.stat().st_mtime_ns

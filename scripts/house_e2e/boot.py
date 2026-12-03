@@ -1,4 +1,4 @@
-"""Child process: launch this checkout with workers disabled and isolated storage."""
+"""Serve the isolated fixture or the output of a recorded-kitchen replay."""
 from __future__ import annotations
 
 import asyncio
@@ -71,8 +71,23 @@ def main():
     root = Path(os.environ["HOUSE_E2E_DATA"])
     app = create_app(Config(root=root, workers=False, password=os.environ["WASHDISHES_ACCESS_KEY"]),
                      house_tunnel_port=int(os.environ["HOUSE_E2E_TUNNEL_PORT"]))
-    fixture = seed(app)
-    install_fixture_clock(Path(os.environ["HOUSE_E2E_CLOCK_FILE"]))
+    if os.environ.get("HOUSE_E2E_WORKER_REPLAY") == "1":
+        from worker_output import resident_fixture
+
+        report = json.loads((root.parent / "worker-output.json").read_text())
+        if report.get("sightings"):
+            install_fixture_clock(Path(os.environ["HOUSE_E2E_CLOCK_FILE"]))
+        fixture = resident_fixture(app, report.get("proof") or report.get("negative") or report["sightings"])
+    elif plan_file := os.environ.get("HOUSE_E2E_RECORDED"):
+        from recorded import load_plan, recorded_fixture, replay
+
+        plan = load_plan(Path(plan_file))
+        report = replay(app, plan, current_week=True)
+        (root.parent / "replay.json").write_text(json.dumps(report, indent=2))
+        fixture = recorded_fixture(app, plan, report)
+    else:
+        fixture = seed(app)
+        install_fixture_clock(Path(os.environ["HOUSE_E2E_CLOCK_FILE"]))
     fixture["house_api"] = hasattr(app.state, "house")
     (root.parent / "fixture.json").write_text(json.dumps(fixture, indent=2))
     with socket.socket() as private, socket.socket() as tunnel:

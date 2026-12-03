@@ -1,48 +1,8 @@
-import { learningRow } from "./help.js";
-import { group, h, heading, icon, imageURL, openSheet, row } from "../ui.js";
-import { closeTime, dutyCopy, pickCopy, weekSubtitle, personalCopy } from "./league-copy.js";
+import { closeTime, dutyReason, pickCopy, weekRange } from "./league-copy.js";
+import { avatar, group, h, heading, icon, openSheet, row, tag } from "../ui.js";
 /** @typedef {import("../types.js").Week} Week */
 import { standings } from "./standings.js";
 
-/** The next dish waiting, with its own photo, so the ask is concrete. @param {import("../types.js").ScreenContext} context */
-function reviewCard(context) {
-  const { state, link, navigate } = context;
-  const data = /** @type {Week} */ (state.data);
-  if (data.week.closed)
-    return group("", row({ label: "See this week’s dishes", href: context.href("/name"), run: (e) => { e.preventDefault(); navigate("/name"); } }));
-  const next = data.visits.find(
-    (v) => !v.resident && !v.verdict && v.can_name && v.evidence !== "weak",
-  );
-  const thumb = imageURL(next?.photo_url || next?.filmstrip_url || null);
-  if (!data.clear_count)
-    return h(
-      "section",
-      { class: "review-done" },
-      h("h2", {}, "You’re caught up"),
-      h("p", {}, "No dishes need a name right now."),
-      data.weak_count
-        ? link("/name", { class: "weak-evidence-link" }, `${data.weak_count} harder to tell`)
-        : null,
-    );
-  return link(
-    "/name",
-    { class: `name-cta${thumb ? " has-photo" : ""}` },
-    thumb
-      ? h("img", { class: "cta-photo", src: thumb, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })
-      : null,
-    h(
-      "span",
-      { class: "cta-text" },
-      h(
-        "span",
-        { class: "cta-title", role: "heading", "aria-level": "2" },
-        `${data.clear_count} ${data.clear_count === 1 ? "dish needs" : "dishes need"} a name`,
-      ),
-      h("span", { class: "cta-detail" }, "Know whose they are? It takes a tap."),
-    ),
-    h("span", { class: "cta-chevron", "aria-hidden": "true" }, icon("chevron")),
-  );
-}
 /** @param {Week} data */
 export function howItWorks(data) {
   const w = data.rules.weights;
@@ -59,74 +19,62 @@ export function howItWorks(data) {
     h("p", {}, `Weeks run Monday to Sunday. Naming stays open a little past the end of the week; this one closes ${closeTime(data)}. After that the result is final.`),
   ];
 }
+/** A person row: monogram, name, and a line or two about them. @param {string} name @param {string} detail @param {boolean} you @param {string|null} [why] */
+function personRow(name, detail, you, why = null) {
+  return h("div", { class: "row row-static duty-row" },
+    avatar(name),
+    h("span", { class: "row-text" },
+      h("span", { class: "row-label" }, name, you ? " " : null, you ? tag("You") : null),
+      h("span", { class: "row-detail" }, detail),
+      why ? h("span", { class: "row-detail duty-reason" }, why) : null));
+}
+/** @param {string} label @param {string} detail */
+function noteRow(label, detail) {
+  return h("div", { class: "row row-static" },
+    h("span", { class: "row-icon tile-gray" }, icon("clock")),
+    h("span", { class: "row-text" },
+      h("span", { class: "row-label" }, label),
+      h("span", { class: "row-detail" }, detail)));
+}
+/** Who's on duty now and who's heading for it next week. @param {Week} data @param {string|number|undefined} viewer */
+function dutyRows(data, viewer) {
+  if (!data.rules.enabled) return [noteRow("Kitchen duty is paused", "Points still count.")];
+  const mine = (/** @type {string|number|null|undefined} */ id) => id != null && String(id) === String(viewer);
+  const duty = data.on_duty;
+  const now = duty
+    ? personRow(duty.name, mine(duty.resident_id) ? "You’re on kitchen duty this week" : "On kitchen duty this week", mine(duty.resident_id), dutyReason(data))
+    : noteRow("Nobody’s on kitchen duty yet", "The first pick happens when a week ends.");
+  const { pick } = data;
+  const pickId = /** @type {{resident_id?:string|number}} */ (pick).resident_id;
+  const next = pick.state === "pick"
+    ? personRow(/** @type {string} */ (pick.name), data.week.closed
+        ? "Gets kitchen duty next week"
+        : `On track for next week · ${pick.points} pts, ${pick.lead} ahead`, mine(pickId))
+    : noteRow(pickCopy(data).title, pickCopy(data).detail);
+  now.classList.add("duty-now");
+  next.classList.add("next-week");
+  return [now, next];
+}
 /** @param {import("../types.js").ScreenContext} context */
 export function weekPage(context) {
-  const { state, href, navigate } = context;
+  const { state, navigate, href } = context;
   const data = /** @type {Week} */ (state.data),
-    viewer = state.me?.resident.id,
-    duty = data.on_duty,
-    copy = dutyCopy(data),
-    pick = pickCopy(data),
-    personal = personalCopy(data, viewer);
-  const ownDuty =
-    data.rules.enabled && duty !== null && String(duty.resident_id) === String(viewer);
-  const staysOn =
-    data.pick.state !== "disabled" && data.pick.state !== "pick" && duty
-      ? `${ownDuty ? "You stay" : `${duty.name} stays`} on if that doesn’t change.`
-      : "";
+    viewer = state.me?.resident.id;
+  const duty = group("Kitchen duty", dutyRows(data, viewer));
+  duty.classList.add("league-duty");
+  // Marks the viewer's own duty for tests and assistive tech; the row already says "You".
+  if (data.rules.enabled && data.on_duty && String(data.on_duty.resident_id) === String(viewer))
+    duty.classList.add("personal-duty");
   return h(
     "div",
     { class: "week-page" },
-    heading("This week", weekSubtitle(data)),
-    h(
-      "div",
-      { class: "week-layout" },
-      h(
-        "div",
-        { class: "week-main" },
-        h(
-          "section",
-          { class: `status-card${ownDuty ? " personal-duty" : ""}`, "aria-label": "Kitchen duty" },
-          h(
-            "div",
-            { class: "duty" },
-            h("h2", {}, ownDuty ? "You’re on kitchen duty" : copy.title),
-            h("p", { class: ownDuty ? "duty-reason" : "" }, copy.explanation),
-          ),
-          h(
-            "div",
-            { class: "pick" },
-            h("h2", {}, pick.title),
-            h("p", {}, pick.detail),
-            staysOn ? h("p", {}, staysOn) : null,
-          ),
-        ),
-        reviewCard(context),
-        standings(data, viewer),
-      ),
-      h(
-        "aside",
-        { class: "week-aside" },
-        group(
-          "",
-          row({
-            label: "My dishes",
-            value: `${personal.points} ${personal.points === 1 ? "point" : "points"}`,
-            leading: "person",
-            href: href("/mine"),
-            run: (e) => {
-              e.preventDefault();
-              navigate("/mine", "tab");
-            },
-          }),
-          learningRow(context),
-          row({
-            label: "How it works",
-            leading: "info",
-            run: () => openSheet("How it works", howItWorks(data)),
-          }),
-        ),
-      ),
-    ),
+    heading("League", weekRange(data.week.start, data.week.end, data.week.timezone)),
+    duty,
+    standings(data, viewer),
+    group("", [
+      row({ label: "How It Works", leading: "info", tile: "blue", run: () => openSheet("How it works", howItWorks(data)) }),
+      row({ label: "Past Weeks", leading: "calendar", tile: "gray", href: href("/past"),
+        run: (event) => { event.preventDefault(); navigate("/past"); } }),
+    ]),
   );
 }

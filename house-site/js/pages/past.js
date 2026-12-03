@@ -12,11 +12,16 @@ export function pastPage(context) {
       "div",
       { class: "past-detail" },
       heading(range(data), data.week.closed ? "Final result. Names and points can’t change." : "Still going. Only named dishes count."),
-      h(
-        "section",
-        { class: "status-card" },
-        h("div", { class: "pick" }, h("h2", {}, pick.title), h("p", { class: "past-pick" }, pick.detail)),
-      ),
+      group("Result", [
+        h("div", { class: "row row-static pick" },
+          h("span", { class: "row-text" },
+            h("span", { class: "row-label" }, pick.title),
+            h("span", { class: "row-detail past-pick" }, pick.detail))),
+        data.visits.some((visit) => visit.dishes.some((dish) => dish.verified_proof))
+          ? row({ label: "See This Week’s Dishes", href: href(`/name?start=${encodeURIComponent(data.week.start)}`),
+              run: (e) => { e.preventDefault(); navigate(`/name?start=${encodeURIComponent(data.week.start)}`); } })
+          : null,
+      ]),
       standings(data, state.me?.resident.id),
     );
   }
@@ -42,7 +47,7 @@ export function pastPage(context) {
   return h(
     "div",
     { class: "past-page" },
-    heading("Past weeks", `Started ${date(data.start_week, data.week.timezone)}.`),
-    group("", choices),
+    heading("Past Weeks"),
+    group("", choices, `The league started ${date(data.start_week, data.week.timezone)}.`),
   );
 }

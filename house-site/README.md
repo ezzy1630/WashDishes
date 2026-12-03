@@ -6,7 +6,7 @@ A standalone, phone-first static site. Vanilla ES modules and CSS; no framework,
 
 Fill the three marked public values in `config.js`. Use a **Supabase publishable key** (`sb_publishable_…`), never a secret or service-role key. Then run `node house-site/dev/prepare.mjs` from the repository root. This local preflight validates the config and copies its two HTTPS origins into the Vercel CSP, so configuration is entered in one place. It changes no remote resources.
 
-When the lead is authorized to deploy, the Vercel project root is `house-site`, with no build command. `vercel.json` rewrites `/join`, `/name`, `/mine`, `/past`, `/help` and `/footage` to the SPA and applies restrictive CSP, no-referrer, frame denial, MIME protection, and disabled camera/microphone/location/payment access. The versioned Supabase bundle can be cached immutably; the public config and app documents are not stored. `dev/` is excluded by `.vercelignore`. No infrastructure has been created or deployed by this lane.
+When the lead is authorized to deploy, the Vercel project root is `house-site`, with no build command. `vercel.json` rewrites `/join`, `/name`, `/mine`, `/past`, `/help`, `/league` and `/footage` to the SPA and applies restrictive CSP, no-referrer, frame denial, MIME protection, and disabled camera/microphone/location/payment access. The versioned Supabase bundle can be cached immutably; the public config and app documents are not stored. `dev/` is excluded by `.vercelignore`. No infrastructure has been created or deployed by this lane.
 
 Icons cache for one day. Unversioned JS, CSS and the mark revalidate before reuse;
 HTML and public config remain `no-store`. The initial account read warms sign-in
@@ -56,10 +56,11 @@ With the mock running in another process:
 ```sh
 node house-site/dev/check.mjs
 node house-site/dev/verify.mjs
+node house-site/dev/verify-audit.mjs
 node house-site/dev/verify-auth.mjs
 ```
 
-`DISHWATCH_SCRATCH` overrides the external tooling/output directory; `MOCK_ORIGIN` and the mock server's `PORT` override its loopback address. The verification scripts use the macOS Chrome executable. They check strict JavaScript types against official Supabase declarations; all six screens plus no-pick, offline, duplicate picker, reviewed visits, Undo, full-size filmstrip zoom, and pick/override/disabled duty states at 390×844 and 1280×800 in light/dark; axe WCAG A/AA checks, document width, descendant card bounds and text glyph bounds, 44px controls, and twelve groups of end-to-end flows including all four verdicts, cancelled and refused saves, and a real two-finger pinch gesture on an emulated phone. The separate Auth check drives the actual vendored client through password sign-in, bearer API access, persisted-session refresh, and sign-out with intercepted Auth HTTP responses.
+`DISHWATCH_SCRATCH` overrides the external tooling/output directory; `MOCK_ORIGIN` and the mock server's `PORT` override its loopback address. The verification scripts default to macOS Chrome. Set `CHROME_EXECUTABLE` to use an installed Chromium build on a training host, and `PYTHON` to its project Python executable. They check strict JavaScript types against official Supabase declarations; all six screens plus no-pick, offline, duplicate picker, reviewed visits, Undo, full-size filmstrip zoom, and pick/override/disabled duty states at 390×844 and 1280×800 in light/dark; axe WCAG A/AA checks, document width, descendant card bounds and text glyph bounds, 44px controls, and twelve groups of end-to-end flows including all four verdicts, cancelled and refused saves, and a real two-finger pinch gesture on an emulated phone. The audit check uses a synthetic recording to verify that both touch selection and coordinate entry submit the paused frame, along with the new evidence, split visit, cleanup, and feedback controls. The separate Auth check drives the actual vendored client through password sign-in, bearer API access, persisted-session refresh, and sign-out with intercepted Auth HTTP responses.
 
 Screenshots: `/Volumes/Neural/dishwatch-scratch/houseleague/laneC/screenshots/<screen>-<size>-<theme>.png`, where screens are `sign-in`, `join`, `this-week`, `name-visits`, `naming-undo`, `my-dishes`, `past-weeks`, `no-pick`, `offline`, `duplicate-picker`, `reviewed-visits`, `arrival-not-recorded`, `filmstrip-zoom`, `duty-pick`, `duty-override`, `duty-disabled`; sizes are `390x844`, `1280x800`; themes are `light`, `dark`. `verification.json` and `auth-verification.json` in the scratch directory record results and Chrome version. Private screenshots remain outside Git and deployment.
 
@@ -67,15 +68,25 @@ Mock controls: local `POST /dev/control` accepts `reset`, `offline`, `empty`, `m
 
 ## Design
 
-The housemate site deliberately looks and behaves like an iPhone app rather than
+The housemate site deliberately looks and behaves like an iOS 26 app rather than
 the graphite operator dashboard (see the House site section of `../DESIGN.md`):
-system fonts, iOS grouped lists, light and dark following the device, a bottom
-tab bar (This week, Dishes, Footage, Me) that becomes a sidebar at 900px and up,
-and bottom sheets for secondary choices. Duplicate choices start with the 20
+system fonts, inset grouped lists, light and dark following the device, a floating
+glass tab bar (Dishes, League, Camera) that becomes a sidebar at 900px and up,
+round glass bar buttons (back, and Me as a monogram), and inset sheets. Dishes opens
+on a list of dishes left out, overdue first, each with a photo, where it is and its
+time left. A row pushes to that dish: its proof photos (a 2 Photos / 4 Photos
+segmented control when both exist), Send to House Chat, which hands the JPEG to
+the share sheet (or downloads it), then the details and actions (I Washed It,
+Name Who Used It, Watch Clip). League shows who's on kitchen duty, the standings
+and the rules in a footer; Camera holds recorded footage. Me is the header monogram
+on phones and a sidebar entry on wide screens. Plain HTML and CSS were kept on
+purpose: Ionic and Framework7 were tried under the site's CSP and both inject inline
+styles it refuses. `style.css` holds the tokens and components; `screens.css` and
+`camera.css` hold the screens with their own layout. Duplicate choices start with the 20
 nearest originals; Show more keeps every other original reachable. A failed
 dispute keeps its note and an error in the sheet until retry succeeds or the
-housemate dismisses it. Past weeks and Help the camera are
-pushed from Me with a back button. Pushes, pops and answering a dish slide via
+housemate dismisses it. Past Weeks is pushed from its row on League; Help the Camera is pushed from
+Me; naming and each dish are pushed from Dishes. Each has a back button. Pushes, pops and answering a dish slide via
 the View Transitions API where supported and are instant with reduced motion.
 The bars and shell stay mounted between pages; a background read only redraws
 when the week's content changed (photo link rotation alone doesn't count, but

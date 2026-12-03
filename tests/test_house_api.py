@@ -670,7 +670,9 @@ def test_shared_media_uses_table_membership_even_when_anchor_is_an_alias(house_c
 
 
 def test_media_sizes_follow_actual_jpegs_and_cache_header_reads(house_client, monkeypatch):
+    import builtins
     from io import BytesIO
+    from pathlib import Path
 
     from PIL import Image
 
@@ -687,11 +689,14 @@ def test_media_sizes_follow_actual_jpegs_and_cache_header_reads(house_client, mo
         store.add_evidence(item['id'], evidence_id, f'{evidence_id}.jpg', kind, 'arrival' if kind == 'filmstrip' else 'Matching dish still visible after the deadline' if evidence_id == 'later' else 'Dish left unattended', capture=capture)
     house._jpeg_size.cache_clear()
     opened = []
-    original = Image.open
-    def track(path, *args, **kwargs):
-        opened.append(path)
-        return original(path, *args, **kwargs)
-    monkeypatch.setattr(Image, 'open', track)
+    original = builtins.open
+
+    def track(path, mode='r', *args, **kwargs):
+        if mode == 'rb' and isinstance(path, (str, Path)) and Path(path).parent == store.root / 'media':
+            opened.append(path)
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, 'open', track)
     for _ in range(2):
         result = client.get('/house/api/week').json()
         for record in [result['dishes'][0], result['visits'][0]]:
@@ -1247,3 +1252,38 @@ def test_story_does_not_reuse_identity_guess_from_different_arrival_photos(house
     assert client.get('/house/api/week').json()['visits'][0]['guess']['resident_id']==client.people[1]['id']
     store.add_evidence(item['id'],'different-story','different-story.jpg','filmstrip','dish story')
     assert client.get('/house/api/week').json()['visits'][0]['guess'] is None
+
+
+def test_empty_week_distinguishes_camera_pause_from_healthy_coverage(house_client, monkeypatch):
+    import os
+
+    from wash_dishes import coverage, learning_state
+
+    client, store = house_client, house_client.app.state.store
+    now = utcnow()
+    monkeypatch.setattr(coverage, 'utcnow', lambda: now)
+    monkeypatch.setattr(learning_state, 'utcnow', lambda: now)
+    store.set_settings({'camera_enabled': True, 'vision_enabled': True})
+
+    def status():
+        response = client.get('/house/api/week')
+        assert response.status_code == 200
+        week = response.json()
+        assert week['clear_count'] == 0
+        return week['coverage']
+
+    assert status()['state'] == 'unknown'
+    learning_state.note(store.root, stamp(now), 0, loaded=True, zones_settled=False)
+    assert status()['state'] == 'paused'
+    assert status()['since'] == stamp(now)
+    learning_state.note(store.root, stamp(now), 0, loaded=True, zones_settled=True)
+    assert status()['state'] == 'unknown'  # No completed recording yet.
+    marker = store.root / 'last-closed-segment'
+    marker.touch()
+    os.utime(marker, (now.timestamp(), now.timestamp()))
+    assert status()['state'] == 'ready'
+    assert client.get('/api/ready').status_code == 200
+    now += timedelta(minutes=1)
+    assert status()['state'] == 'unknown'
+    assert client.get('/api/ready').status_code == 503
+    assert client.get('/api/health').json()['coverage'] == 'unknown'

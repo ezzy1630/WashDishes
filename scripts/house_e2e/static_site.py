@@ -16,6 +16,8 @@ PROBE = b'''<!doctype html><html><meta name="viewport" content="width=device-wid
 
 
 def server(site: Path, sdk: Path, auth: str, api: str, anon: str, config_path: str, config_js: str | None, port: int):
+    routes = {r['source'] for r in json.loads((site/'vercel.json').read_bytes())['rewrites']
+              if r['destination'] == '/index.html'}
     class Handler(SimpleHTTPRequestHandler):
         def log_message(self, *_):
             pass
@@ -43,8 +45,7 @@ document.querySelector('#logout').onclick = async () => {show(await client.auth.
                                        f"export const SUPABASE_PUBLISHABLE_KEY = {json.dumps(anon)};\n"
                                        f"export const HOUSE_API_ORIGIN = {json.dumps(api)};\n")
                 return self.send(script.encode(), "text/javascript")
-            # /join is a static SPA route, never a request to real hosting.
-            if path in ("/join", "/name", "/mine", "/past"):
+            if path in routes:
                 self.path = "/index.html"
             return super().do_GET()
 
