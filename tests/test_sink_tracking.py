@@ -88,7 +88,9 @@ def test_lookalike_or_person_proximity_does_not_claim_a_sink_move(kitchen, compe
     move_into_sink(kitchen, competing=competing, no_dish_track=no_dish_track)
     item = kitchen.store.obligation(original['id'])
     assert not any(e['event'] == 'dish_moved' for e in item['events'])
-    assert not house_cleanup.items(kitchen.store, kitchen.at)
+    [card] = house_cleanup.items(kitchen.store, kitchen.at)
+    assert card['id'] == original['id'] and card['location'] == 'Counter'
+    assert card['cleanup_status'] == 'out' and card['visibility'] == 'last_seen'
 
 
 def test_unnamed_baseline_survives_store_restart_zone_rename_and_carry_timeout(kitchen, monkeypatch):

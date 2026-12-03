@@ -686,9 +686,10 @@ class Store:
     def scan_deadlines(self, now: datetime | None = None) -> int:
         now = now or utcnow()
         with self.lock, self.conn:
-            self._clear_removed(now)
-            self._close_taken(now)
-            self._retire_unprovable(now)
+            sinks = json.dumps(self.sink_locations())
+            self._clear_removed(now, sinks)
+            self._close_taken(now, sinks)
+            self._retire_unprovable(now, sinks)
             rows = self.conn.execute("SELECT id FROM obligations WHERE archived_at IS NULL AND lifecycle='open' AND location_context IS NULL AND timing_known=1 AND deadline_notified=0 AND due_at<=?", (stamp(now),)).fetchall()
             for row in rows:
                 self.conn.execute("UPDATE obligations SET deadline_notified=1 WHERE id=?", (row["id"],))
@@ -736,14 +737,18 @@ class Store:
         self._event(item['id'], 'left_out_closed' if observed else 'closed_missing', reason,
                     {'last_seen_at': item['last_seen_at'], 'left_out_at': observed}, now)
 
-    def _retire_unprovable(self, now: datetime) -> int:
+    def sink_locations(self) -> list[str]:
+        return [area['name'] for area in self.settings()['areas'] if area['role'] == 'sink']
+
+    def _retire_unprovable(self, now: datetime, sinks: str) -> int:
         """Stop presenting stale camera records as currently out, including archived/named backlog.
 
         No fresh matching detection for a day is an unknown outcome, never an on-time
         success or a new late verdict. Existing observed lateness remains historical.
         """
         rows = self.conn.execute("""SELECT * FROM obligations WHERE lifecycle='open' AND source IN ('vision','baseline')
-            AND location_context IS NULL AND coalesce(last_seen_at,created_at)<=?""", (stamp(now - UNPROVABLE_AFTER),)).fetchall()
+            AND location_context IS NULL AND location NOT IN (SELECT value FROM json_each(?))
+            AND coalesce(last_seen_at,created_at)<=?""", (sinks, stamp(now - UNPROVABLE_AFTER))).fetchall()
         for row in rows:
             item = dict(row)
             self._close_missing(item, now, observed=self.observed_left_out_at(item), missing=True)
@@ -781,7 +786,7 @@ class Store:
         return {'dry_run': dry_run, 'counts': {key: sum(c['category'] == key for c in changes)
                 for key in ('restored_left_out', 'stale_left_out', 'stale_missing')}, 'changes': changes}
 
-    def _close_taken(self, now: datetime) -> int:
+    def _close_taken(self, now: datetime, sinks: str) -> int:
         """Stop showing a dish as still out once the camera saw it go: carried off after its deadline,
         or carried through the sink onto a clean rack at any time.
 
@@ -792,9 +797,12 @@ class Store:
         rows = self.conn.execute("""SELECT o.id, o.due_at, o.confidence, e.event, e.created_at moved_at FROM obligations o
             JOIN events e ON e.id=(SELECT max(id) FROM events WHERE obligation_id=o.id AND event IN ('dish_picked_up','dish_moved','cleanup_candidate'))
             WHERE o.archived_at IS NULL AND o.lifecycle='open' AND o.location_context IS NULL AND o.timing_known=1 AND e.created_at<=?
-            AND (e.event='cleanup_candidate' OR (e.event='dish_picked_up' AND e.created_at>=o.due_at))
+            AND (e.event='cleanup_candidate' OR (e.event='dish_picked_up' AND e.created_at>=o.due_at
+                AND e.created_at>=o.last_seen_at
+                AND o.location NOT IN (SELECT value FROM json_each(?))
+                AND coalesce(json_extract(e.data,'$.area_role'),'')!='sink'))
             AND NOT EXISTS (SELECT 1 FROM events r WHERE r.obligation_id=o.id AND r.event='reopen' AND r.id>e.id)""",
-            (stamp(now - CARRY_WINDOW),)).fetchall()
+            (stamp(now - CARRY_WINDOW), sinks)).fetchall()
         for row in rows:
             washed = row["event"] == "cleanup_candidate"
             if row["moved_at"] < row["due_at"]:
@@ -809,7 +817,7 @@ class Store:
             self._event(row["id"], "taken_after_deadline", "No longer out; observed past its deadline" if observed else "No longer out; deadline continuity was unverified", {"moved_at": row["moved_at"]}, now)
         return len(rows)
 
-    def _clear_removed(self, now: datetime) -> int:
+    def _clear_removed(self, now: datetime, sinks: str) -> int:
         """Close dishes carried away before their deadline: nobody left them out past it.
 
         The dish's last movement must be a pickup before the deadline, with no put-down in view for
@@ -821,8 +829,11 @@ class Store:
             JOIN events e ON e.obligation_id=o.id
                 AND e.id=(SELECT max(id) FROM events WHERE obligation_id=o.id AND event IN ('dish_picked_up','dish_moved'))
             WHERE o.archived_at IS NULL AND o.lifecycle='open' AND o.location_context IS NULL AND o.timing_known=1 AND e.event='dish_picked_up' AND e.created_at<o.due_at AND e.created_at<=?
+            AND e.created_at>=o.last_seen_at
+            AND o.location NOT IN (SELECT value FROM json_each(?))
+            AND coalesce(json_extract(e.data,'$.area_role'),'')!='sink'
             AND NOT EXISTS (SELECT 1 FROM events r WHERE r.obligation_id=o.id AND r.event='reopen' AND r.id>e.id)""",
-            (stamp(now - CARRY_WINDOW),)).fetchall()
+            (stamp(now - CARRY_WINDOW), sinks)).fetchall()
         for row in rows:
             if row["first_missing"] and row["first_missing"] >= row["due_at"]:
                 item = self.obligation(row["id"], now=now)
@@ -1167,7 +1178,8 @@ class Store:
         """Close an unnamed startup episode; preserve a dish observed out past its follow-up."""
         with self.lock, self.conn:
             item = self.obligation(obligation_id)
-            if item["lifecycle"] != "open" or item["location_context"] or item["timing_known"] or item["resident_id"] is not None:
+            if (item["lifecycle"] != "open" or item["location_context"] or item["timing_known"]
+                    or item["resident_id"] is not None or item['location'] in self.sink_locations()):
                 return False
             observed = self.observed_left_out_at(item)
             if observed:

@@ -4,6 +4,7 @@ import { record } from "./visit.js";
 import { howItWorks } from "./week.js";
 import { learningRow } from "./help.js";
 import { caseFor, reviewCases } from "./claims.js";
+import { pointNumber } from "./league-copy.js";
 
 const standalone = () =>
   matchMedia("(display-mode: standalone)").matches ||
@@ -55,7 +56,7 @@ export function minePage(context) {
     h("header", { class: "profile" },
       avatar(name),
       h("h1", { tabindex: "-1" }, name),
-      h("p", {}, `${points} ${points === 1 ? "point" : "points"} this week`)),
+      h("p", {}, `${pointNumber(points)} ${points === 1 ? "point" : "points"} this week`)),
     open.length
       ? h(
           "section",

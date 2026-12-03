@@ -9,7 +9,7 @@ from PIL import Image
 from test_house_api import as_person, house_client, late, operator, stored_visit, visit  # noqa: F401
 from test_proofs import BOX, FakeJudge, found, jpeg, late_dish
 
-from wash_dishes import evidence_claims, house, house_visits, league, learning, proof_review, proofs
+from wash_dishes import evidence_claims, house, house_cleanup, house_visits, league, learning, proof_review, proofs
 from wash_dishes import store as store_clock
 from wash_dishes.store import parse_stamp, stamp, utcnow
 
@@ -162,8 +162,8 @@ def test_cleanup_report_is_idempotent_and_needs_independent_removal_evidence(hou
     assert cleanup['cleanup_status'] == 'out' and cleanup['location'] == 'Sink'
     assert parse_stamp(cleanup['last_seen_at']) < parse_stamp(cleanup['due_at'])
     store.note_missing(item['id'], 'Sink')
-    assert not c.get('/house/api/week').json()['cleanup_items']
-    # The card may have been open when the dish disappeared from the camera.
+    [hidden] = c.get('/house/api/week').json()['cleanup_items']
+    assert hidden['cleanup_status'] == 'out' and hidden['visibility'] == 'last_seen'
     report = c.post(url, json={})
     assert report.status_code == 200, report.text
     assert report.json()['cleanup_status'] == 'reported_washed'
@@ -181,6 +181,89 @@ def test_cleanup_report_is_idempotent_and_needs_independent_removal_evidence(hou
     assert summary['reported_washed']['count'] == summary['verified_removed']['count'] == 1
     assert summary['verified_removed']['median_minutes'] >= summary['reported_washed']['median_minutes'] >= 0
     assert summary['disputes_settled'] == {'count': 0, 'median_minutes': None}
+
+
+def test_cleanup_report_returns_only_after_a_fresh_matching_sighting(house_client, monkeypatch):
+    c, store = house_client, house_client.app.state.store
+    now = utcnow()
+    reported = now - timedelta(minutes=40)
+    monkeypatch.setattr(house_cleanup, 'utcnow', lambda: reported)
+    item = store.create_obligation(None, [{'kind': 'pan', 'quantity': 1}], at=reported, location='Counter')
+    oid = item['id']
+    url = f'/house/api/dishes/{oid}/washed'
+    assert c.post(url, json={}).json()['cleanup_status'] == 'reported_washed'
+    assert house_cleanup.items(store, now)[0]['cleanup_status'] == 'reported_washed'
+    store.record_seen(oid, reported + timedelta(minutes=29, seconds=59))
+    assert house_cleanup.items(store, now)[0]['cleanup_status'] == 'reported_washed'
+    store.record_seen(oid, reported + timedelta(minutes=30))
+    [out] = c.get('/house/api/week').json()['cleanup_items']
+    assert out['cleanup_status'] == 'still_here' and out['reported_by'] is None
+    as_person(c, 1)
+    monkeypatch.setattr(house_cleanup, 'utcnow', lambda: now)
+    assert c.post(url, json={}).json()['reported_by'] == c.people[1]['id']
+    assert c.get('/house/api/week').json()['cleanup_items'][0]['cleanup_status'] == 'reported_washed'
+
+
+def test_cleanup_not_dish_is_shared_exact_and_recorded_for_learning(house_client):
+    c, state = house_client, house_client.app.state
+    pan, bowl = late(c), late(c, kind='bowl')
+    visit(c, [pan, bowl])
+    oid = pan['id']
+    state.media.save_snapshot(oid, jpeg('white'), 'Dish left unattended',
+                              capture={'stage': 'leaving', 'box': BOX, 'box_kind': 'candidate_item'})
+    base = f'/house/api/dishes/{oid}/verdict'
+    body = {'verdict': 'not_dish'}
+    assert c.post(base, json=body, headers={'Authorization': ''}).status_code == 401
+    assert c.post(base, json=body).json() == body
+    assert c.post(base, json=body).json() == body
+    as_person(c, 1)
+    data = c.get('/house/api/week').json()
+    assert [d['id'] for d in data['cleanup_items']] == [bowl['id']]
+    assert [d['id'] for d in data['dishes']] == [bowl['id']]
+    assert data['verdicts'][0]['by']['id'] == c.people[0]['id']
+    assert state.store.conn.execute('SELECT verdict FROM dish_reviews WHERE obligation_id=?', (oid,)).fetchone()[0] == 'not_dish'
+    labels = state.store.conn.execute("""SELECT l.answer FROM learning_labels l JOIN learning_questions q ON q.id=l.question_id
+        WHERE q.obligation_id=? AND l.source='house:verdict'""", (oid,)).fetchall()
+    assert [r[0] for r in labels] == ['no']
+    named = c.post('/house/api/visits/trip-one/name', json={'resident_id': c.people[1]['id']})
+    assert named.is_success and named.json()['dish_ids'] == [bowl['id']]
+
+
+def test_cleanup_requires_an_empty_spot_and_preserves_sink_items(store):
+    from test_inventory import AREAS
+    store.set_settings({'areas': AREAS})
+    seen = utcnow() - timedelta(hours=2)
+    moved = seen + timedelta(minutes=5)
+    plate, cup, bowl = [store.create_obligation(None, [{'kind': k, 'quantity': 1}], at=seen, location=where, source='vision')
+                        for k, where in [('plate', 'Counter'), ('cup', 'Counter'), ('bowl', 'Sink')]]
+    store.note_gone(plate['id'], 'Counter', first_missing=moved, checked_at=moved + timedelta(seconds=20), area_id='counter')
+    store.note_missing(cup['id'], 'Counter')
+    store.note_gone(bowl['id'], 'Sink', first_missing=moved, checked_at=moved + timedelta(seconds=20), area_id='sink')
+    before, after = seen + timedelta(minutes=59), seen + timedelta(hours=1)
+    store.scan_deadlines(now=after)
+    status = lambda now: {i['id']: i['cleanup_status'] for i in house_cleanup.items(store, now)}
+    assert status(before) == {i['id']: 'out' for i in (plate, cup, bowl)}
+    assert status(after) == {plate['id']: 'verified_removed', cup['id']: 'out', bowl['id']: 'out'}
+    assert store.obligation(bowl['id'])['lifecycle'] == 'open'
+
+
+def test_wash_report_half_points_survive_week_close(house_client):
+    c, store = house_client, house_client.app.state.store
+    owner = c.people[0]['id']
+    now = utcnow()
+    item = store.create_obligation(owner, [{'kind': 'cup', 'quantity': 1}], at=now - timedelta(hours=3))
+    oid = item['id']
+    store.record_seen(oid, now - timedelta(minutes=30))
+    assert c.get('/house/api/week').json()['dishes'][0]['points'] == 0
+    assert c.post(f'/house/api/dishes/{oid}/washed', json={}).is_success
+    live = c.get('/house/api/week').json()
+    assert live['dishes'][0]['points'] == live['standings'][0]['points'] == .5
+
+    closes = parse_stamp(live['week']['closes_at'])
+    league.close_weeks(store, now=closes)
+    store.record_seen(oid, now + timedelta(hours=4))
+    frozen = league.result(store, live['week']['start'], now=closes)
+    assert frozen['standings'][0]['points'] == frozen['dishes'][0]['graded_points'] == .5
 
 
 def test_claims_match_operator_frames_and_prioritize_a_use_and_late_pair(house_client):  # noqa: F811

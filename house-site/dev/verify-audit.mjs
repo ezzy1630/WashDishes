@@ -91,7 +91,7 @@ try {
     await page.locator(".naming-row").getByText("3 dishes need a name", { exact: true }).waitFor();
     assert.equal(await page.locator("#cleanup-101 .row-label").innerText(), "Pan");
     await page.locator("#cleanup-101").getByText(/^Island sink · last seen /).waitFor();
-    await page.locator("#cleanup-101").getByText("Out of view, still counts until washed", { exact: true }).waitFor();
+    await page.locator("#cleanup-101").getByText("Removal unconfirmed", { exact: true }).waitFor();
     await page.locator("#cleanup-102").getByText("Put away", { exact: true }).waitFor();
     assert.equal(await page.getByText("Dish detection is paused", { exact: true }).count(), 0);
     await audit(page, `${size}-01-now`);
@@ -295,6 +295,18 @@ try {
     await page.reload();
     await page.getByRole("heading", { name: "Kitchen’s clear" }).waitFor();
     assert.equal(await page.getByText("Dish detection is paused", { exact: true }).count(), 0);
+
+    await control({ reset: true, stillHere: true });
+    await page.goto(`${origin}/dish?id=101&mock=1`);
+    await page.locator(".dish-status").getByText("Still here", { exact: true }).waitFor();
+    const notDish = page.getByRole("button", { name: "Not a Dish", exact: true });
+    await context.setOffline(true);
+    await page.waitForFunction(() => [...document.querySelectorAll(".dish-page button")]
+      .some((button) => button.textContent.trim() === "Not a Dish" && button.disabled));
+    await context.setOffline(false);
+    assert.deepEqual(await waitForWrite(page, "/dishes/101/verdict", () => notDish.click()), { verdict: "not_dish" });
+    await page.waitForURL(`${origin}/?mock=1`);
+    assert.ok(!(await week("wren")).cleanup_items.some((card) => card.id === 101));
     assert.deepEqual(errors, []);
     await context.close();
     console.log(`PASS ${size} coverage, cleanup, claims, guess, investigation, split and feedback`);

@@ -1,16 +1,16 @@
-import { closeTime, dutyReason, pickCopy, weekRange } from "./league-copy.js";
+import { closeTime, dutyReason, pickCopy, pointNumber, weekRange } from "./league-copy.js";
 import { avatar, group, h, heading, icon, openSheet, row, tag } from "../ui.js";
 /** @typedef {import("../types.js").Week} Week */
-import { standings } from "./standings.js";
+import { standings, weightLabel } from "./standings.js";
 
 /** @param {Week} data */
 export function howItWorks(data) {
-  const w = data.rules.weights;
   return [
     h("ol", { class: "how-steps" },
       h("li", {}, h("strong", {}, "The camera spots dishes left out."), " It takes photos and asks whose they are. It doesn’t decide on its own."),
       h("li", {}, h("strong", {}, "A housemate names them."), " Only name someone if you know they used the dish. Unnamed dishes don’t count against anyone."),
-      h("li", {}, h("strong", {}, "Named dishes add up to points."), ` A pan or pot is ${w.pan === w.pot ? w.pan : `${w.pan} or ${w.pot}`}. Anything else is ${w.default}.`),
+      h("li", {}, h("strong", {}, "Wash within 2 hours for zero points."), " If you wash your own dish late, it’s half points. A dish left out for 6 hours, left overnight, or washed late by someone else gets full points."),
+      h("li", {}, h("strong", {}, "Full points depend on the dish."), ` ${weightLabel(data)}`),
       h("li", {}, h("strong", {}, "Most points gets kitchen duty."), ` Next week’s duty goes to whoever has at least ${data.rules.min_points} points and leads by ${data.rules.min_lead}. If it’s closer than that, whoever’s on stays on.`),
     ),
     h("h3", {}, "If your name’s on the wrong dish"),
@@ -49,7 +49,7 @@ function dutyRows(data, viewer) {
   const next = pick.state === "pick"
     ? personRow(/** @type {string} */ (pick.name), data.week.closed
         ? "Gets kitchen duty next week"
-        : `On track for next week · ${pick.points} pts, ${pick.lead} ahead`, mine(pickId))
+        : `On track for next week · ${pointNumber(pick.points)} pts, ${pointNumber(pick.lead)} ahead`, mine(pickId))
     : noteRow(pickCopy(data).title, pickCopy(data).detail);
   now.classList.add("duty-now");
   next.classList.add("next-week");

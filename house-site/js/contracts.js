@@ -142,7 +142,7 @@ export function dish(value) {
     out_since: string(d.out_since),
     due_at: string(d.due_at),
     gone_at: nullable(d.gone_at, string),
-    points: number(d.points),
+    points: points(d.points),
     resident: nullable(d.resident, resident),
     named_by: nullable(d.named_by, resident),
     named_at: nullable(d.named_at, string),
@@ -191,7 +191,7 @@ export function week(value) {
       return {
         resident_id: id(s.resident_id),
         name: personName(s.name),
-        points: number(s.points),
+        points: points(s.points),
         dishes: number(s.dishes),
       };
     }),
@@ -269,7 +269,7 @@ function pick(value) {
 /** @param {unknown} value */
 function points(value) {
   const n = number(value);
-  if (!Number.isInteger(n)) throw new Error("Invalid pick points");
+  if (n < 0 || !Number.isInteger(n * 2)) throw new Error("Invalid points");
   return n;
 }
 /** @param {unknown} value */
@@ -296,7 +296,7 @@ export function visit(value) {
     title: string(v.title),
     area: string(v.area),
     at: string(v.at),
-    points: number(v.points),
+    points: points(v.points),
     filmstrip_url: nullable(v.filmstrip_url, string),
     photo_url: nullable(v.photo_url, string),
     claims: claims(v.claims),

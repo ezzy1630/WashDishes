@@ -232,7 +232,7 @@ async function captureImages(page, name, size, theme) {
 try {
   await check("touch gestures follow the finger, navigate, refresh and preview dishes", async () => {
     for (const theme of ["light", "dark"]) {
-      await control({ reset: true, auditMode: true });
+      await control({ reset: true, auditMode: true, halfPoints: true });
       const context = await browser.newContext({
         viewport: { width: 390, height: 844 },
         colorScheme: theme,
@@ -277,6 +277,8 @@ try {
         assert.equal(new URL(page.url()).pathname, "/", "route waits for release");
         await touch("touchEnd");
         await route("/league");
+        await page.locator(".standing").filter({ hasText: "Wren" }).getByText("3½", { exact: true }).waitFor();
+        await capture(page, "league-half-points", "390x844", theme);
         await drag(320, 410, 100, 414);
         await route("/footage");
         await drag(320, 410, 100, 414);
@@ -336,12 +338,16 @@ try {
         await capture(page, "gestures-preview", "390x844", theme);
         await context.setOffline(true);
         const wash = dishPreview.getByRole("button", { name: "I Washed It" });
+        const notDish = dishPreview.getByRole("button", { name: "Not a Dish" });
         assert.ok(await wash.isDisabled(), "the preview disables washing offline");
+        assert.ok(await notDish.isDisabled(), "the preview disables Not a Dish offline");
         await context.setOffline(false);
         await dishPreview.getByRole("button", { name: "Name Who Used It" }).click();
         await route("/dish");
         await page.waitForFunction(() =>
           document.querySelector(".page-dish") && !document.documentElement.dataset.motion);
+        await page.getByRole("button", { name: "Not a Dish", exact: true }).waitFor();
+        await capture(page, "dish-cleanup", "390x844", theme);
 
         await drag(120, 420, 339, 420);
         assert.equal(new URL(page.url()).pathname, "/dish", "a pushed page only swipes back from the edge");
@@ -354,6 +360,15 @@ try {
         await washed;
         await dish.getByText("Reported", { exact: true }).waitFor();
         await dishPreview.waitFor({ state: "hidden" });
+        await control({ stillHere: true });
+        await page.reload();
+        await dish.getByText("Still here", { exact: true }).waitFor();
+        await holdDish();
+        const removed = page.waitForResponse((response) =>
+          response.url().includes("/dishes/101/verdict") && response.ok());
+        await notDish.click();
+        assert.deepEqual((await removed).request().postDataJSON(), { verdict: "not_dish" });
+        await dish.waitFor({ state: "detached" });
       } finally {
         await context.close();
       }

@@ -18,10 +18,11 @@ def test_shared_week_uses_current_then_frozen_result(authenticated):
     client = authenticated
     store = client.app.state.store
     person = store.add_resident('Sam')
-    item = store.create_obligation(None, [{'kind': 'pan', 'quantity': 3}], candidate=True, source='camera', at=utcnow() - timedelta(hours=3))
+    item = store.create_obligation(None, [{'kind': 'pan', 'quantity': 3}], candidate=True, source='camera', at=utcnow() - timedelta(hours=7))
     week = league.week_bounds()
     with store.lock, store.conn:
         store.conn.execute('UPDATE obligations SET due_at=?,overdue_verified=1 WHERE id=?', (stamp(utcnow() - timedelta(minutes=1)), item['id']))
+    store.record_seen(item['id'])
     url = '/api/league/share?start=' + week['start']
     before = client.get(url)
     assert before.status_code == 200

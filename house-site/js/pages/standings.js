@@ -1,5 +1,5 @@
 import { avatar, h, tag } from "../ui.js";
-import { weekRange } from "./league-copy.js";
+import { pointNumber, weekRange } from "./league-copy.js";
 /** @typedef {import("../types.js").Week} Week */
 /** @param {Week} data */
 export function range(data) {
@@ -39,7 +39,7 @@ export function standings(data, viewerId) {
               h("span", {}, r.name),
               String(r.resident_id) === String(viewerId) ? tag("You") : null),
           ),
-          h("strong", { class: "points" }, h("span", { class: "points-value" }, r.points), " ", h("small", {}, r.points === 1 ? "pt" : "pts")),
+          h("strong", { class: "points" }, h("span", { class: "points-value" }, pointNumber(r.points)), " ", h("small", {}, r.points === 1 ? "pt" : "pts")),
         ),
       ),
     ),

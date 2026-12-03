@@ -174,6 +174,8 @@ export const act = (visit, action, body) => {
 export const getVisitGuess = (id) => parsed(request(`/visits/${encodeURIComponent(id)}/guess`), parse.visitGuess);
 /** @param {string|number} id */
 export const reportWashed = (id) => request(`/dishes/${encodeURIComponent(id)}/washed`, { body: {} });
+/** @param {string|number} id */
+export const reportNotDish = (id) => request(`/dishes/${encodeURIComponent(id)}/verdict`, { body: { verdict: "not_dish" } });
 /** @param {string|number} dish @param {string} evidence */
 export const flagSighting = (dish, evidence) =>
   parsed(request(`/dishes/${encodeURIComponent(dish)}/sightings/feedback`, { body: { evidence_id: evidence } }), learningFeedback);

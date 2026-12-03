@@ -47,10 +47,10 @@ def house_client(tmp_path, monkeypatch):
 
 def late(client, *, owner=None, quantity=1, kind='pan', verified=True):
     store = client.app.state.store
-    item = store.create_obligation(owner, [{'kind': kind, 'quantity': quantity}], at=utcnow() - timedelta(hours=3))
+    item = store.create_obligation(owner, [{'kind': kind, 'quantity': quantity}], at=utcnow() - timedelta(hours=7))
     with store.lock, store.conn:
-        store.conn.execute('UPDATE obligations SET due_at=?,overdue_verified=? WHERE id=?',
-                           (stamp(utcnow() - timedelta(minutes=1)), int(verified), item['id']))
+        store.conn.execute('UPDATE obligations SET due_at=?,last_seen_at=?,overdue_verified=? WHERE id=?',
+                           (stamp(utcnow() - timedelta(minutes=1)), stamp(), int(verified), item['id']))
     return store.obligation(item['id'])
 
 
@@ -606,7 +606,8 @@ def test_closed_week_keeps_canonical_membership_but_expires_shared_media(house_c
         store.set_suggestion(item['id'], client.people[1]['id'], .9)
     old = utcnow() - timedelta(weeks=2)
     with store.conn:
-        store.conn.execute('UPDATE obligations SET due_at=?,created_at=?', (stamp(old), stamp(old - timedelta(hours=3))))
+        store.conn.execute('UPDATE obligations SET due_at=?,created_at=?,last_seen_at=?',
+                           (stamp(old), stamp(old - timedelta(hours=7)), stamp(old)))
     start = league.week_bounds(now=old)['start']
     board = client.get('/house/api/week', params={'start': start}).json()
     assert board['week']['closed'] and len(board['dishes']) == 1
@@ -999,9 +1000,10 @@ def test_review_evidence_orders_tiers_then_newest_and_closes_weak_pending(house_
     store.link_dish_sample(sample, strong['id'])
     # The newest weak record must never precede a fair/strong one.
     with store.conn:
-        store.conn.execute('UPDATE obligations SET created_at=? WHERE id=?', (stamp(), weak['id']))
-        store.conn.execute('UPDATE obligations SET created_at=? WHERE id=?', (stamp(utcnow() - timedelta(minutes=2)), fair_old['id']))
-        store.conn.execute('UPDATE obligations SET created_at=? WHERE id=?', (stamp(utcnow() - timedelta(minutes=1)), fair_new['id']))
+        newest = utcnow() - timedelta(hours=6, minutes=5)
+        store.conn.execute('UPDATE obligations SET created_at=? WHERE id=?', (stamp(newest), weak['id']))
+        store.conn.execute('UPDATE obligations SET created_at=? WHERE id=?', (stamp(newest - timedelta(minutes=2)), fair_old['id']))
+        store.conn.execute('UPDATE obligations SET created_at=? WHERE id=?', (stamp(newest - timedelta(minutes=1)), fair_new['id']))
     board = client.get('/house/api/week').json()
     assert [v['id'] for v in board['visits']] == ['strong', 'fair-new', 'fair-old', f"dish-{weak['id']}", f"dish-{weak_unnamed['id']}"]
     assert [v['evidence'] for v in board['visits']] == ['strong', 'fair', 'fair', 'weak', 'weak']
@@ -1013,7 +1015,9 @@ def test_review_evidence_orders_tiers_then_newest_and_closes_weak_pending(house_
     named = client.get('/house/api/week').json()
     assert named['weak_count'] == 1 and named['standings'][0]['points'] == 2
     with store.conn:
-        store.conn.execute('UPDATE obligations SET due_at=?', (stamp(utcnow() - timedelta(weeks=2)),))
+        old = utcnow() - timedelta(weeks=2)
+        store.conn.execute('UPDATE obligations SET due_at=?,created_at=?,last_seen_at=?',
+                           (stamp(old), stamp(old - timedelta(hours=7)), stamp(old)))
     prior = league.week_bounds(now=utcnow() - timedelta(weeks=2))['start']
     with store.conn:
         store.conn.execute('DELETE FROM league_weeks WHERE start=?', (prior,))  # replace the empty startup fixture

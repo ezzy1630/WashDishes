@@ -62,7 +62,7 @@ let learningState = "cards",
   learningAnswers = [],
   helpCards = [];
 let dishes = [];
-let auditMode = false, coverage = "ready";
+let auditMode = false, coverage = "ready", stillHere = false;
 let washed = new Set(), splitVisits = new Set(), caseDisplays = new Set();
 let investigations = new Map();
 const skippedItems = new Set();
@@ -122,6 +122,7 @@ function item(id, kind, owner = null, dispute = null) {
 function reset() {
   auditMode = false;
   coverage = "ready";
+  stillHere = false;
   washed.clear();
   skippedItems.clear();
   splitVisits.clear();
@@ -375,15 +376,15 @@ function week(start, user, includeGuess = true) {
       },
       answerable_visit_id: records.some((dish) => dish.id === 101 && !dish.resident) ? "visit-101" : null,
       cleanup_items: old || older || !records.length ? [] : [
-        { id: 101, title: "Pan", location: "Island sink", visibility: "last_seen", evidence_id: "sink-observation",
+        { id: 101, title: "Pan", location: "Island sink", visibility: stillHere ? "visible" : "last_seen", evidence_id: "sink-observation",
           evidence_at: new Date((footageStart + 400) * 1000).toISOString(),
           last_seen_at: new Date((footageStart + 400) * 1000).toISOString(), due_at: new Date((footageStart + 3600) * 1000).toISOString(),
-          cleanup_status: washed.has(101) ? "reported_washed" : "out" },
+          cleanup_status: stillHere ? "still_here" : washed.has(101) ? "reported_washed" : "out" },
         { id: 102, title: "Pot on the counter", location: "Counter",
           last_seen_at: new Date((footageStart + 380) * 1000).toISOString(), due_at: null,
           sightings: [180, 380].map((offset) => ({ at: new Date((footageStart + offset) * 1000).toISOString() })),
           cleanup_status: "verified_removed" },
-      ],
+      ].filter((card) => records.some((dish) => dish.id === card.id && dish.verdict?.kind !== "not_dish")),
     } : { coverage: { state: "ready", message: "The camera is recording and checking for dishes.", since: null } }),
     dishes: records.map((d) => ({ ...permissions(d, user), ...(auditMode ? { claims: claims(d.id) } : {}) })),
     visits: visits(records, user).map((visit) => includeGuess ? visit : { ...visit, guess: null }).filter(
@@ -566,6 +567,10 @@ const server = http.createServer(async (req, res) => {
       const b = await body(req);
       if (b.reset) reset();
       if ("auditMode" in b) auditMode = !!b.auditMode;
+      if ("stillHere" in b) stillHere = Boolean(b.stillHere);
+      if (b.halfPoints) {
+        for (const dish of dishes.filter((d) => [106, 107, 108, 109].includes(d.id))) dish.points /= 2;
+      }
       if (b.coverage) coverage = b.coverage;
       if (b.learningState) learningState = b.learningState;
       if (b.learningTask)
@@ -844,7 +849,12 @@ const server = http.createServer(async (req, res) => {
         }
         const allowed = permissions(dish, user);
         if (dishAction[2] === "washed" && dish.id === 101) {
+          stillHere = false;
           washed.add(dish.id);
+        } else if (dishAction[2] === "verdict" && b.verdict === "not_dish" && dish.id === 101) {
+          dish.verdict = { kind: "not_dish", by: lookup(user.id), at };
+          json(res, 200, { verdict: "not_dish" });
+          return;
         } else if (dishAction[2] === "verdict" && b.verdict === "cant_tell"
             && !dish.resident && visits(dishes, user).some((v) => v.split && v.dish_ids.includes(dish.id))) {
           skippedItems.add(`${user.id}:${dish.id}`);

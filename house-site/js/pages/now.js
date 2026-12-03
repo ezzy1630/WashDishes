@@ -1,4 +1,4 @@
-import { flagSighting, getCleanupPhoto, getProofJPEG, getSightings, reportWashed } from "../api.js";
+import { flagSighting, getCleanupPhoto, getProofJPEG, getSightings, reportNotDish, reportWashed } from "../api.js";
 import { button, empty, group, h, heading, icon, imageURL, openSheet, row, segmented, when } from "../ui.js";
 import { caseDishes, casePath, reviewCases } from "./claims.js";
 import { verifiedProof } from "./proof.js";
@@ -93,6 +93,10 @@ function span(ms) {
 function state(item) {
   if (CLEARED.has(item.cleanup_status)) return { text: "Put away", short: "Put away", tone: "good", overdue: false };
   if (REPORTED.has(item.cleanup_status)) return { text: "Wash reported", short: "Reported", tone: "good", overdue: false };
+  if (item.cleanup_status === "still_here") {
+    const late = Boolean(item.due_at && Date.parse(item.due_at) <= Date.now());
+    return { text: "Still here", short: "Still here", tone: late ? "danger" : "warn", overdue: late };
+  }
   if (!item.due_at) return { text: "Out", short: "Out", tone: "quiet", overdue: false };
   const left = Date.parse(item.due_at) - Date.now();
   return left <= 0
@@ -159,7 +163,7 @@ function dishRow(context, data, item) {
     : h("span", { class: "dish-thumb dish-thumb-empty", "aria-hidden": "true" }, icon("dish"));
   const hidden = out && item.visibility === "last_seen";
   const where = !out ? item.location : `${item.location} · ${hidden ? "last seen " : ""}${since(item, data)}`;
-  const who = hidden ? "Out of view, still counts until washed"
+  const who = hidden ? "Removal unconfirmed"
     : item.resident_name ? `Used by ${item.resident_name}` : out ? "No one named" : "";
   return context.link(`/dish?id=${encodeURIComponent(String(item.id))}`,
     { class: "row dish-row", id: `cleanup-${item.id}`, "data-dish-id": String(item.id) },
@@ -311,19 +315,29 @@ export function dishPage(context) {
   const openRecording = (at) => context.navigate(`/footage?${new URLSearchParams({ at: String(at), from: "cleanup", dish: String(item.id) })}`, "tab");
   /** @param {string} label @param {number} at */
   const watch = (label, at) => row({ label, leading: "film", tile: "gray", run: () => openRecording(at) });
+  /** @param {typeof reportWashed} save @param {() => void} after */
+  const submit = (save, after) => async () => {
+    if (!navigator.onLine || context.state.offline || cleanupActions.some((action) => action.disabled)) return;
+    cleanupActions.forEach((action) => { action.disabled = true; });
+    try {
+      await save(item.id);
+      after();
+      await context.refresh();
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : "Couldn’t save. Try again.";
+      cleanupActions.forEach((action) => { action.disabled = context.state.offline; });
+    }
+  };
+  const wash = row({ label: "I Washed It", leading: "check", tile: "green", chevron: false,
+    run: submit(reportWashed, () => { status.textContent = "Wash reported. The camera will check."; }) });
+  const notDish = row({ label: "Not a Dish", tone: "danger", chevron: false,
+    run: submit(reportNotDish, () => {
+      if (status.isConnected) context.navigate("/", "pop", true);
+    }) });
+  const cleanupActions = [wash, notDish].filter((action) => action instanceof HTMLButtonElement);
+  cleanupActions.forEach((action) => { action.disabled = context.state.offline || !navigator.onLine; });
   const actions = [
-    out ? row({ label: "I Washed It", leading: "check", tile: "green", chevron: false, run: async (event) => {
-      const self = /** @type {HTMLButtonElement} */ (event.currentTarget);
-      self.disabled = true;
-      try {
-        await reportWashed(item.id);
-        status.textContent = "Wash reported. The camera will check.";
-        await context.refresh();
-      } catch (error) {
-        status.textContent = error instanceof Error ? error.message : "Couldn’t save. Try again.";
-        self.disabled = false;
-      }
-    } }) : null,
+    out ? wash : null,
     naming && !item.resident_name ? row({ label: "Name Who Used It", leading: "person", tile: "blue",
       run: () => context.navigate(casePath("name", naming.id, item.id)) }) : null,
     item.handling_at ? watch("Watch Clip", item.handling_at) : null,
@@ -336,7 +350,6 @@ export function dishPage(context) {
       run: () => void other.load().then((file) => enlarge(other.label, file, status))
         .catch(() => { status.textContent = "The photos couldn’t be loaded. Try again."; }) })),
   ];
-  if (out && actions[0] instanceof HTMLButtonElement) actions[0].disabled = context.state.offline;
 
   return h("div", { class: "dish-page", "data-dish-id": String(item.id) },
     media,
@@ -347,6 +360,7 @@ export function dishPage(context) {
     status,
     group("", info),
     actions.some(Boolean) ? group("", actions, out ? "Tap I Washed It once it’s clean. The camera checks that it’s gone." : "") : null,
+    out ? group("", notDish) : null,
     priorPresence(item.id, item.location, data, openRecording, context.state.offline).section,
     out && item.sightings[1]?.id && !context.state.offline
       ? group("", row({ label: "Report Wrong Object", tone: "danger", chevron: false, run: () => flagWrong(item, status) }))
