@@ -381,13 +381,15 @@ def test_gap_search_skips_past_episodes_but_preserves_the_outage_boundary(tmp_pa
         assert journal_arrival(recent, BOX, 99) == JOURNAL_ARRIVAL_GAP
 
 
-@pytest.mark.parametrize("next_prefix,next_number,expected", [
-    ("1", 1, True),
-    ("1", 2, False),
-    ("2", 0, False),
+@pytest.mark.parametrize("next_prefix,next_number,previous_end,expected", [
+    ("1", 1, 196.005, True),
+    ("1", 1, 195.7, True),
+    ("1", 1, 195.3, False),
+    ("1", 2, 195.7, False),
+    ("2", 0, 195.7, False),
 ])
 def test_patch_rewinds_minutes_late_recognition_to_the_actual_reach(
-        tmp_path, monkeypatch, next_prefix, next_number, expected):
+        tmp_path, monkeypatch, next_prefix, next_number, previous_end, expected):
     person = PERSON | {"box": [.2, .2, .25, .5]}
     empty, dish = scene(False), scene(True)
     with Journal(tmp_path / "journal.db") as journal:
@@ -396,7 +398,7 @@ def test_patch_rewinds_minutes_late_recognition_to_the_actual_reach(
         # The last keyframe in the containing clip is too far away, even
         # though the next clip starts five milliseconds after the lookup.
         seam = 196.005
-        first = (0, seam, tmp_path / "1-000000.ts")
+        first = (0, previous_end, tmp_path / "1-000000.ts")
         second = (seam, 300, tmp_path / f"{next_prefix}-{next_number:06d}.ts")
         monkeypatch.setattr(putdown, "segments", lambda _: [first, second])
         def samples(segment, *_):
@@ -435,6 +437,32 @@ def test_brief_clear_glimpse_during_handling_cannot_be_the_left_frame(tmp_path, 
         assert putdown.find_putdown_journal(journal, tmp_path, BOX, 50, 69) == "the footage has no clear view after the handling finished"
 
 
+@pytest.mark.parametrize("recording_gap", [False, True])
+def test_settled_view_can_finish_just_past_the_placement_window(tmp_path, monkeypatch, recording_gap):
+    person = PERSON | {"box": [.2, .2, .25, .5]}
+    empty, dish = scene(False), scene(True)
+    with Journal(tmp_path / "journal.db") as journal:
+        for at in range(50):
+            people = [person] if 18 <= at <= 20 else [PERSON] if 23 <= at <= 28 else []
+            journal.record(at, frame(at, at >= 20, people)["detections"])
+        monkeypatch.setattr(putdown, "journal_arrival", lambda *args, **kwargs: Arrival(17, 20, 21, False, "vessel"))
+        monkeypatch.setattr(putdown, "segments", lambda _: [(0, 50, tmp_path / "clip.ts")])
+        monkeypatch.setattr(putdown, "samples", lambda *_: [
+            putdown.Sample(t, putdown._jpeg_patch(dish if t >= 20 else empty, BOX)) for t in range(50)])
+        monkeypatch.setattr(putdown, "decoded_photos", lambda _, *, t0, t1, **kw: [
+            (t / 4, dish if t / 4 >= 20 else empty) for t in range(200) if t0 <= t / 4 < t1
+            and not (recording_gap and 31 <= t / 4 < 32)])
+
+        result = putdown.find_putdown_journal(journal, tmp_path, BOX, 40, 49)
+        if recording_gap:
+            assert result == "the footage has no clear view after the handling finished"
+        else:
+            assert isinstance(result, dict), result
+            assert 18 <= result["putting"]["at"] <= 20.75
+            assert result["left"]["at"] > 31
+            assert result["left"]["at"] - result["settled_at"] >= 3
+
+
 def test_departure_occlusion_does_not_discard_the_actual_release(tmp_path, monkeypatch):
     # The pan is released at 20, but the person still obscures its spot until 28.
     # Choosing candidates only in the five seconds before the clear Left photo
@@ -455,6 +483,34 @@ def test_departure_occlusion_does_not_discard_the_actual_release(tmp_path, monke
         assert 18 <= result["putting"]["at"] <= 20.75
         assert result["left"]["at"] > 28
         assert result["putting"]["person_box"] == person["box"]
+
+
+def test_late_journal_contact_without_exact_contact_cannot_hide_the_release(tmp_path, monkeypatch):
+    person = PERSON | {"box": [.2, .2, .25, .5]}
+    empty, dish = scene(False), scene(True)
+
+    def photo(at):
+        jpeg = dish if at >= 20 else empty
+        return jpeg + b"visible release" if 18 <= at <= 20.5 else jpeg
+
+    with Journal(tmp_path / "journal.db") as journal:
+        for at in range(60):
+            nearby = [person] if 18 <= at <= 20 or at == 29 else [PERSON] if 21 <= at <= 28 else []
+            journal.record(at, frame(at, at >= 20, nearby)["detections"])
+        monkeypatch.setattr(putdown, "journal_arrival", lambda *args, **kwargs: Arrival(17, 20, 29, False, "vessel"))
+        monkeypatch.setattr(putdown, "segments", lambda _: [(0, 60, tmp_path / "clip.ts")])
+        monkeypatch.setattr(putdown, "samples", lambda *_: [
+            putdown.Sample(t, putdown._jpeg_patch(photo(t), BOX)) for t in range(60)])
+        monkeypatch.setattr(putdown, "decoded_photos", lambda _, *, t0, t1, **kw: [
+            (t / 4, photo(t / 4)) for t in range(240) if t0 <= t / 4 < t1])
+
+        result = putdown.find_putdown_journal(
+            journal, tmp_path, BOX, 40, 59,
+            people=lambda jpeg: [person] if jpeg.endswith(b"visible release") else [],
+        )
+        assert isinstance(result, dict), result
+        assert 18 <= result["putting"]["at"] <= 20.5
+        assert result["left"]["at"] > 29
 
 
 def test_neighboring_person_without_box_contact_is_not_a_putting_frame(tmp_path, monkeypatch):

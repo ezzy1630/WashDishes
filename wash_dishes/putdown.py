@@ -254,6 +254,8 @@ NO_CLEAR_BEFORE = "the footage has no clear view of the spot before the arrival"
 NO_ARRIVAL_VIEWS = "the footage has no clear empty-before and visible-after frames at the journal arrival"
 REPLAYABLE_VIEWS = (NO_CLEAR_BEFORE, NO_ARRIVAL_VIEWS)
 JOURNAL_SAMPLE_GAP = 8
+SETTLED_VIEW_DELAY = 3
+SEGMENT_SEAM_TOLERANCE = .6
 # The full-frame model repeatedly calls the same pan bowl/plate/pot as it tilts.
 FAMILIES = {"pan": "vessel", "pot": "vessel", "plate": "vessel", "bowl": "vessel",
             "griddle": "vessel", "strainer": "vessel", "baking tray": "vessel",
@@ -508,19 +510,13 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         _check_deadline(deadline)
         return result
 
-    def patch_at(at):
-        index = bisect_right(ends, at)
-        if index >= len(segs) or segs[index][0] > at:
-            return None
-        nearest = min(segment_patches(index), key=lambda s: abs(s.at - at), default=None)
-        if nearest is None:
-            return None
-        if abs(nearest.at - at) <= 2.5:
-            return nearest.patch
-        # The write clock can put a lookup just before the next file even
-        # when that file has the closest recorded picture.
+    def next_patch(index, at):
+        # The write clock can leave a small seam between consecutive files.
+        # Only use the next file when its first real frame is close enough.
         following = index + 1
-        if following == len(segs) or segs[following][0] != ends[index] or ends[index] - at > .6:
+        if index < 0 or following == len(segs):
+            return None
+        if max(segs[following][0] - ends[index], ends[index] - at) > SEGMENT_SEAM_TOLERANCE:
             return None
         current_name = re.fullmatch(r"(\d+)-(\d+)", segs[index][2].stem)
         following_name = re.fullmatch(r"(\d+)-(\d+)", segs[following][2].stem)
@@ -528,7 +524,20 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
                 or int(current_name[2]) + 1 != int(following_name[2])):
             return None
         first = next(iter(segment_patches(following)), None)
-        return first.patch if first and 0 <= first.at - at <= .6 else None
+        return first.patch if first and 0 <= first.at - at <= SEGMENT_SEAM_TOLERANCE else None
+
+    def patch_at(at):
+        index = bisect_right(ends, at)
+        if index >= len(segs):
+            return None
+        if segs[index][0] > at:
+            return next_patch(index - 1, at)
+        nearest = min(segment_patches(index), key=lambda s: abs(s.at - at), default=None)
+        if nearest is None:
+            return None
+        if abs(nearest.at - at) <= 2.5:
+            return nearest.patch
+        return next_patch(index, at)
 
     reference_patches, reference_times = [], []
     for _, at, _ in sorted(choices, reverse=True):
@@ -624,8 +633,12 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
                 break
         if covered_until < arrival.clear:
             return "the recording has a gap across the possible arrival"
+        placement_end = arrival.clear + 10
+        # Leave enough recording to confirm a settled dish even if it first
+        # settles near the end of the placement window.
         windows = [(arrival.before - 45, arrival.before - 42), (arrival.before - 8, arrival.before + 1.5),
-                   (arrival.appeared - 12, arrival.appeared + 10), (arrival.clear - 8, arrival.clear + 10)]
+                   (arrival.appeared - 12, arrival.appeared + 10),
+                   (arrival.clear - 8, placement_end + SETTLED_VIEW_DELAY)]
         merged = []
         for t0, t1 in sorted(windows):
             if merged and t0 <= merged[-1][1] + 3:
@@ -663,7 +676,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         patches = {s[0]: _jpeg_patch(s[1], box) for s in states}
         # The coarse trace already anchors the after look. Full-rate JPEG crops
         # use a different resize path from FFmpeg's patches: compare like to like.
-        reference_states = [s for s in states if s[0] >= arrival.clear and not s[4]]
+        reference_states = [s for s in states if arrival.clear <= s[0] < placement_end and not s[4]]
         reference = [patches[s[0]] for s in reference_states]
         if len(reference) < 3:
             return NO_ARRIVAL_VIEWS
@@ -674,6 +687,8 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         distances = {at: _distance(patch, dish_patch) for at, patch in patches.items()}
         run, left = [], None
         for state in states:
+            if state[0] >= placement_end:
+                break
             if state[0] < arrival.appeared - 12 or state[4] or distances[state[0]] > threshold:
                 run = []
                 continue
@@ -688,10 +703,14 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         settled_at = left[0]
         # Give the short handling sequence room to finish. A single clear instant
         # under a moving hand is not the best view of the dish left behind.
-        left = next((s for s in states if s[0] >= settled_at + 3 and not s[4]
+        left = next((s for s in states if s[0] >= settled_at + SETTLED_VIEW_DELAY and not s[4]
                      and distances[s[0]] <= threshold), None)
         if left is None:
             return "the footage has no clear view after the handling finished"
+        if left[0] >= placement_end:
+            times_between = [at for at in sorted(pictures) if settled_at <= at <= left[0]]
+            if any(b - a > .5 for a, b in zip(times_between, times_between[1:])):
+                return "the footage has no clear view after the handling finished"
         # Stay outside the handling seconds: a different vessel held over the
         # spot can fool both a negative journal frame and the later crop check.
         clear_before = [s for s in states if s[0] <= settled_at - 5 and not s[2] and not s[4]]
@@ -734,7 +753,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
             if earlier_than is not None and at >= earlier_than:
                 continue
             earliest = arrival.clear - 8 if arrival.left_behind else min(settled_at - 3, arrival.appeared - 3)
-            latest = left[0] if arrival.left_behind else min(left[0], settled_at + .5)
+            latest = min(left[0], placement_end if arrival.left_behind else settled_at + .5)
             # A departing body can hide a released dish for several seconds. Keep
             # the release at the observed arrival, even when the clear Left view
             # comes later; exact person/contact and proof checks still decide it.
@@ -759,9 +778,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
             # Prefer a visible dish/spot at the edge of a person's reach over an opaque body.
             rank = .25 * _distance(patch, dish_patch) + 2 * _body_cover(box, person) + _reach(box, person) + .35 * abs(settled_at - at)
             ranked.append((rank, at, jpeg, person))
-        recent = [c for c in ranked if c[1] > left[0] - 5]
-        if any(_overlap(box, c[3]) >= .5 for c in recent):
-            ranked = recent
+        prefer_recent = any(at > left[0] - 5 and _overlap(box, person) >= .5 for _, at, _, person in ranked)
         candidates, attempted = [], []
         # Spend the bounded exact-frame budget on contact witnesses first. A run
         # of later retracting-arm pictures must not exhaust it without checking
@@ -786,6 +803,14 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
             if len(candidates) >= 8:
                 break
         candidates = _contact_candidates(candidates, box)
+        # A journal box can outlast the arm it captured. Prefer later contact
+        # only if those frames survived the contact checks.
+        if prefer_recent:
+            recent = [c for c in candidates if c["at"] > left[0] - 5]
+            if any(_overlap(box, c["person_box"]) >= .5 for c in recent):
+                candidates = recent
+            else:
+                candidates.sort(key=lambda c: abs(arrival.appeared - c["at"]))
         if not candidates:
             # An appearance change without any person may be a lighting step.
             # Continue from the previous clear look instead of treating late
