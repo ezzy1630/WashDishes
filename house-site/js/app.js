@@ -751,12 +751,34 @@ window.addEventListener("online", () => {
 window.addEventListener("pagehide", () => {
   void answers.flush();
 });
+/** When this copy of the site was deployed. A home-screen app can stay open for days, so it
+ * reloads itself once a newer deploy is live and nothing is in progress. */
+let build = "";
+async function checkForUpdate() {
+  try {
+    const response = await fetch(href("/"), { method: "HEAD", cache: "no-store" });
+    const stamp = response.headers.get("last-modified") || "";
+    if (!stamp || !build) {
+      build ||= stamp;
+      return;
+    }
+    if (stamp === build || busy()) return;
+    await answers.flush();
+    if (!answers.entries.size && !busy()) location.reload();
+  } catch {
+    // Offline or blocked: the next check tries again.
+  }
+}
+void checkForUpdate();
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) void answers.flush();
+  if (!document.hidden) void checkForUpdate();
   if (!document.hidden && state.me) void refresh();
 });
 setInterval(() => {
-  if (!document.hidden && state.me) void refresh();
+  if (document.hidden) return;
+  void checkForUpdate();
+  if (state.me) void refresh();
 }, 60000);
 syncSelection();
 if (location.pathname.replace(/\/$/, "") === "/join") renderJoin();
