@@ -2,7 +2,7 @@ import { flagSighting, getCleanupPhoto, getProofJPEG, getSightings, reportNotDis
 import { button, empty, group, h, heading, icon, imageURL, openSheet, row, segmented, when } from "../ui.js";
 import { caseDishes, casePath, reviewCases } from "./claims.js";
 import { verifiedProof } from "./proof.js";
-import { priorPresence } from "./attribution.js";
+import { openNamingSuggestion, priorPresence } from "./attribution.js";
 
 /** @typedef {import("../types.js").Week} Week */
 /** @typedef {Week["cleanup_items"][number]} Item */
@@ -339,7 +339,8 @@ export function dishPage(context) {
   const actions = [
     out ? wash : null,
     naming && !item.resident_name ? row({ label: "Name Who Used It", leading: "person", tile: "blue",
-      run: () => context.navigate(casePath("name", naming.id, item.id)) }) : null,
+      // A confident suggestion opens as a one-tap sheet; otherwise the full naming page.
+      run: () => void openNamingSuggestion(naming, data, context, () => context.navigate(casePath("name", naming.id, item.id))) }) : null,
     item.handling_at ? watch("Watch Clip", item.handling_at) : null,
     ...item.sightings.map(({ at }, index) => watch(
       `${index ? "Still There" : "When the Camera Noticed It"} · ${when(at, zone).replace(/^Today /, "")}`,

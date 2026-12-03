@@ -235,16 +235,22 @@ function suggestionCard(visit, data, context, suggestion, hasProof, sheet = fals
     h("div", { class: "naming-suggestion-actions" }, confirm, other));
 }
 
-/** Opens the same suggestion and name picker from a dish action.
- * @param {Visit} visit @param {Week} data @param {ScreenContext} context */
-export async function openNamingSuggestion(visit, data, context) {
-  if (!visit.can_name || context.state.offline || !navigator.onLine) return;
+/** Opens the same suggestion and name picker from a dish action. Without a suggestion it runs
+ * `otherwise` when given (e.g. go to the full naming page), else opens the picker.
+ * @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {() => void} [otherwise] */
+export async function openNamingSuggestion(visit, data, context, otherwise) {
+  if (!visit.can_name || context.state.offline || !navigator.onLine) {
+    otherwise?.();
+    return;
+  }
   const anchor = document.activeElement;
   const hasProof = hasUsePhotos(visit, data);
   const suggestion = await loadSuggestion(visit, context);
   if (context.state.offline || !anchor?.isConnected || document.activeElement !== anchor) return;
   if (suggestion) {
     openSheet(`Looks like ${suggestion.name}`, suggestionCard(visit, data, context, suggestion, hasProof, true));
+  } else if (otherwise) {
+    otherwise();
   } else {
     namePeople(visit, data, context, hasProof);
   }

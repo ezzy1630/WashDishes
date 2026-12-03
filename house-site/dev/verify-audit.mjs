@@ -141,7 +141,14 @@ try {
     await page.locator(".dish-status").getByText("Wash reported", { exact: true }).waitFor();
     assert.equal((await week()).cleanup_items[0].cleanup_status, "reported_washed");
 
+    // A confident suggestion opens as a one-tap sheet straight from the dish screen.
     await page.getByRole("button", { name: "Name Who Used It", exact: true }).click();
+    const quickName = page.getByRole("dialog", { name: "Looks like Wren" });
+    await quickName.getByRole("button", { name: "Confirm", exact: true }).waitFor();
+    await quickName.getByRole("button", { name: "Someone else", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await quickName.waitFor({ state: "hidden" });
+    await page.goto(`${origin}/name?case=visit-101&dish=101&mock=1`);
     await page.getByRole("heading", { name: "Pan and pot", exact: true }).waitFor();
     await presence.getByText("45 sec", { exact: true }).waitFor();
     const requestedLatest = page.waitForRequest((r) => r.url().includes("/footage/chunk?"));
