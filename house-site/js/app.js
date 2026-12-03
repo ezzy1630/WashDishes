@@ -1,6 +1,7 @@
 import { pendingAnswers } from "./answers.js";
 import { HouseError, act, getMe, getWeek } from "./api.js";
 import { accessToken, mock, onSignedOut, signOut } from "./auth.js";
+import { attachGestures, tick } from "./gestures.js";
 import { createAuthScreens } from "./pages/auth.js";
 import { minePage } from "./pages/mine.js";
 import { namePage } from "./pages/name.js";
@@ -75,6 +76,7 @@ const answers = pendingAnswers({
         history.replaceState(history.state, "", current);
       }
     }
+    tick();
     announce(`${entry.visit.title}: saved.`);
     await refresh();
   },
@@ -126,8 +128,6 @@ function parentOf(current) {
     const dish = query.get("dish");
     if (query.get("from") === "cleanup" && dish) return { parent: `/dish?id=${encodeURIComponent(dish)}`, label: "Dish" };
   }
-  // On phones Me is pushed from the header; wide screens list it in the sidebar.
-  if (current === "mine") return matchMedia("(min-width: 900px)").matches ? null : { parent: "/", label: "Dishes" };
   if (current === "name")
     return state.selected
       ? { parent: `/past?start=${encodeURIComponent(state.selected)}`, label: "Week results" }
@@ -140,8 +140,10 @@ function parentOf(current) {
 }
 const depth = () => Number(history.state?.depth) || 0;
 let lastDepth = depth();
-/** @param {string} path @param {'push'|'pop'|'tab'} [direction] @param {boolean} [replace] Swap this entry instead of adding one. */
-function navigate(path, direction = "push", replace = false) {
+let swipedBack = false;
+/** @param {string} path @param {'push'|'pop'|'tab'} [direction] @param {boolean} [replace] Swap this entry instead of adding one. @param {boolean} [interactive] The gesture already moved the old page. */
+function navigate(path, direction = "push", replace = false, interactive = false) {
+  if (direction === "tab" && path !== here() && tabs.some((tab) => tab[2] === path)) tick();
   const fromFootage = page() === "footage";
   scrolls.set(location.pathname + location.search, window.scrollY);
   stopFootage();
@@ -161,12 +163,24 @@ function navigate(path, direction = "push", replace = false) {
     state.feedbackVisit = null;
   }
   syncSelection();
-  motion = direction;
+  motion = interactive ? null : direction;
   render(true);
   const saved = direction === "tab" ? scrolls.get(location.pathname + location.search) : 0;
   window.scrollTo(0, saved || 0);
   focusHeading();
   if (state.me && !state.data) void refresh();
+}
+/** @param {boolean} [interactive] */
+function goBack(interactive = false) {
+  const parent = parentOf(page());
+  if (!parent) return;
+  // Deep links replace themselves with their parent. A push from the parent can pop.
+  if (depth() > 0 && history.state?.from === parent.parent) {
+    swipedBack = interactive;
+    history.back();
+  } else {
+    navigate(parent.parent, "pop", true, interactive);
+  }
 }
 function syncSelection() {
   const selected =
@@ -246,6 +260,14 @@ const tabs = /** @type {const} */ ([
   ["footage", "Camera", "/footage", "camera"],
   ["mine", "Me", "/mine", "me"],
 ]);
+/** @param {number} index */
+function selectTab(index) {
+  const [key, , path] = tabs[index];
+  if (key === page() && !parentOf(page()) && !state.selected) {
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: reduced ? "instant" : "smooth" });
+  } else navigate(path, "tab");
+}
 /** @type {{title:HTMLElement,back:HTMLElement,bar:HTMLElement,main:HTMLElement,tabbar:HTMLElement,receipts:HTMLElement,me:HTMLElement}|null} */
 let frame = null;
 function mountFrame() {
@@ -296,19 +318,18 @@ function paintTabs() {
       h("span", { class: "brand-mark" }, icon("house")),
       "Highest House",
     ),
-    tabs.map(([key, label, path, glyph]) =>
+    tabs.map(([key, label, path, glyph], index) =>
       h(
         "a",
         {
-          class: key === "mine" ? "tab tab-wide-only" : "tab",
+          class: "tab",
           href: href(path),
           "aria-current": active === key ? "page" : null,
           "aria-label": key === "now" && badge ? `${label}, ${badge} waiting` : null,
           onclick: (/** @type {MouseEvent} */ e) => {
             e.preventDefault();
-            if (current === key && !state.selected) window.scrollTo({ top: 0, behavior: "smooth" });
-            else if (active === key && current !== key) navigate(path, "pop");
-            else navigate(path, "tab");
+            if (active === key && current !== key) navigate(path, "pop");
+            else selectTab(index);
           },
         },
         h(
@@ -335,12 +356,7 @@ function paintBar() {
       ? [
           button(
             "",
-            () => {
-              // Go back only when the previous entry really is the parent; a deep link or a
-              // screen reached another way swaps itself for the parent instead.
-              if (depth() > 0 && history.state?.from === parent.parent) history.back();
-              else navigate(parent.parent, "pop", true);
-            },
+            () => goBack(),
             "navbar-back",
           ),
         ]
@@ -351,14 +367,14 @@ function paintBar() {
     back.append(icon("back"));
     back.setAttribute("aria-label", parent.label);
   }
-  // Me lives behind the header button on the three top-level tabs.
+  // The header monogram is also a shortcut to Me on phones.
   frame.me.replaceChildren(
     ...(state.me && !parent && current !== "mine"
       ? [h("a", {
           class: "navbar-me",
           href: href("/mine"),
           "aria-label": "Me",
-          onclick: (/** @type {MouseEvent} */ e) => { e.preventDefault(); navigate("/mine"); },
+          onclick: (/** @type {MouseEvent} */ e) => { e.preventDefault(); navigate("/mine", "tab"); },
         }, avatar(state.me.resident.name || "Me"))]
       : []),
   );
@@ -566,6 +582,7 @@ async function refresh() {
   } finally {
     refreshing = false;
     state.loading = false;
+    gestures.syncPreview();
     if (requestEpoch === epoch && changed) render();
     if (refreshAgain) {
       refreshAgain = false;
@@ -576,6 +593,7 @@ async function refresh() {
 /** Never replace a note someone is typing or a sheet or photo they have open. */
 function busy() {
   return (
+    gestures.active() ||
     document.activeElement?.matches("input,textarea,select") ||
     document.querySelector("dialog[open]")
   );
@@ -688,6 +706,7 @@ async function mutate(dish, action, body, message) {
         .filter((d) => !d.resident)
         .reduce((n, v) => n + v.dish_ids.length, 0);
     }
+    tick();
     announce(message);
     if (updated && !updated.resident && updated.verdict?.kind === "cant_tell")
       state.skipped.add(dish.id);
@@ -731,13 +750,29 @@ const context = {
   enter,
 };
 const { renderAuth, renderJoin } = createAuthScreens(context);
+const gestures = attachGestures(root, {
+  surface: () => frame && state.me && !state.loading && !state.working
+    ? { main: frame.main, tabbar: frame.tabbar, index: tabs.findIndex(([key]) => key === page()), pushed: Boolean(parentOf(page())) }
+    : null,
+  tabCount: tabs.length,
+  selectTab,
+  back: () => goBack(true),
+  refresh,
+  openDish: (id) => navigate(`/dish?id=${encodeURIComponent(id)}`),
+  canWash: (id) => !state.offline && Boolean(state.data?.cleanup_items.some(
+    (item) => String(item.id) === id && item.cleanup_status === "out",
+  )),
+  idle: () => { if (renderOwed && !busy()) render(); },
+});
 window.addEventListener("popstate", (event) => {
   stopFootage();
   root.querySelector(".footage-page")?.remove();
   const before = lastDepth;
   lastDepth = Number(event.state?.depth) || 0;
   syncSelection();
-  motion = lastDepth < before ? "pop" : "push";
+  motion = swipedBack ? null : lastDepth < before ? "pop" : "push";
+  if (swipedBack) focusHeading();
+  swipedBack = false;
   render(true);
   window.scrollTo(0, scrolls.get(location.pathname + location.search) || 0);
   if (state.me) void refresh();

@@ -65,7 +65,7 @@ async function signedIn(page, slug = "ezzy") {
 const wide = (page) => (page.viewportSize()?.width ?? 0) >= 900;
 /** Tabs by their label; the Dishes tab may also carry a count badge. */
 const tabNamed = (page, label) => page.locator(".tab").filter({ has: page.locator(".tab-label", { hasText: new RegExp(`^${label}$`) }) });
-/** Me is a header button on phones and a sidebar tab from 900px up. */
+/** The phone header also provides a shortcut to the Me tab. */
 async function openMe(page) {
   if (wide(page)) await tabNamed(page, "Me").click();
   else {
@@ -224,11 +224,141 @@ async function captureImages(page, name, size, theme) {
   const filename = `${output}/screenshots/${name}-${size}-${theme}.png`;
   await page.screenshot({
     path: filename,
-    fullPage: name !== "filmstrip-zoom",
+    fullPage: name !== "filmstrip-zoom" && !name.startsWith("gestures-"),
+    animations: name.startsWith("gestures-") ? "disabled" : "allow",
   });
   shots.push(filename);
 }
 try {
+  await check("touch gestures follow the finger, navigate, refresh and preview dishes", async () => {
+    for (const theme of ["light", "dark"]) {
+      await control({ reset: true, auditMode: true });
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        colorScheme: theme,
+        reducedMotion: theme === "light" ? "no-preference" : "reduce",
+        isMobile: true,
+        hasTouch: true,
+      });
+      const page = await context.newPage();
+      observe(page);
+      try {
+        const cdp = await context.newCDPSession(page);
+        const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", {
+          type, touchPoints: x === undefined ? [] : [{ x, y }],
+        });
+        const drag = async (x, y, toX, toY) => {
+          await touch("touchStart", x, y);
+          await touch("touchMove", (x + toX) / 2, (y + toY) / 2);
+          await touch("touchMove", toX, toY);
+          await touch("touchEnd");
+        };
+        const route = (path) => page.waitForURL((url) => url.pathname === path);
+        const main = page.locator("#main");
+        const transform = () => main.evaluate((el) => getComputedStyle(el).transform);
+        await signedIn(page);
+        await capture(page, "gestures-tabs", "390x844", theme);
+        assert.equal(await page.locator(".tab:visible").count(), 4);
+
+        // An outward swipe on Dishes follows with resistance, then snaps home.
+        await touch("touchStart", 140, 410);
+        await touch("touchMove", 268, 412);
+        if (theme === "light") {
+          const x = await main.evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).m41);
+          assert.ok(x > 0 && x < 64, "the first tab rubber-bands");
+        }
+        await touch("touchEnd");
+        await page.waitForFunction(() => getComputedStyle(document.querySelector("#main")).transform === "none");
+        assert.equal(new URL(page.url()).pathname, "/");
+
+        await touch("touchStart", 320, 410);
+        await touch("touchMove", 165, 412);
+        assert.equal(await transform(), theme === "light" ? "matrix(1, 0, 0, 1, -155, 0)" : "none");
+        assert.equal(new URL(page.url()).pathname, "/", "route waits for release");
+        await touch("touchEnd");
+        await route("/league");
+        await drag(320, 410, 100, 414);
+        await route("/footage");
+        await drag(320, 410, 100, 414);
+        await route("/mine");
+        await drag(75, 410, 303, 414);
+        await route("/footage");
+        const stage = page.locator(".footage-stage");
+        await stage.waitFor();
+        const video = await stage.boundingBox();
+        await drag(video.x + video.width * 0.8, video.y + 40, video.x + 10, video.y + 40);
+        assert.equal(new URL(page.url()).pathname, "/footage", "video gestures stay in the player");
+
+        const bar = await page.locator(".tabbar").boundingBox();
+        const barY = bar.y + bar.height / 2;
+        await touch("touchStart", bar.x + bar.width * 0.64, barY);
+        await touch("touchMove", bar.x + bar.width * 0.37, barY);
+        assert.equal(await page.locator(".tab-previewed").innerText(), "League");
+        assert.equal(new URL(page.url()).pathname, "/footage", "tab drag waits for release");
+        await touch("touchEnd");
+        await route("/league");
+
+        await drag(200, 640, 205, 260);
+        await page.waitForFunction(() => scrollY > 40);
+        assert.equal(new URL(page.url()).pathname, "/league", "vertical scrolling is native");
+        await page.getByRole("button", { name: "How It Works", exact: true }).click();
+        await capture(page, "gestures-sheet", "390x844", theme);
+        await drag(325, 620, 96, 620);
+        assert.equal(new URL(page.url()).pathname, "/league", "open sheets block route swipes");
+        await page.locator(".sheet-close").click();
+        await tabNamed(page, "Dishes").click();
+
+        const refreshed = page.waitForRequest((request) => request.url().includes("/house/api/week"));
+        await touch("touchStart", 196, 180);
+        await touch("touchMove", 197, 310);
+        await page.locator(".refresh-indicator").waitFor();
+        await touch("touchEnd");
+        await refreshed;
+        await page.locator(".refresh-indicator").waitFor({ state: "hidden" });
+
+        const dish = page.locator(".dish-row[data-dish-id='101']");
+        const dishPreview = page.getByRole("dialog", { name: "Pan" });
+        const box = await dish.boundingBox();
+        await touch("touchStart", box.x + 60, box.y + 35);
+        await touch("touchMove", box.x + 74, box.y + 35);
+        await page.waitForTimeout(500);
+        await touch("touchEnd");
+        assert.equal(await dishPreview.count(), 0, "moving cancels the long press");
+        await page.waitForFunction(() => getComputedStyle(document.querySelector("#main")).transform === "none");
+        const holdDish = async () => {
+          const box = await dish.boundingBox();
+          await touch("touchStart", box.x + box.width / 2, box.y + box.height / 2);
+          await dishPreview.waitFor();
+          await touch("touchEnd");
+        };
+        await holdDish();
+        assert.equal(new URL(page.url()).pathname, "/", "holding a dish doesn’t also open it");
+        await capture(page, "gestures-preview", "390x844", theme);
+        await context.setOffline(true);
+        const wash = dishPreview.getByRole("button", { name: "I Washed It" });
+        assert.ok(await wash.isDisabled(), "the preview disables washing offline");
+        await context.setOffline(false);
+        await dishPreview.getByRole("button", { name: "Name Who Used It" }).click();
+        await route("/dish");
+        await page.waitForFunction(() =>
+          document.querySelector(".page-dish") && !document.documentElement.dataset.motion);
+
+        await drag(120, 420, 339, 420);
+        assert.equal(new URL(page.url()).pathname, "/dish", "a pushed page only swipes back from the edge");
+        await drag(10, 420, 233, 423);
+        await route("/");
+        await holdDish();
+        const washed = page.waitForResponse((response) =>
+          response.url().includes("/dishes/101/washed") && response.ok());
+        await wash.click();
+        await washed;
+        await dish.getByText("Reported", { exact: true }).waitFor();
+        await dishPreview.waitFor({ state: "hidden" });
+      } finally {
+        await context.close();
+      }
+    }
+  });
   for (const [width, height] of [
     [390, 844],
     [1280, 800],
