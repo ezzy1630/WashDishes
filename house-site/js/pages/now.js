@@ -175,7 +175,8 @@ function dishRow(context, data, item) {
 /** @param {string} src */
 function thumbnail(src) {
   const url = new URL(src, location.origin);
-  if (url.pathname.startsWith("/house/media/")) url.searchParams.set("w", "160");
+  // The media route serves one thumbnail size and rejects any other width (house.py media()).
+  if (url.pathname.startsWith("/house/media/")) url.searchParams.set("w", "640");
   return url.href;
 }
 
