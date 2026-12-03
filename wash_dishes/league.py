@@ -16,7 +16,7 @@ DEFAULT_RULES = {'enabled': True, 'weights': {'pan': 2, 'pot': 2, 'default': 1},
 class Standing(TypedDict):
     resident_id: int
     name: str
-    points: int
+    points: int | float
     dishes: int
 
 
@@ -41,7 +41,8 @@ def week_times(week: dict) -> tuple[datetime, datetime]:
     return tuple(datetime.combine(date.fromisoformat(week[k]), time(), tz) for k in ('start', 'end'))
 
 
-def left_out(store: Store, start: datetime, end: datetime, *, visits=None, ids: list[int] | None = None) -> list[dict]:
+def left_out(store: Store, start: datetime, end: datetime, *, visits=None, ids: list[int] | None = None,
+             now: datetime | None = None) -> list[dict]:
     """The ONE eligibility predicate for the house league (deadline week, not deposit week).
 
     Include open/disputed and resolved-after-deadline real dishes with an observation-based deadline and
@@ -53,11 +54,20 @@ def left_out(store: Store, start: datetime, end: datetime, *, visits=None, ids: 
     names it (an operator's manual record or an explicit confirmation). Camera
     guesses AND automatic camera names contribute zero, even with a late photo.
     Non-dish/clean/duplicate human verdicts exclude records for everyone.
-    Lane A retains gone unnamed late records as resolved; removal does not erase points.
+    Gone unnamed late records remain reviewable. Grading uses separate cleanup and
+    continued-presence evidence, and cannot promote an unverified record.
     """
+    now = now or utcnow()
     with store.lock:
         rows = store.conn.execute('''SELECT o.*, EXISTS(SELECT 1 FROM events n WHERE n.obligation_id=o.id
-                AND n.event IN ('confirm','reassign','house_named')) human_named FROM obligations o
+                AND n.event IN ('confirm','reassign','house_named')) human_named,
+                r.reported_at,r.resident_id reported_by, (
+                    SELECT max(e.created_at) FROM evidence e WHERE e.obligation_id=o.id
+                    AND e.kind='snapshot' AND e.label LIKE 'Matching dish still visible after the deadline%'
+                    AND e.created_at>=o.due_at AND e.created_at<=?
+                    AND (o.resolved_at IS NULL OR e.created_at<=o.resolved_at)
+                ) latest_late_at
+            FROM obligations o LEFT JOIN house_cleanup_reports r ON r.obligation_id=o.id
             WHERE (? IS NULL OR o.id IN (SELECT value FROM json_each(?)))
             AND julianday(o.due_at)>=julianday(?) AND julianday(o.due_at)<julianday(?)
             AND julianday(o.due_at)<=julianday(?)
@@ -68,20 +78,63 @@ def left_out(store: Store, start: datetime, end: datetime, *, visits=None, ids: 
             AND (o.overdue_verified=1 OR EXISTS (
                 SELECT 1 FROM evidence e WHERE e.obligation_id=o.id
                 AND e.kind='snapshot' AND e.label LIKE 'Matching dish still visible after the deadline%'
-                AND julianday(e.created_at)>=julianday(o.due_at)
+                AND julianday(e.created_at)>=julianday(o.due_at) AND julianday(e.created_at)<=julianday(?)
                 AND (o.resolved_at IS NULL OR julianday(e.created_at)<=julianday(o.resolved_at))))
             AND NOT EXISTS (SELECT 1 FROM incident_decisions d WHERE d.obligation_id=o.id
                 AND (json_extract(d.data,'$.condition') IN ('clean','not_dish')
                      OR json_extract(d.data,'$.checks.later')=0))
-            ORDER BY o.due_at DESC,o.id DESC''', (json.dumps(ids) if ids is not None else None, json.dumps(ids), stamp(start), stamp(end), stamp(utcnow()))).fetchall()
+            ORDER BY o.due_at DESC,o.id DESC''', (stamp(now), json.dumps(ids) if ids is not None else None,
+                json.dumps(ids), stamp(start), stamp(end), stamp(now), stamp(now))).fetchall()
         aliases = house_visits.duplicate_map(store, visits if visits is not None else house_visits.catalog(store, [r['id'] for r in rows]))
         return [dict(r) | {'dishes': json.loads(r['dishes'])} for r in rows if r['id'] not in aliases]
 
 
-def points(dish: dict, rules: dict) -> int:
+def points(dish: dict, rules: dict) -> int | float:
     if dish.get('duplicate_of') is not None:
         return 0
+    if 'graded_points' in dish:
+        return dish['graded_points']
+    # Existing snapshots recorded full weights for each eligible dish.
     return sum(rules['weights'].get(d['kind'], rules['weights']['default']) * d['quantity'] for d in dish['dishes'])
+
+
+def graded_points(dish: dict, rules: dict, *, now: datetime) -> int | float:
+    from .house_cleanup import report_refuted
+    weight = points(dish, rules)
+    deposited = parse_stamp(dish['created_at'])
+    due = parse_stamp(dish['due_at'])
+    local = deposited.astimezone(timezone())
+    morning = datetime.combine(local.date(), time(6), local.tzinfo)
+    if morning <= local:
+        morning += timedelta(days=1)
+    full_at = min(deposited + timedelta(hours=6), morning)
+    sightings = (parse_stamp(dish[key]) for key in ('last_seen_at', 'latest_late_at', 'left_out_at') if dish.get(key))
+    seen = max((at for at in sightings if at <= now), default=deposited)
+    removed = parse_stamp(dish['resolved_at']) if dish.get('resolved_at') else None
+    reported = parse_stamp(dish['reported_at']) if dish.get('reported_at') else None
+    cleaner = dish.get('cleaner_id')
+    if removed and removed <= now and (removed <= due or cleaner is not None):
+        washed_at = removed
+    elif reported and reported <= now and not report_refuted(reported, seen):
+        washed_at, cleaner = reported, dish['reported_by']
+    else:
+        washed_at = None
+    if washed_at is not None:
+        if washed_at <= due:
+            return 0
+        if washed_at >= full_at or cleaner != dish['resident_id']:
+            return weight
+        return weight / 2
+    if removed is not None:
+        seen = min(seen, removed)
+    return weight if seen >= full_at else 0
+
+
+def point_label(value: int | float) -> str:
+    whole = int(value)
+    if value % 1:
+        return f'{whole or ""}½'
+    return str(whole)
 
 
 def human_named(dish: dict) -> bool:
@@ -105,8 +158,10 @@ def standings(dishes: list[dict], residents: list[dict], rules: dict) -> Standin
         owner = rows.get(dish.get('resident_id'))
         if dish.get('duplicate_of') is not None or owner is None or not human_named(dish) or dish.get('confidence') != 'confirmed' or dish.get('lifecycle') in ('disputed', 'dismissed') or dish.get('dispute_state') == 'open':
             continue
-        owner['points'] += points(dish, rules)
-        owner['dishes'] += sum(d['quantity'] for d in dish['dishes'])
+        score = points(dish, rules)
+        owner['points'] += score
+        if score:
+            owner['dishes'] += sum(d['quantity'] for d in dish['dishes'])
     return sorted(rows.values(), key=lambda r: (-r['points'], r['name'].casefold(), r['resident_id']))
 
 
@@ -117,9 +172,9 @@ def pick(rows: Standings, rules: dict) -> dict:
     second = rows[1]['points'] if len(rows) > 1 else 0
     lead = score - second
     needed_points = max(0, rules['min_points'] - score)
-    # Even a zero-lead rule requires a unique leader with at least one point.
-    needed_lead = max(0, max(1, rules['min_lead']) - lead)
-    point_text = f"{score} {'point' if score == 1 else 'points'}"
+    # Scores have half-point precision, so that is the smallest unique lead.
+    needed_lead = max(0, max(.5, rules['min_lead']) - lead)
+    point_text = f"{point_label(score)} {'point' if score == 1 else 'points'}"
     if not rules['enabled']:
         state, reason = 'disabled', 'Standings still count.'
         needed_points = needed_lead = 0
@@ -127,12 +182,12 @@ def pick(rows: Standings, rules: dict) -> dict:
         state = 'below_minimum'
         reason = f"{point_text if score else 'No named points'} · needs {rules['min_points']}"
     elif not lead:
-        state, reason = 'tie', f'Tied for first · needs a {needed_lead}-point lead'
+        state, reason = 'tie', f'Tied for first · needs a {point_label(needed_lead)}-point lead'
     elif needed_lead:
         state = 'too_close'
-        reason = f"Too close — {lead} {'point' if lead == 1 else 'points'} ahead, needs {rules['min_lead']}"
+        reason = f"Too close — {point_label(lead)} {'point' if lead == 1 else 'points'} ahead, needs {rules['min_lead']}"
     else:
-        state, reason = 'pick', f'{point_text} · {lead} ahead'
+        state, reason = 'pick', f'{point_text} · {point_label(lead)} ahead'
     return {'resident_id': top['resident_id'] if state == 'pick' else None,
             'name': top['name'] if state == 'pick' else None, 'state': state, 'reason': reason,
             'points': score, 'lead': lead, 'needed_points': needed_points, 'needed_lead': needed_lead}
@@ -186,11 +241,14 @@ def week_catalog(store: Store, week: dict) -> list[dict]:
     return house_visits.catalog(store, week_ids)
 
 
-def _live(store: Store, week: dict) -> dict:
+def _live(store: Store, week: dict, *, now: datetime) -> dict:
     settings = rules(store)
     start, end = week_times(week)
     catalog = week_catalog(store, week)
-    dishes = left_out(store, start, end, visits=catalog)
+    dishes = left_out(store, start, end, visits=catalog, now=now)
+    for dish in dishes:
+        if dish['resident_id'] is not None and human_named(dish):
+            dish['graded_points'] = graded_points(dish, settings, now=now)
     ids = {d['id'] for d in dishes}
     aliases = house_visits.duplicate_map(store, catalog)
     groups = [g for g in catalog if ids.intersection(g['dish_ids'])]
@@ -217,7 +275,7 @@ def close_weeks(store: Store, *, now: datetime | None = None) -> None:
             if parse_stamp(week['closes_at']) > now:
                 break
             if not store.conn.execute('SELECT 1 FROM league_weeks WHERE start=?', (week['start'],)).fetchone():
-                snapshot = project(_live(store, week))
+                snapshot = project(_live(store, week, now=parse_stamp(week['closes_at'])))
                 # Persist names and audit/media metadata too, so later edits cannot rewrite history.
                 snapshot['residents'] = [{'id': r['id'], 'name': r['name']} for r in store.residents()]
                 ids = [d['id'] for d in snapshot['dishes']]
@@ -253,7 +311,7 @@ def snapshot(store: Store, start: str | None = None, *, now: datetime | None = N
         if week['start'] < beginning:
             raise ValueError(f"That week is before the league started ({beginning}).")
         row = store.conn.execute('SELECT snapshot FROM league_weeks WHERE start=?', (week['start'],)).fetchone()
-        value = json.loads(row[0]) if row else _live(store, week)
+        value = json.loads(row[0]) if row else _live(store, week, now=now)
         # The duty banner always answers who is on duty now, also when browsing history.
         return value | {'on_duty': duty(store) if rules(store)['enabled'] else None,
                         'start_week': beginning}

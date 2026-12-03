@@ -1,4 +1,4 @@
-import { reportWashed } from "./api.js";
+import { reportNotDish, reportWashed } from "./api.js";
 import { announce, button, closeSheet, group, h, notify, openSheet, row } from "./ui.js";
 
 const dishRow = "a.dish-row[data-dish-id]";
@@ -117,32 +117,41 @@ export function attachGestures(root, app) {
       app.openDish(id);
     };
     let saving = false;
+    /** @param {typeof reportWashed} send @param {string} message */
+    const submit = (send, message) => async () => {
+      if (saving || !app.canWash(id) || !navigator.onLine) return;
+      saving = true;
+      syncActions();
+      status.textContent = "";
+      try {
+        await send(id);
+        tick();
+        if (status.isConnected) closeSheet();
+        notify(message);
+        await app.refresh();
+      } catch (error) {
+        status.textContent = error instanceof Error ? error.message : "Couldn’t save. Try again.";
+        saving = false;
+        syncActions();
+      }
+    };
     const washed = row({
       label: "I Washed It", leading: "check", tile: "green", chevron: false,
-      run: async () => {
-        if (saving || !app.canWash(id) || !navigator.onLine) return;
-        saving = true;
-        syncWash();
-        status.textContent = "";
-        try {
-          await reportWashed(id);
-          tick();
-          if (washButton.isConnected) closeSheet();
-          notify("Wash reported. The camera will check.");
-          await app.refresh();
-        } catch (error) {
-          status.textContent = error instanceof Error ? error.message : "Couldn’t save. Try again.";
-          saving = false;
-          syncWash();
-        }
-      },
+      run: submit(reportWashed, "Wash reported. The camera will check."),
     });
-    const washButton = /** @type {HTMLButtonElement} */ (washed);
-    const syncWash = () => { washButton.disabled = saving || !navigator.onLine || !app.canWash(id); };
-    syncPreview = syncWash;
-    syncWash();
-    window.addEventListener("offline", syncWash);
-    window.addEventListener("online", syncWash);
+    const notDish = row({
+      label: "Not a Dish", tone: "danger", chevron: false,
+      run: submit(reportNotDish, "Removed from the house’s dish list."),
+    });
+    const syncActions = () => {
+      for (const action of [washed, notDish]) {
+        if (action instanceof HTMLButtonElement) action.disabled = saving || !navigator.onLine || !app.canWash(id);
+      }
+    };
+    syncPreview = syncActions;
+    syncActions();
+    window.addEventListener("offline", syncActions);
+    window.addEventListener("online", syncActions);
     tick();
     anchor.focus({ preventScroll: true });
     openSheet(title, [
@@ -154,12 +163,13 @@ export function attachGestures(root, app) {
         row({ label: "Open", leading: "arrow", tile: "blue", run: open }),
         washed,
         row({ label: "Name Who Used It", leading: "person", tile: "gray", run: open }),
+        notDish,
       ]),
       status,
     ], { onclose: () => {
       syncPreview = null;
-      window.removeEventListener("offline", syncWash);
-      window.removeEventListener("online", syncWash);
+      window.removeEventListener("offline", syncActions);
+      window.removeEventListener("online", syncActions);
     } });
   }
 

@@ -584,12 +584,16 @@ def test_background_dish_survives_dropout_but_real_removal_clears(store, media):
 
 
 def test_long_occlusion_preserves_dish_and_deadline(kitchen):
+    from wash_dishes import house_cleanup
     kitchen.visit('counter', change=kitchen.put('cup', 'cup', 'counter'))
     kitchen.wait(40)
     [record] = kitchen.items()
     kitchen.hidden.add('cup')
-    for _ in range(15):
+    for _ in range(65):
         kitchen.step([(7, [0, .2, .3, .65])], seconds=60)
+    [card] = house_cleanup.items(kitchen.store, kitchen.at)
+    assert card['id'] == record['id'] and card['cleanup_status'] == 'out'
+    assert card['visibility'] == 'last_seen'
     kitchen.hidden.clear()
     kitchen.wait(65)
     [after] = kitchen.items()

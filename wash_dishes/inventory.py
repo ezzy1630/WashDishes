@@ -427,7 +427,9 @@ class Inventory:
             current = texture(image, area["box"])
             same_shape = zone.previous is not None and zone.previous.shape == current.shape
             motion = same_shape and changed(zone.previous, current).mean() > MOTION_FRACTION
-            present = [p for p in people if in_area(p["box"], area["box"])]
+            spots = self._items_in(zone)
+            present = [p for p in people if in_area(p["box"], area["box"])
+                       or any(overlap(item["box"], p["box"]) > 0 for item in spots)]
             if present or (same_shape and moving(zone.previous, current)):
                 zone.calm_since = None
             elif zone.calm_since is None:
@@ -1033,7 +1035,8 @@ class Inventory:
             self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
         if item.get("obligation_id"):
             with self.store.lock, self.store.conn:
-                self.store._event(item["obligation_id"], "dish_picked_up", f"{item['kind'].title()} picked up from {zone.area['name']}", at=observed_at)
+                self.store._event(item["obligation_id"], "dish_picked_up", f"{item['kind'].title()} picked up from {zone.area['name']}",
+                                  {"area_role": zone.area["role"]}, at=observed_at)
 
     def _put_down(self, zone: Zone, detection: dict, observed_at: datetime, jpeg: bytes, image: Any = None,
                   *, source: dict | None = None) -> None:

@@ -76,7 +76,7 @@ test("site refuses missing/unknown pick states and contradictory identity fields
     { resident_id: null },
     { state: "tie" },
     { points: -1 },
-    { lead: 1.5 },
+    { lead: 1.25 },
     { needed_points: undefined },
     { needed_lead: -1 },
   ]) {
@@ -88,6 +88,13 @@ test("site refuses missing/unknown pick states and contradictory identity fields
     );
     assert.equal(data.pick.state, state);
   }
+});
+
+test("site accepts half-point scores and formats them as fractions", () => {
+  const pick = { ...chosen, points: 4.5, lead: 2.5 };
+  const board = week(payload(pick));
+  assert.deepEqual(board.pick, pick);
+  assert.match(pickCopy(board).detail, /4½ points, 2½ ahead/);
 });
 
 test("site consumes excluded verdict history and allows operator attribution", () => {

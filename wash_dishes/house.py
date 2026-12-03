@@ -666,13 +666,21 @@ class House:
         visits.sort(key=lambda v: -v['answerability'] if v['answerability'] >= 2 else 0)
         return visits
 
+    def review_members(self, group, aliases) -> list[int]:
+        excluded = {row[0] for row in self.store.conn.execute('''SELECT obligation_id
+            FROM house_verdicts WHERE verdict='not_dish'
+            AND obligation_id IN (SELECT value FROM json_each(?))''', (json.dumps(group['dish_ids']),))}
+        return [oid for oid in group['dish_ids'] if oid not in aliases and oid not in excluded]
+
     def visit_for_dish(self, oid: int) -> dict | None:
         visits = house_visits.catalog(self.store)
         aliases = house_visits.duplicate_map(self.store, visits)
         canonical = aliases.get(oid, oid)
         for group in visits:
             if canonical in group['dish_ids']:
-                return group | {'dish_ids': [i for i in group['dish_ids'] if i not in aliases]}
+                members = self.review_members(group, aliases)
+                if canonical in members:
+                    return group | {'dish_ids': members}
         if oid in aliases:
             return {'id': f'dish-{canonical}', 'dish_ids': [canonical]}
         return None
@@ -750,9 +758,9 @@ class House:
         aliases = house_visits.duplicate_map(self.store, visits)
         for group in visits:
             if group['id'] == visit_id:
-                members = [oid for oid in group['dish_ids'] if oid not in aliases]
+                members = self.review_members(group, aliases)
                 if not members:
-                    raise HTTPException(409, 'This visit contains only duplicates. Review the original visit.')
+                    raise HTTPException(409, 'This visit has no dishes left to review.')
                 return group | {'dish_ids': members}
         if self.store.conn.execute("SELECT 1 FROM arrival_visits WHERE id=?", (visit_id,)).fetchone() or any(
                 (group := house_visits.metadata(dict(row))) and group['id'] == visit_id
@@ -959,6 +967,9 @@ class House:
                 updated = store.obligation(oid)
                 updated['due_at'] = updated['followup_at']
                 updated['human_named'] = item['human_named'] or bool(updated['named_at'])
+                if league.report_resident_id(updated) is not None:
+                    score_input = eligible | {key: updated[key] for key in ('resident_id', 'cleaner_id', 'resolved_at')}
+                    updated['graded_points'] = league.graded_points(score_input, league.rules(store), now=now)
                 proof = evidence_claims.proof_records(store, [oid]).get(str(oid))
                 return self.dish(updated, store.residents(), league.rules(store), actor=actor, closed=False,
                                  evidence=self.evidence_for([oid]), proof=proof, live_proof=proof)
@@ -1372,7 +1383,9 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
         return house_cleanup.report(house.store, oid, resident['id'])
 
     @router.post('/api/dishes/{oid}/verdict')
-    def skip_split_item(oid: int, body: Verdict, resident=Depends(house.resident)):
+    def dish_verdict(oid: int, body: Verdict, resident=Depends(house.resident)):
+        if body.verdict == 'not_dish' and body.of_visit_id is None:
+            return house_cleanup.not_dish(house.store, oid, resident['id'])
         if body.verdict != 'cant_tell' or body.of_visit_id is not None:
             raise HTTPException(400, 'Only an individual skip is available here.')
         with house.store.lock:

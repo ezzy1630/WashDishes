@@ -1,5 +1,9 @@
 import { date } from "../ui.js";
 /** @typedef {import('../types.js').Week} Week */
+/** @param {number} value */
+export function pointNumber(value) {
+  return Number.isInteger(value) ? String(value) : `${Math.floor(value) || ""}½`;
+}
 /** @param {string} stamp @param {string} timezone */
 function calendarDay(stamp, timezone) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(stamp)) return stamp;
@@ -38,7 +42,7 @@ export function dutyReason(data) {
 export function pickCopy(data) {
   const { pick, rules, week } = data;
   const closed = week.closed;
-  const points = (/** @type {number} */ n) => `${n} ${n === 1 ? "point" : "points"}`;
+  const points = (/** @type {number} */ n) => `${pointNumber(n)} ${n === 1 ? "point" : "points"}`;
   const bar = `It takes ${points(rules.min_points)} and a ${rules.min_lead}-point lead.`;
   switch (pick.state) {
     case "disabled":
@@ -46,7 +50,7 @@ export function pickCopy(data) {
     case "pick":
       return {
         title: closed ? `${pick.name} was picked` : `${pick.name}’s on track for next week`,
-        detail: `${points(pick.points)}, ${pick.lead} ahead of second place.`,
+        detail: `${points(pick.points)}, ${pointNumber(pick.lead)} ahead of second place.`,
       };
     case "tie":
       return {
@@ -56,12 +60,12 @@ export function pickCopy(data) {
     case "too_close":
       return {
         title: closed ? "Too close to pick anyone" : "Too close to call",
-        detail: `${points(pick.points)}, but only ${pick.lead} ahead. It takes a ${rules.min_lead}-point lead.`,
+        detail: `${points(pick.points)}, but only ${pointNumber(pick.lead)} ahead. It takes a ${rules.min_lead}-point lead.`,
       };
     default:
       return {
         title: closed ? "No one was picked" : "No one’s on track for next week",
-        detail: `${pick.points ? `Top score is ${pick.points}.` : "No one has points yet."} ${bar}`,
+        detail: `${pick.points ? `Top score is ${pointNumber(pick.points)}.` : "No one has points yet."} ${bar}`,
       };
   }
 }

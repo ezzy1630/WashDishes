@@ -11,6 +11,7 @@ import {
 import { watchFootage } from "./footage.js";
 import { caseDishes, claimPanels, claimsFor, disclosure, rowParts, write } from "./claims.js";
 import { previewCollage } from "./proof.js";
+import { pointNumber } from "./league-copy.js";
 /** @typedef {import("../types.js").Week} Week */
 /** @typedef {import("../types.js").Visit} Visit */
 /** @typedef {import("../types.js").ScreenContext} ScreenContext */
@@ -116,7 +117,7 @@ export function record(dish, settle, context) {
   const lead = leadPicture(dish, data);
   const claims = claimsFor(dish, data).length;
   const proofs = caseDishes(dish, data).filter((item) => item.verified_proof);
-  const points = `${dish.points} ${dish.points === 1 ? "pt" : "pts"}`;
+  const points = `${pointNumber(dish.points)} ${dish.points === 1 ? "pt" : "pts"}`;
 
   const title = h("div", { class: "row-text" },
     h("h3", { class: "row-label record-title" }, dish.title),

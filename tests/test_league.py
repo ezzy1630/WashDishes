@@ -184,6 +184,7 @@ def test_week_close_grace_freezes_scores_rules_names_pick_and_carries_duty(store
     sunday = datetime(2025, 11, 2, 21, tzinfo=ZoneInfo('America/Los_Angeles'))
     league.close_weeks(store, now=sunday)
     item = late_record(store, at=sunday, owner=resident['id'])
+    store.record_seen(item['id'], sunday + timedelta(hours=6))
     week = league.week_bounds('2025-10-27')
     closes = parse_stamp(week['closes_at'])
     assert not league.result(store, week['start'], now=closes - timedelta(seconds=1))['week']['closed']
@@ -277,12 +278,12 @@ def test_pick_exposes_shortfalls_and_a_name_free_reason(first, second, enabled, 
     assert (chosen['resident_id'] is not None) == (state == 'pick')
 
 
-def test_tie_needs_one_point_of_lead_even_when_minimum_lead_is_zero():
+def test_tie_needs_half_a_point_of_lead_even_when_minimum_lead_is_zero():
     settings = league.DEFAULT_RULES | {'min_lead': 0}
     rows = league.standings([dish(quantity=4), dish(2, quantity=4)], PEOPLE, settings)
     chosen = league.pick(rows, settings)
-    assert chosen['state'] == 'tie' and chosen['needed_lead'] == 1
-    assert chosen['reason'] == 'Tied for first · needs a 1-point lead'
+    assert chosen['state'] == 'tie' and chosen['needed_lead'] == .5
+    assert chosen['reason'] == 'Tied for first · needs a ½-point lead'
 
 
 def test_legacy_closed_pick_is_projected_from_frozen_totals_without_rewriting_snapshot(store):
@@ -303,3 +304,41 @@ def test_legacy_closed_pick_is_projected_from_frozen_totals_without_rewriting_sn
     assert chosen['state'] == 'pick' and chosen['points'] == 6 and chosen['needed_points'] == 0
     assert chosen['reason'] == '6 points · 6 ahead'
     assert store.conn.execute('SELECT snapshot FROM league_weeks WHERE start=?', (prior,)).fetchone()[0] == saved
+
+
+@pytest.mark.parametrize('washed_hours,reporter,seen_hours,expected', [
+    (2, 1, 1, 0),
+    (3, 1, 2.5, .5),
+    (3, 2, 2.5, 1),
+    (6, 1, 4, 1),
+    (None, None, 5.99, 0),
+    (None, None, 6, 1),
+    (3, 1, 6, 1),
+])
+def test_grading_uses_actual_washing_and_observed_presence(washed_hours, reporter, seen_hours, expected):
+    at = datetime(2026, 12, 2, 10, tzinfo=ZoneInfo('America/Los_Angeles'))
+    record = dish(created_at=stamp(at), due_at=stamp(at + timedelta(hours=2)),
+                  last_seen_at=stamp(at + timedelta(hours=seen_hours)), reported_by=reporter,
+                  reported_at=stamp(at + timedelta(hours=washed_hours)) if washed_hours is not None else None)
+    assert league.graded_points(record, league.DEFAULT_RULES, now=at + timedelta(hours=7)) == expected
+
+
+def test_overnight_full_weight_before_six_hours():
+    at = datetime(2026, 12, 2, 2, tzinfo=ZoneInfo('America/Los_Angeles'))
+    morning = stamp(at + timedelta(hours=4))
+    record = dish(kind='pan', created_at=stamp(at), due_at=stamp(at + timedelta(hours=2)),
+                  last_seen_at=morning)
+    assert league.graded_points(record, league.DEFAULT_RULES, now=parse_stamp(morning)) == 2
+
+
+@pytest.mark.parametrize('score, runner_up, state, shortfall', [
+    (3.5, 1, 'below_minimum', .5),
+    (4, 2.5, 'too_close', .5),
+    (4.5, 2.5, 'pick', 0),
+])
+def test_half_points_can_change_a_pick(score, runner_up, state, shortfall):
+    rows = [league.Standing(resident_id=p['id'], name=p['name'], points=n, dishes=3)
+            for p, n in zip(PEOPLE, [score, runner_up])]
+    result = league.pick(rows, league.DEFAULT_RULES)
+    assert result['state'] == state
+    assert max(result['needed_points'], result['needed_lead']) == shortfall

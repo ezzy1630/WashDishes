@@ -37,6 +37,7 @@ def filmstrip(title: str, when: datetime, kinds: list[str], *, arrival_seen: boo
 
 def seed(app) -> dict:
     from wash_dishes import league
+    from wash_dishes.store import stamp
 
     store, media = app.state.store, app.state.media
     if store.residents():
@@ -68,7 +69,16 @@ def seed(app) -> dict:
             media.save_snapshot(oid, jpeg(f"{visit_id}: {kind}"), "Dish left unattended", at=when)
             media.save_snapshot(oid, jpeg(f"{visit_id}: {kind} still out"),
                                 "Matching dish still visible after the deadline", at=when + timedelta(minutes=2))
-            store.record_seen(oid, when + timedelta(minutes=2))
+            full_at = when + timedelta(hours=6)
+            if full_at <= now:
+                store.record_seen(oid, full_at)
+            else:
+                # Before Monday has six hours of footage, a late wash by a
+                # different housemate supplies the same full-weight fixture.
+                store.record_seen(oid, when + timedelta(minutes=2))
+                with store.conn:
+                    store.conn.execute('INSERT INTO house_cleanup_reports VALUES(?,?,?)',
+                                       (oid, residents['leo'], stamp(when + timedelta(minutes=3))))
             if index == 0:
                 store.set_suggestion(oid, residents["theo"], 0.95, {"face": 0.95})
         evidence_id = f"e2efilmstrip{index + 1}"
@@ -91,7 +101,6 @@ def seed(app) -> dict:
     # Exercise the real display gate: 40 independent HUMAN fixture labels across days.
     # Archive the synthetic calibration dishes so they cannot affect league scores/dashboard totals.
     from wash_dishes.identity_fit import refit
-    from wash_dishes.store import stamp
 
     for i in range(40):
         captured = now - timedelta(days=8) + timedelta(hours=i * 2)

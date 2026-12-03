@@ -60,7 +60,7 @@ Dispute = {state: "open"|"upheld"|"overturned", by: Person|null,
            note: string, at: UTC_ISO, settled_by: Person|null}
 Dish = {
   id: integer, kind: string, title: string, location: string,
-  out_since: UTC_ISO, due_at: UTC_ISO, gone_at: UTC_ISO|null, points: integer,
+  out_since: UTC_ISO, due_at: UTC_ISO, gone_at: UTC_ISO|null, points: half_point,
   resident: Person|null, named_by: Person|null, named_at: UTC_ISO|null,
   dispute: Dispute|null, filmstrip_url: URL|null, photo_url: URL|null,
   filmstrip_width: integer|null, filmstrip_height: integer|null,
@@ -72,7 +72,7 @@ Visit = {
   id: string, dish_ids: [integer], alias_ids: [integer],
   aliases: [Dish & {duplicate_of: integer}], arrival_seen: boolean,
   evidence: "strong"|"fair"|"weak", reason: string|null, title: string, area: string, at: UTC_ISO,
-  points: integer, filmstrip_url: URL|null, photo_url: URL|null,
+  points: half_point, filmstrip_url: URL|null, photo_url: URL|null,
   filmstrip_width: integer|null, filmstrip_height: integer|null,
   photo_width: integer|null, photo_height: integer|null,
   resident: Person|null, named_by: Person|null, named_at: UTC_ISO|null,
@@ -85,10 +85,10 @@ WeekResponse = {
          closed: boolean, timezone: IANA_ZONE},
   rules: {enabled: boolean, weights: {pan: integer, pot: integer, default: integer},
           min_points: integer, min_lead: integer},
-  standings: [{resident_id: integer, name: string, points: integer, dishes: integer}],
+  standings: [{resident_id: integer, name: string, points: half_point, dishes: integer}],
   pick: {resident_id: integer|null, name: string|null,
          state: "pick"|"too_close"|"below_minimum"|"disabled"|"tie",
-         points: integer, lead: integer, needed_points: integer, needed_lead: integer,
+         points: half_point, lead: half_point, needed_points: half_point, needed_lead: half_point,
          reason: string},
   on_duty: {resident_id: integer, name: string, since: UTC_ISO, why: string}|null,
   dishes: [Dish], visits: [Visit], unnamed_count: integer, unreviewed_count: integer,
@@ -141,7 +141,7 @@ for a tie or empty standings). Both remain available when duty is disabled.
 `needed_points` and `needed_lead` are **additional** score/lead still required,
 never negative; both are zero when disabled. The additional points for a clear
 pick, if nobody else scores, are `max(needed_points, needed_lead)`. A tied leader
-needs at least one point of lead even when `min_lead=0`.
+needs at least a half-point lead even when `min_lead=0`.
 
 State priority is disabled, below minimum (including no named points), tie,
 too close, then pick. Only `state="pick"` has a non-null resident ID and name.
@@ -165,7 +165,18 @@ than removal. No finished proof picture is required. Eligibility is a review que
 only a human naming/confirmation (including operator manual records) scores.
 Automatic camera names and guesses score zero and remain available for review.
 Unnamed dishes remain after removal.
-Defaults: pan/pot 2, other 1, times quantity; pick needs 4 points and a lead of 2,
+Points are JSON numbers in half-point increments, such as `0.5` or `3.5`. Default
+full weights are 2 per pan or pot and 1 per other dish. A wash by the deadline
+scores zero. A late wash by the named resident scores half weight if it happens
+before six hours out and before the next 6 a.m. in the house timezone. A late
+wash by another resident scores full weight. A dish still observed out at either
+cutoff also scores full weight. A late dish stays reviewable while the score
+awaits evidence of a wash or continued presence. An active “I Washed It” report
+identifies the person who washed it. A camera sighting at least 30 minutes after
+the report invalidates it for scoring. Closed weeks keep their recorded points
+and duty decisions.
+
+The pick needs 4 points and a lead of 2 by default,
 with no tie. A qualifying close assigns next week's duty; no pick retains duty.
 Off clears duty; reenabling does not resurrect it. An override holds until the next
 qualifying close. A minute worker and request-time catch-up close weeks.
@@ -565,9 +576,15 @@ origin aligned with public configuration.
 | Compare two sightings | `GET /dishes/{id}/sightings.jpg` | An open cleanup card can include two `sightings` at the same location. The JPEG marks the observed dish in both original snapshots and labels their capture times. The later capture meets the recorded follow-up time. A case with unknown deposit time keeps a null cleanup deadline. These observations carry no attribution or points. |
 | Share the sightings | Same authenticated JPEG | The resident can attach the two photos through the device share sheet or download the JPEG. The image itself says that use and washing are unconfirmed. |
 | Flag an incorrect sighting | `POST /dishes/{id}/sightings/feedback` | Send the later photo’s `evidence_id`. If the photo changed, reopen the sightings. An independent resident’s flag records one answer about the marked object. Someone involved in the case can request independent review. Repeated flags from one resident count once. |
-| Report washing | `POST /dishes/{id}/washed` | An empty object records a self-report. Independent evidence of removal updates its verification status. |
+| Report washing | `POST /dishes/{id}/washed` | An empty object moves the item to Recently cleared as `reported_washed`. A matching sighting at least 30 minutes later returns it to Left out as `still_here` and permits a new report. |
+| Remove a non-dish | `POST /dishes/{id}/verdict` | `{"verdict":"not_dish"}` removes the exact current Left out item for everyone and records the resident’s verdict for learning. |
 | Investigate a dish | `POST /investigations` | Send the paused frame’s Unix timestamp as `at` and normalized `[left,top,width,height]` as `box`. Poll the returned `poll_url` with the same account. Results distinguish possible sightings, short tracks, ambiguous links and recording gaps. |
 | Teach from a case | `POST /visits/{id}/learning-prompt` | After skipping or correcting a case, request a question with an empty object. Report display to `/learning/{qid}/displayed` with `visit_id` after its images load. Answer through `/learning/{qid}/answer` with `visit_id` and `answer`. |
+
+A settled view of the spot empty plus at least an hour since the last sighting
+can move a dish to Recently cleared as `verified_removed` (Put away). A visibility
+gap alone supplies no removal evidence. Sink and basin items stay open when their
+last seen spot is empty. A resident can still report washing them.
 
 The operator Learning page reports feedback offers, displays, answers, consensus and scheduled job results. Its 30-day medians measure completed dish disputes and reported washes with a known arrival time. Confirmed removal has its own count and median. A closed week's decisions and scores stay frozen.
 

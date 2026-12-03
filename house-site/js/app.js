@@ -760,9 +760,17 @@ const gestures = attachGestures(root, {
   refresh,
   openDish: (id) => navigate(`/dish?id=${encodeURIComponent(id)}`),
   canWash: (id) => !state.offline && Boolean(state.data?.cleanup_items.some(
-    (item) => String(item.id) === id && item.cleanup_status === "out",
+    (item) => String(item.id) === id && ["out", "still_here"].includes(item.cleanup_status),
   )),
   idle: () => { if (renderOwed && !busy()) render(); },
+});
+window.addEventListener("offline", () => {
+  if (page() === "dish") render();
+});
+window.addEventListener("online", () => {
+  if (page() !== "dish") return;
+  render();
+  void refresh();
 });
 window.addEventListener("popstate", (event) => {
   stopFootage();
