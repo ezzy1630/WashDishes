@@ -137,6 +137,11 @@ def items(store, now, oid=None):
             continue
         elif reported_at and (oid is not None or row['due_at'] >= stamp(beginning) or reported_at >= stamp(beginning)):
             status = 'reported_washed'
+        elif (oid is None and not sink and not context and not refuted and last_seen < now - EMPTY_FOR
+              and row['latest_movement'] in ('dish_picked_up', 'dish_not_seen', 'dish_continuity_uncertain')):
+            # The camera lost this dish over an hour ago without seeing its spot empty. Keep it off
+            # Left out (it still counts for points) rather than listing it forever as unconfirmed.
+            continue
         elif (active and (not context or context['role'] in ('dirty', 'sink'))
               or clear_at and clear_at > now or oid is not None and row['last_seen_at'] and row['last_seen_at'] >= recent):
             status = 'still_here' if refuted else 'out'
