@@ -434,7 +434,7 @@ def test_worker_review_surfaces_without_arrival_in_deadline_week(house_client, m
         assert c.get(endpoint).status_code == 404
 
 
-def test_evidence_first_feed_and_explicit_guess_share_the_same_gate(house_client, monkeypatch):  # noqa: F811
+def test_arrival_only_case_has_no_suggestion_even_with_calibrated_identity(house_client, monkeypatch):  # noqa: F811
     c, store = house_client, house_client.app.state.store
     item = late(c)
     stored_visit(c, [item], visit_id='guess-case')
@@ -447,8 +447,6 @@ def test_evidence_first_feed_and_explicit_guess_share_the_same_gate(house_client
     assert evidence['guess'] is None
     url = '/house/api/visits/guess-case/guess'
     assert c.get(url, headers={'Authorization': ''}).status_code == 401
-    assert c.get(url).json()['guess']['resident_id'] == c.people[1]['id']
-    monkeypatch.setattr(store, 'identity_display_gate', lambda: {'active': False})
     assert c.get(url).json() == {'guess': None}
 
 

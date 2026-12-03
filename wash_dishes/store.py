@@ -1323,12 +1323,12 @@ class Store:
                          enrolled_faces: dict[int, list[list[float]]] | None = None, limit: int = 2000,
                          exclude_obligation: int | None = None, before: datetime | None = None,
                          exclude_day: str | None = None, weights: dict[str, float] | None = None,
-                         exclude_obligations: list[int] | None = None) -> tuple[int | None, float | None, float | None, dict]:
+                         exclude_obligations: list[int] | None = None, confirmed_before: datetime | None = None) -> tuple[int | None, float | None, float | None, dict]:
         """Return a discriminating visual match, ranking diagnostics and its supported basis."""
         weights = self.identity_weights() if weights is None else weights
         features = self.cue_features(cues, at=at or utcnow(), context=context, enrolled_faces=enrolled_faces,
                                     limit=limit, exclude_obligation=exclude_obligation, before=before, exclude_day=exclude_day,
-                                    exclude_obligations=exclude_obligations)
+                                    exclude_obligations=exclude_obligations, confirmed_before=confirmed_before)
         resident, evidence, margin, seen = identity_prediction(features, weights)
         if resident is not None and "outfit_today" in seen:
             reference = self._outfit_reference(resident, cues["outfit"], at or utcnow(), exclude_obligation, before)
@@ -1339,7 +1339,7 @@ class Store:
     def cue_features(self, cues: dict[str, list[float]], *, at: datetime, context: str | None = None,
                      enrolled_faces: dict[int, list[list[float]]] | None = None, limit: int = 2000,
                      exclude_obligation: int | None = None, before: datetime | None = None,
-                     exclude_day: str | None = None, exclude_obligations: list[int] | None = None) -> list[tuple[int, dict[str, float], dict[str, float]]]:
+                     exclude_day: str | None = None, exclude_obligations: list[int] | None = None, confirmed_before: datetime | None = None) -> list[tuple[int, dict[str, float], dict[str, float]]]:
         """How strongly each cue points at each housemate, before weighting: (resident, features, similarities).
 
         Face and head carry across days. An outfit is strong evidence only against sightings from the
@@ -1353,6 +1353,7 @@ class Store:
             day = date.fromisoformat(exclude_day)
             day_start = stamp(datetime.combine(day, datetime.min.time(), tz))
             day_end = stamp(datetime.combine(day + timedelta(days=1), datetime.min.time(), tz))
+        confirmed = stamp(confirmed_before) if confirmed_before else None
         with self.lock:
             rows = self.conn.execute("""SELECT s.resident_id who, s.cue, s.context, s.created_at, s.embedding
                 FROM person_samples s JOIN residents r ON r.id=s.resident_id JOIN obligations o ON o.id=s.obligation_id
@@ -1362,8 +1363,11 @@ class Store:
                 AND (? IS NULL OR s.obligation_id IS NOT ?) AND (? IS NULL OR s.created_at<?)
                 AND (? IS NULL OR s.created_at<? OR s.created_at>=?)
                 AND s.obligation_id NOT IN (SELECT value FROM json_each(?))
+                AND (? IS NULL OR coalesce(o.named_at, (SELECT max(created_at) FROM events
+                      WHERE obligation_id=s.obligation_id AND event IN ('confirm','reassign','person_identified')))<?)
                 ORDER BY s.id DESC LIMIT ?""", (exclude_obligation, exclude_obligation, stamp(before) if before else None,
-                                               stamp(before) if before else None, day_start, day_start, day_end, json.dumps(exclude_obligations or []), limit)).fetchall()
+                                               stamp(before) if before else None, day_start, day_start, day_end, json.dumps(exclude_obligations or []),
+                                               confirmed, confirmed, limit)).fetchall()
         samples: dict[int, list] = {}
         for row in rows:
             samples.setdefault(row["who"], []).append(row)

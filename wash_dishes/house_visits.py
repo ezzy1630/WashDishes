@@ -154,8 +154,7 @@ def title(dishes: list[dict]) -> str:
     return text[:1].upper() + text[1:]
 
 
-def serialize(group: dict, raw: dict[int, dict], dishes: dict[int, dict], *, guess: dict | None,
-              filmstrip_url: str | None) -> dict:
+def serialize(group: dict, raw: dict[int, dict], dishes: dict[int, dict], *, filmstrip_url: str | None) -> dict:
     members = [dishes[oid] for oid in group['dish_ids']]
     first = members[0]
     def common(key):
@@ -176,5 +175,5 @@ def serialize(group: dict, raw: dict[int, dict], dishes: dict[int, dict], *, gue
             'filmstrip_url': filmstrip_url, 'photo_url': first['photo_url'],
             **{key: first[key] for key in ('filmstrip_width', 'filmstrip_height', 'photo_width', 'photo_height') if key in first},
             'resident': common('resident'), 'named_by': common('named_by'), 'named_at': common('named_at'),
-            'guess': None if split else guess, 'dispute': common('dispute'),
+            'guess': None, 'dispute': common('dispute'),
             **{key: complete and not split and all(d[key] for d in members) for key in ('can_name', 'can_dispute', 'can_settle')}}

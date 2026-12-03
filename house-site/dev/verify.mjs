@@ -100,8 +100,12 @@ async function navigation(page, label) {
   await tabNamed(page, tab).click();
   await page.locator("#main h1").waitFor();
 }
+async function openNamePicker(page) {
+  await page.getByRole("button", { name: "I recognize who used it" })
+    .or(page.getByRole("button", { name: "Someone else", exact: true })).click();
+}
 async function nameResident(page, name) {
-  await page.getByRole("button", { name: "I recognize who used it" }).click();
+  await openNamePicker(page);
   await page.getByRole("dialog").getByRole("button", { name, exact: true }).click();
 }
 async function signOutVia(page) {
@@ -224,8 +228,8 @@ async function captureImages(page, name, size, theme) {
   const filename = `${output}/screenshots/${name}-${size}-${theme}.png`;
   await page.screenshot({
     path: filename,
-    fullPage: name !== "filmstrip-zoom" && !name.startsWith("gestures-"),
-    animations: name.startsWith("gestures-") ? "disabled" : "allow",
+    fullPage: !["filmstrip-zoom", "naming-suggestion-sheet"].includes(name) && !name.startsWith("gestures-"),
+    animations: name.startsWith("gestures-") || name === "naming-suggestion-sheet" ? "disabled" : "allow",
   });
   shots.push(filename);
 }
@@ -694,8 +698,8 @@ try {
         "arrival grid fills at least the evidence content width",
       );
 
-      // Every housemate is offered, alphabetically, in the sheet I Recognize Who Used It opens.
-      await page.getByRole("button", { name: "I recognize who used it" }).click();
+      // The alternative to confirming still offers every housemate alphabetically.
+      await page.getByRole("button", { name: "Someone else", exact: true }).click();
       await page.getByRole("dialog").locator(".row-label").first().waitFor();
       const offered = await page.getByRole("dialog").locator(".row-label").allTextContents();
       await page.keyboard.press("Escape");
@@ -715,10 +719,16 @@ try {
           "Wren",
         ],
       );
-      assert.equal(await page.locator(".camera-guess").getByText("Wren", { exact: true }).count(), 0);
-      await page.getByText("Show Camera Suggestion", { exact: true }).click();
-      await page.locator(".camera-guess").getByText("Wren", { exact: true }).waitFor();
-      await page.getByText("Show Camera Suggestion", { exact: true }).click();
+      await page.getByRole("button", { name: /^Open use photo from / }).first().click();
+      const suggestionSheet = page.getByRole("dialog", { name: "Looks like Wren" });
+      await suggestionSheet.locator("img").first().evaluate((img) => img.decode());
+      await capture(page, "naming-suggestion-sheet", size, theme);
+      await context.setOffline(true);
+      assert(await suggestionSheet.getByRole("button", { name: "Confirm", exact: true }).isDisabled());
+      assert(await suggestionSheet.getByRole("button", { name: "Someone else", exact: true }).isDisabled());
+      await context.setOffline(false);
+      await page.keyboard.press("Escape");
+      await suggestionSheet.waitFor({ state: "hidden" });
       async function assertImageRatios() {
         const sizes = await page
           .locator(".naming .photo img")
@@ -918,9 +928,10 @@ try {
       );
       assert.equal(before.visits[0].resident, null);
       assert.equal(before.unnamed_count, 3);
-      await page.getByText("Show Camera Suggestion", { exact: true }).click();
-      await page.locator(".camera-guess").getByText("Wren", { exact: true }).waitFor();
-      await nameResident(page, "Wren");
+      await page.getByRole("heading", { name: "Looks like Wren", exact: true }).waitFor();
+      const write = page.waitForRequest((request) => request.url().endsWith("/visits/visit-101/name") && request.method() === "POST");
+      await page.getByRole("button", { name: "Confirm", exact: true }).click();
+      assert.deepEqual((await write).postDataJSON(), { resident_id: 2, basis: "evidence", suggestion_id: 1 });
       await page.locator('article[data-dish-id="visit-103"]').waitFor();
       await page.locator(".answer-receipt").waitFor({ state: "hidden" });
       const after = await page.evaluate(() =>

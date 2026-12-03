@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from wash_dishes import house_auth, league
 from wash_dishes.app import create_app
 from wash_dishes.config import Config
-from wash_dishes.store import stamp, utcnow
+from wash_dishes.store import parse_stamp, stamp, utcnow
 
 
 @pytest.fixture
@@ -1244,18 +1244,86 @@ def test_backfilled_story_can_display_on_closed_week_without_rewriting_frozen_sc
     assert store.conn.execute('SELECT snapshot FROM league_weeks WHERE start=?',(start,)).fetchone()[0]==frozen
 
 
-def test_story_does_not_reuse_identity_guess_from_different_arrival_photos(house_client,monkeypatch):
-    from wash_dishes import house_visits
+@pytest.mark.parametrize('agrees', [True, False])
+def test_reviewed_use_suggestion_counts_only_after_a_normal_human_name(house_client, monkeypatch, agrees):
+    from scripts.house_e2e.seed import use_proof
+    from wash_dishes import house_presence, house_suggestions
+
     client, store = house_client, house_client.app.state.store
     item = late(client)
-    stored_visit(client,[item],visit_id='old-arrival-identity')
-    monkeypatch.setattr(store,'identity_display_gate',lambda:{'active':True,'threshold':.5})
-    monkeypatch.setattr(house_visits,'identity_capture',lambda *a:{
-        'identity':{'cues':{}},'created_at':stamp(),'obligation_id':item['id']})
-    monkeypatch.setattr(store,'suggest_identity',lambda *a,**kw:(client.people[1]['id'],.99,[],{'basis':'Appearance'}))
-    assert client.get('/house/api/week').json()['visits'][0]['guess']['resident_id']==client.people[1]['id']
-    store.add_evidence(item['id'],'different-story','different-story.jpg','filmstrip','dish story')
-    assert client.get('/house/api/week').json()['visits'][0]['guess'] is None
+    oid = item['id']
+    when = parse_stamp(item['created_at'])
+    with store.conn:
+        store.conn.execute('UPDATE obligations SET due_at=? WHERE id=?', (stamp(when + timedelta(minutes=1)), oid))
+    use_proof(store, oid, when, [1, 0, 0], pictures=True)
+    known = store.create_obligation(None, [{'kind': 'cup', 'quantity': 1}], candidate=True, at=when-timedelta(days=1))
+    store.add_person_sample(known['id'], [1, 0, 0], at=when-timedelta(days=1), cue='head')
+    store.action(known['id'], 'confirm', resident_id=client.people[1]['id'], now=when-timedelta(hours=20))
+    path = f'/house/api/visits/dish-{oid}'
+    assert client.get(path + '/guess').json() == {'guess': None}
+
+    # The production scorer and proof media still run against the normal API.
+    (store.root / house_suggestions.REPORT).write_text(json.dumps({
+        'policy': house_suggestions.POLICY, 'active': True, 'threshold': 2, 'at': stamp(),
+        'held_out': {'precision': .9},
+    }))
+    monkeypatch.setattr(house_presence, 'moments', lambda *_: {'moments': [
+        {'start': when.timestamp() - 20, 'end': when.timestamp() - 5},
+    ]})
+    guess = client.get(path + '/guess').json()['guess']
+    assert guess['resident_id'] == client.people[1]['id']
+    assert guess['score'] >= 2 and guess['confidence'] == .9
+    assert guess['evidence'][0]['earlier_activity_at'] == when.timestamp() - 10
+    image = urlsplit(guess['evidence'][0]['image_url'])
+    assert client.get(f'{image.path}?{image.query}').status_code == 200
+    assert client.get(path + '/guess').json()['guess']['suggestion_id'] == guess['suggestion_id']
+    assert store.obligation(oid)['resident_id'] is None
+    assert not any(r['points'] for r in client.get('/house/api/week').json()['standings'])
+    assert client.get('/api/league/naming-suggestions').status_code == 401
+    operator(client)
+    assert client.get('/api/league/naming-suggestions').json()['last_14_days']['agreement'] is None
+
+    selected = client.people[1 if agrees else 2]['id']
+    response = client.post(path + '/name', json={'resident_id': selected, 'basis': 'evidence',
+                                                 'suggestion_id': guess['suggestion_id']})
+    assert response.status_code == 200, response.text
+    assert response.json()['resident']['id'] == selected
+    assert response.json()['named_by']['id'] == client.people[0]['id']
+    assert client.get(path + '/guess').json() == {'guess': None}
+    assert client.get('/api/league/naming-suggestions').json()['last_14_days'] == {
+        'offered_cases': 1, 'answered_cases': 1, 'confirmed': int(agrees),
+        'changed': int(not agrees), 'agreement': float(agrees),
+    }
+
+    as_person(client, 1 if agrees else 2)
+    assert client.post(path + '/dispute', json={'note': 'Wrong person'}).is_success
+    as_person(client, 2 if agrees else 1)
+    assert client.post(path + '/settle', json={'decision': 'not_them'}).is_success
+    as_person(client, 0)
+    renewed = client.get(path + '/guess').json()['guess']
+    assert renewed['suggestion_id'] != guess['suggestion_id']
+
+
+def test_replay_cannot_use_a_name_confirmed_after_the_visit(house_client):
+    from scripts.house_e2e.seed import use_proof
+    from wash_dishes import house_suggestions
+
+    store = house_client.app.state.store
+    at = utcnow() - timedelta(days=2)
+    store.set_settings({'deadline_minutes': 1})
+    sample = store.create_obligation(None, [{'kind': 'cup', 'quantity': 1}], candidate=True, at=at-timedelta(days=1))
+    store.add_person_sample(sample['id'], [1, 0, 0], at=at-timedelta(days=1), cue='head')
+    store.action(sample['id'], 'confirm', resident_id=house_client.people[1]['id'], now=at+timedelta(hours=2))
+    dish = store.create_obligation(None, [{'kind': 'cup', 'quantity': 1}], source='camera', candidate=True, at=at)
+    use_proof(store, dish['id'], at, [1, 0, 0])
+    store.action(dish['id'], 'confirm', resident_id=house_client.people[1]['id'], now=at+timedelta(hours=1))
+    ids = [dish['id']]
+    proofs = house_suggestions.proof_rows(store, ids)
+    assert house_suggestions.candidate(store, ids, proofs)
+    evaluation = house_suggestions.evaluate(store)
+    assert evaluation['held_out']['cases'] == 1
+    assert evaluation['candidate_cases'] == 0
+    assert not evaluation['active']
 
 
 def test_empty_week_distinguishes_camera_pause_from_healthy_coverage(house_client, monkeypatch):

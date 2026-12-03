@@ -1,5 +1,5 @@
 import { correctionLink, caseFeedback } from "./help.js";
-import { attribution, cameraSuggestion, priorPresence } from "./attribution.js";
+import { attribution, priorPresence } from "./attribution.js";
 import { caseDishes, caseFor, casePath, claimPanels, disclosure, linkRow, reviewCases, rowParts, write } from "./claims.js";
 import { verifiedProof } from "./proof.js";
 import {
@@ -357,7 +357,8 @@ export function namePage(context) {
     : visit.arrival_seen ? null : "The camera missed the dish being put down. Use firsthand knowledge if you saw it happen.";
   const note = proof
     ? (visit.dish_ids.length > 1 ? `These use photos show the ${proof.title.toLowerCase()} only.` : "")
-    : [arrivalNote, visit.reason || !arrivalNote ? "Use is unverified. Name someone only if you saw what happened." : "Use is unverified."]
+    : visit.can_suggest ? "" : [arrivalNote,
+        visit.reason || !arrivalNote ? "Use is unverified. Name someone only if you saw what happened." : "Use is unverified."]
       .filter(Boolean).join(" ");
   const skip = () => void mutate(visit, "verdict", { verdict: "cant_tell" }, "Skipped");
   const naming = attribution(visit, data, context).filter(Boolean);
@@ -429,7 +430,6 @@ export function namePage(context) {
             ? disclosure("See the Later Photo", () => photo(visit.photo_url, `${visit.title}, later`,
                 false, true, mediaSize(visit, false)), { leading: "calendar", tile: "gray", className: "later-photo" })
             : null,
-          offTarget ? cameraSuggestion(visit) : null,
         ]),
         visit.item_id === null ? correctionLink(context, visit) : null,
       ),

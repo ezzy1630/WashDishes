@@ -279,6 +279,17 @@ function guess(value) {
     resident_id: id(g.resident_id),
     name: personName(g.name),
     basis: string(g.basis),
+    suggestion_id: nullable(g.suggestion_id, number),
+    confidence: nullable(g.confidence, number),
+    evidence: g.evidence == null ? [] : array(g.evidence, (value) => {
+      const frame = object(value);
+      return {
+        dish_id: id(frame.dish_id),
+        image_url: string(frame.image_url),
+        at: string(frame.at),
+        earlier_activity_at: nullable(frame.earlier_activity_at, number),
+      };
+    }),
   };
 }
 /** @param {unknown} value */
@@ -308,6 +319,7 @@ export function visit(value) {
     named_by: nullable(v.named_by, resident),
     named_at: nullable(v.named_at, string),
     guess: nullable(v.guess, guess),
+    can_suggest: v.can_suggest === undefined ? false : boolean(v.can_suggest),
     verdict: nullable(v.verdict, verdict),
     dispute: nullable(v.dispute, dispute),
     can_name: boolean(v.can_name),

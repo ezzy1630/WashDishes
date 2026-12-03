@@ -152,7 +152,7 @@ def teach_gallery(store, people, count=40):
 
 
 @pytest.mark.parametrize('surface', ['house', 'operator'])
-def test_visit_guess_is_hidden_until_independent_day_out_checks_earn_it(house_client, monkeypatch, surface):
+def test_calibrated_arrival_identity_does_not_suggest_a_dish_user(house_client, monkeypatch, surface):
     client, store = house_client, house_client.app.state.store
     item, visit, _, _, _ = arrival(client, monkeypatch)
     path = '/house/api/week' if surface == 'house' else '/api/league/week'
@@ -171,14 +171,10 @@ def test_visit_guess_is_hidden_until_independent_day_out_checks_earn_it(house_cl
     capture['cues'] = {'head': [1, 0, 0]}
     with store.conn:
         store.conn.execute('UPDATE evidence SET capture=? WHERE id=?', (json.dumps(capture), eid))
-    guess = displayed()
-    assert guess['resident_id'] == client.people[0]['id']
-    assert store.obligation(item['id'])['resident_id'] is None
-    assert not any(r['points'] for r in client.get(path).json()['standings'])  # gallery is outside this week
-    # Removing one human label invalidates calibration immediately, before nightly retraining.
-    oid = store.conn.execute('SELECT obligation_id FROM person_samples WHERE resident_id IS NOT NULL LIMIT 1').fetchone()[0]
-    store.action(oid, 'dispute')
     assert displayed() is None
+    assert client.get(f"/house/api/visits/{visit['visit_id']}/guess").json() == {'guess': None}
+    assert store.obligation(item['id'])['resident_id'] is None
+    assert not any(r['points'] for r in client.get(path).json()['standings'])
 
 
 @pytest.mark.parametrize('verdict', ['not_dish', 'clean', 'duplicate', 'cant_tell'])

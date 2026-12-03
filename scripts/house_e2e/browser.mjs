@@ -584,20 +584,19 @@ async function card(page, visit) {
 async function nameVisit(actor, visit, name, guess = false) {
   await openNaming(actor.page);
   const item = await card(actor.page, visit);
-  // Names live in the sheet that I Recognize Who Used It opens.
   const button = actor.page.getByRole('dialog').getByRole('button', { name, exact: true });
   assert(!await button.isVisible(), 'Review must start with evidence before naming');
   if (guess) {
-    const revealed = actor.page.waitForResponse(r => new URL(r.url()).pathname === `/house/api/visits/${visit.id}/guess`);
-    await item.getByText('Show Camera Suggestion', { exact: true }).click();
-    assert((await revealed).ok(), 'Suggestion must load on request');
-    await item.locator('.camera-guess').getByText(name, { exact: true }).waitFor();
-    await screenshot(actor.page, 'camera-suggestion-revealed-before-independent-naming');
+    await item.getByRole('heading', { name: `Looks like ${name}`, exact: true }).waitFor();
+    await screenshot(actor.page, 'camera-suggestion-before-confirmation');
+  } else {
+    await item.getByRole('button', { name: 'I recognize who used it' })
+      .or(item.getByRole('button', { name: 'Someone else', exact: true })).click();
   }
-  await item.getByRole('button', { name: 'I recognize who used it' }).click();
   const response = actor.page.waitForResponse(r => r.url().endsWith(`/house/api/visits/${visit.id}/name`) && r.request().method() === 'POST');
   const refreshed = actor.page.waitForResponse(r => new URL(r.url()).pathname === '/house/api/week' && r.request().method() === 'GET');
-  await button.click();
+  if (guess) await item.getByRole('button', { name: 'Confirm', exact: true }).click();
+  else await button.click();
   const saved = await response;
   assert(saved.ok(), `UI naming failed: ${saved.status()} ${await saved.text()}`);
   const updated = await saved.json();
@@ -608,6 +607,7 @@ async function nameVisit(actor, visit, name, guess = false) {
   const body = saved.request().postDataJSON();
   assert.equal(Number(body.resident_id), cfg.fixture.residents[name.toLowerCase()]);
   assert(['firsthand', 'evidence'].includes(body.basis), 'A naming decision carries a basis');
+  if (guess) assert(body.suggestion_id && body.basis === 'evidence');
   assert((await refreshed).ok(), 'Name must refresh the real week');
   await actor.page.locator(`article.naming[data-dish-id="${visit.id}"]`).waitFor({ state: 'detached' });
   await screenshot(actor.page, `named-${visit.id}-${name.toLowerCase()}${guess ? '-camera-guess' : ''}`);
@@ -848,7 +848,7 @@ async function journey() {
   const pot = findVisit(state, 2);
   assert.equal(multi.points, 4);
   assert.equal(single.points, 1);
-  assert.equal(residentId(multi.guess), cfg.fixture.residents.theo, 'Camera guess Theo required');
+  assert.equal(multi.guess, null, 'Bulk week data must keep the offer scoped to the open naming case');
   assert(multi.filmstrip_url, 'Shared arrival filmstrip URL missing');
   // Real verdict response -> production parser -> refreshed review history.
   await openNaming(wren.page);

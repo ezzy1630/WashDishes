@@ -1,11 +1,33 @@
 import { getDishPresence, getVisitGuess } from "../api.js";
-import { avatar, closeSheet, group, h, imageURL, openSheet, row, segmented, when } from "../ui.js";
-import { caseDishes, disclosure, write } from "./claims.js";
+import { avatar, button, closeSheet, group, h, imageURL, openSheet, row, segmented, when } from "../ui.js";
+import { caseDishes, write } from "./claims.js";
 
 /** @typedef {import("../types.js").Visit} Visit */
 /** @typedef {import("../types.js").Week} Week */
 /** @typedef {import("../types.js").ScreenContext} ScreenContext */
 /** @typedef {import("../types.js").NamingBasis} NamingBasis */
+/** @typedef {NonNullable<Awaited<ReturnType<typeof getVisitGuess>>>} Suggestion */
+
+/** @type {WeakMap<HTMLButtonElement, () => void>} */
+const namingControls = new WeakMap();
+for (const event of ["online", "offline"]) {
+  window.addEventListener(event, () => {
+    for (const control of document.querySelectorAll("button[data-naming-write]")) {
+      if (control instanceof HTMLButtonElement) namingControls.get(control)?.();
+    }
+  });
+}
+
+/** @param {HTMLButtonElement} control @param {ScreenContext} context @param {()=>boolean} [unavailable] */
+function namingWrite(control, context, unavailable = () => false) {
+  const sync = () => {
+    control.disabled = context.state.offline || !navigator.onLine || unavailable();
+  };
+  control.dataset.namingWrite = "";
+  namingControls.set(control, sync);
+  sync();
+  return control;
+}
 
 /**
  * Show the same earlier activity wherever a resident reviews this dish.
@@ -70,8 +92,8 @@ function basisSelect(hasProof) {
   return h("select", {}, ...bases(hasProof).map((o) => h("option", { value: o.value }, o.label)));
 }
 
-/** Pick a housemate from a list; the answer is saved as soon as a name is tapped. @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {boolean} hasProof */
-function namePeople(visit, data, context, hasProof) {
+/** Pick a housemate from a list; the answer is saved as soon as a name is tapped. @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {boolean} hasProof @param {number|null} [suggestionId] */
+function namePeople(visit, data, context, hasProof, suggestionId) {
   const people = [...data.standings].sort((a, b) => a.name.localeCompare(b.name));
   const choices = bases(hasProof);
   let how = choices[0].value;
@@ -92,9 +114,13 @@ function namePeople(visit, data, context, hasProof) {
       ...people.map((person) => {
         const choice = write(context, row({ label: person.name, chevron: false, run: () => {
           closeSheet();
-          void context.mutate(visit, "name", { resident_id: person.resident_id, basis: how }, `Named ${person.name}`);
+          void context.mutate(visit, "name", {
+            resident_id: person.resident_id, basis: how,
+            ...(suggestionId ? { suggestion_id: suggestionId } : {}),
+          }, `Named ${person.name}`);
         } }));
         choice.classList.add("person-row");
+        if (suggestionId && choice instanceof HTMLButtonElement) namingWrite(choice, context);
         choice.prepend(avatar(person.name));
         return choice;
       })),
@@ -148,37 +174,100 @@ function split(visit, data, context) {
   ));
 }
 
+/** @param {Visit} visit @param {Week} data */
+function hasUsePhotos(visit, data) {
+  const dishes = caseDishes(visit, data);
+  return visit.dish_ids.every((id) => dishes.some((dish) => dish.id === id && dish.verified_proof));
+}
+
+/** @param {Visit} visit @param {ScreenContext} context */
+async function loadSuggestion(visit, context) {
+  if (context.state.offline || !navigator.onLine || visit.item_id !== null || !visit.can_suggest) return null;
+  const suggestion = await getVisitGuess(visit.id, context.state.selected).catch(() => null);
+  if (!suggestion?.suggestion_id || !suggestion.evidence.length
+      || suggestion.evidence.some((frame) => !imageURL(frame.image_url))) return null;
+  return suggestion;
+}
+
+/**
+ * @param {Visit} visit @param {Week} data @param {ScreenContext} context
+ * @param {Suggestion} suggestion @param {boolean} hasProof @param {boolean} [sheet]
+ */
+function suggestionCard(visit, data, context, suggestion, hasProof, sheet = false) {
+  let failedPhoto = false;
+  const confirm = namingWrite(button("Confirm", () => {
+    if (context.state.offline || !navigator.onLine) return;
+    if (sheet) closeSheet();
+    void context.mutate(visit, "name", {
+      resident_id: suggestion.resident_id, basis: "evidence", suggestion_id: suggestion.suggestion_id,
+    }, `Named ${suggestion.name}`);
+  }, "primary"), context, () => failedPhoto);
+  const other = namingWrite(button("Someone else", () => {
+    if (context.state.offline || !navigator.onLine) return;
+    if (sheet) closeSheet();
+    namePeople(visit, data, context, hasProof, suggestion.suggestion_id);
+  }, "quiet"), context);
+  const images = suggestion.evidence.map((frame) => {
+    const dish = caseDishes(visit, data).find((d) => d.id === frame.dish_id);
+    const time = when(frame.at, data.week.timezone);
+    const img = h("img", { src: imageURL(frame.image_url), alt: `Reviewed use photo: ${dish?.title || "Dish"}`,
+      width: 120, height: 80, referrerpolicy: "no-referrer" });
+    img.addEventListener("error", () => {
+      failedPhoto = true;
+      confirm.disabled = true;
+      img.replaceWith(h("span", { class: "help" }, "Photo unavailable"));
+    });
+    const query = new URLSearchParams({ at: String(frame.earlier_activity_at), from: "name",
+      case: String(visit.id), dish: String(frame.dish_id) });
+    if (context.state.selected) query.set("start", context.state.selected);
+    const preview = sheet ? img : h("button", {
+      type: "button", class: "suggestion-preview", "aria-label": `Open use photo from ${time}`,
+      onclick: () => openSheet(`Looks like ${suggestion.name}`, suggestionCard(visit, data, context, suggestion, hasProof, true)),
+    }, img);
+    const watch = context.link(`/footage?${query}`, { class: "quiet" }, `Watch · ${time}`);
+    if (sheet) watch.addEventListener("click", closeSheet, { capture: true });
+    return h("figure", {}, preview, h("figcaption", {}, frame.earlier_activity_at == null ? time : watch));
+  });
+  return h("section", { class: "naming-suggestion", "aria-label": `Looks like ${suggestion.name}` },
+    sheet ? null : h("h3", {}, `Looks like ${suggestion.name}`),
+    h("p", {}, suggestion.basis),
+    h("div", { class: "naming-suggestion-evidence" }, ...images),
+    h("div", { class: "naming-suggestion-actions" }, confirm, other));
+}
+
+/** Opens the same suggestion and name picker from a dish action.
+ * @param {Visit} visit @param {Week} data @param {ScreenContext} context */
+export async function openNamingSuggestion(visit, data, context) {
+  if (!visit.can_name || context.state.offline || !navigator.onLine) return;
+  const anchor = document.activeElement;
+  const hasProof = hasUsePhotos(visit, data);
+  const suggestion = await loadSuggestion(visit, context);
+  if (context.state.offline || !anchor?.isConnected || document.activeElement !== anchor) return;
+  if (suggestion) {
+    openSheet(`Looks like ${suggestion.name}`, suggestionCard(visit, data, context, suggestion, hasProof, true));
+  } else {
+    namePeople(visit, data, context, hasProof);
+  }
+}
+
 /** The answer rows that name someone. @param {Visit} visit @param {Week} data @param {ScreenContext} context */
 export function attribution(visit, data, context) {
-  const dishes = caseDishes(visit, data);
-  const hasProof = visit.dish_ids.every((id) => dishes.some((dish) => dish.id === id && dish.verified_proof));
+  const hasProof = hasUsePhotos(visit, data);
+  const fallback = visit.can_name ? write(context, row({
+    label: "I Recognize Who Used It", leading: "person", tile: "blue",
+    run: () => namePeople(visit, data, context, hasProof),
+  })) : null;
+  if (fallback) {
+    void loadSuggestion(visit, context).then((suggestion) => {
+      if (!suggestion || !fallback.isConnected || context.state.offline
+          || document.activeElement === fallback || document.querySelector("dialog[open]")) return;
+      fallback.replaceWith(suggestionCard(visit, data, context, suggestion, hasProof));
+    });
+  }
   return [
-    visit.can_name
-      ? write(context, row({ label: "I Recognize Who Used It", leading: "person", tile: "blue",
-          run: () => namePeople(visit, data, context, hasProof) }))
-      : null,
+    fallback,
     (visit.can_split ?? visit.dish_ids.length > 1)
       ? write(context, row({ label: "Only Some of These", leading: "dish", tile: "indigo", run: () => split(visit, data, context) }))
       : null,
   ];
-}
-
-/** What the camera would guess, shown only when asked so it can't anchor the answer. @param {Visit} visit */
-export function cameraSuggestion(visit) {
-  const status = h("p", { class: "camera-guess-result", role: "status" });
-  let requested = false;
-  const box = disclosure("Show Camera Suggestion", () => status, { leading: "spark", tile: "gray", className: "camera-guess" });
-  box.addEventListener("toggle", async () => {
-    if (!box.open || requested) return;
-    requested = true;
-    status.textContent = "Checking…";
-    try {
-      const guess = visit.guess || await getVisitGuess(visit.id);
-      status.replaceChildren(...(guess ? [h("strong", {}, guess.name), ` · ${guess.basis}`] : ["There’s no camera suggestion for this visit."]));
-    } catch {
-      requested = false;
-      status.textContent = "Couldn’t get the camera suggestion. Close and reopen to try again.";
-    }
-  });
-  return box;
 }

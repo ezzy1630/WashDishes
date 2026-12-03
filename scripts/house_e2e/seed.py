@@ -1,6 +1,7 @@
 """Synthetic, repeatable store fixture; no cameras, private DBs or household images."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from io import BytesIO
 from zoneinfo import ZoneInfo
@@ -33,6 +34,23 @@ def filmstrip(title: str, when: datetime, kinds: list[str], *, arrival_seen: boo
     picture = render(item, frames, boxes=boxes, already_at=when.timestamp() if not arrival_seen else None)
     return picture, {'frames': [{k: v for k, v in f.items() if k != 'jpeg'} for f in frames],
                      'window': {'arrival_recorded': arrival_seen, 'before': when.timestamp(), 'after': (when + timedelta(seconds=50)).timestamp()}}
+
+
+def use_proof(store, oid, when, vector, *, pictures=False):
+    at = when.timestamp()
+    box = [.2, .2, .3, .4]
+    times = [at - 30, at - 10]
+    data = {'before_at': at - 120, 'using_at': times, 'late_at': at + 120, 'late_box': box,
+            'review': {'passed': True, 'scores': {'linked': 2}},
+            'use_identity': [{'at': t, 'cues': {'head': vector}} for t in times]}
+    if pictures:
+        folder = store.root / 'proofs' / str(oid)
+        folder.mkdir(parents=True)
+        for panel in ('before', 'using1', 'using2', 'late'):
+            (folder / f'{panel}.jpg').write_bytes(jpeg(f'Dish {oid}: {panel}'))
+    with store.conn:
+        store.conn.execute("INSERT INTO proofs VALUES(?,'ready',?,?)",
+                           (oid, when.isoformat(), json.dumps(data)))
 
 
 def seed(app) -> dict:
@@ -80,7 +98,7 @@ def seed(app) -> dict:
                     store.conn.execute('INSERT INTO house_cleanup_reports VALUES(?,?,?)',
                                        (oid, residents['leo'], stamp(when + timedelta(minutes=3))))
             if index == 0:
-                store.set_suggestion(oid, residents["theo"], 0.95, {"face": 0.95})
+                use_proof(store, oid, when, [1, 0, 0], pictures=True)
         evidence_id = f"e2efilmstrip{index + 1}"
         filename = evidence_id + ".jpg"
         picture, capture = filmstrip(visit_id, when, kinds, arrival_seen=index != 1)
@@ -98,21 +116,30 @@ def seed(app) -> dict:
                            capture=capture | {"visit_id": visit_id, "obligation_ids": ids})
         visits.append({"id": visit_id, "dish_ids": ids, "points": sum(2 if k in ("pot", "pan") else 1 for k in kinds),
                        "evidence_id": evidence_id, "closed": index == 3})
-    # Exercise the real display gate: 40 independent HUMAN fixture labels across days.
-    # Archive the synthetic calibration dishes so they cannot affect league scores/dashboard totals.
-    from wash_dishes.identity_fit import refit
+    # Separate older appearance labels, threshold selection and more recent holdout visits.
+    from wash_dishes.house_suggestions import refresh
 
-    for i in range(40):
-        captured = now - timedelta(days=8) + timedelta(hours=i * 2)
+    for index, name in enumerate(("theo", "milo")):
+        captured = now - timedelta(days=12)
         item = store.create_obligation(None, [{'kind': 'cup', 'quantity': 1}], candidate=True, at=captured)
-        vector = [1, 0, i / 10000] if i % 2 == 0 else [0, 1, i / 10000]
+        vector = [1, 0, 0] if index == 0 else [0, 1, 0]
         store.add_person_sample(item['id'], vector, at=captured, cue='head')
-        store.action(item['id'], 'confirm', resident_id=residents['theo' if i % 2 == 0 else 'milo'], now=captured + timedelta(minutes=1))
+        store.action(item['id'], 'confirm', resident_id=residents[name], now=captured + timedelta(minutes=1))
         with store.conn:
             store.conn.execute('UPDATE obligations SET archived_at=? WHERE id=?', (stamp(now), item['id']))
-    calibration = refit(store)
-    if calibration['display_gate']['checked'] != 40 or not store.identity_display_gate()['active']:
-        raise RuntimeError('Synthetic fixture failed the real day-excluded identity display gate')
+    for day in range(3):
+        for index in range(12):
+            captured = (monday - timedelta(days=5-day)).replace(hour=10) + timedelta(minutes=20*index)
+            vector = [1, 0, 0] if index % 2 == 0 else [0, 1, 0]
+            item = store.create_obligation(None, [{"kind": "cup", "quantity": 1}], source="camera",
+                                           candidate=True, at=captured)
+            use_proof(store, item['id'], captured, vector)
+            store.action(item['id'], 'confirm', resident_id=residents['theo' if index % 2 == 0 else 'milo'],
+                         now=captured + timedelta(minutes=5))
+            with store.conn:
+                store.conn.execute('UPDATE obligations SET archived_at=? WHERE id=?', (stamp(now), item['id']))
+    if not refresh(store)['active']:
+        raise RuntimeError('Synthetic use cases did not earn the chronological naming gate')
     from wash_dishes import learning
     evidence = store.conn.execute("SELECT id,obligation_id FROM evidence WHERE kind='snapshot' ORDER BY created_at DESC LIMIT 1").fetchone()
     with store.conn:
