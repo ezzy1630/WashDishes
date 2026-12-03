@@ -16,16 +16,18 @@ from zoneinfo import ZoneInfo
 import numpy as np
 
 from .config import monitoring_areas
-from .inventory import rests_in
+from .inventory import area_for, rests_in
 from .store import Store
-from .verifier import DishVerifier, context_crop
+from .verifier import PRODUCE_WORDS, DishVerifier, context_crop
 from .vision import box_iou
 
 POSITIVE = ("plate", "bowl", "cup", "mug", "drinking glass", "cooking pot", "frying pan", "fork", "knife", "spoon")
 # Detector kinds and second-look labels. The detector called #917's frying pan a bowl.
 COOKWARE = ("pan", "pot", "cooking pot", "frying pan")
 STOVE_WORDS = ("stove", "hob", "cooktop", "burner")
-NEGATIVE = ("soda can", "bottle", "jar", "plastic food container", "spice container", "cardboard box", "towel", "sponge", "cutting board")
+MOVED_COOKWARE = "a pan or pot set down off the stove was likely moved there after cooking; who cooked with it isn't shown"
+NEGATIVE = ("soda can", "bottle", "jar", "plastic food container", "spice container", "cardboard box",
+            "towel", "sponge", "cutting board", *PRODUCE_WORDS)
 
 
 @dataclass(frozen=True)
@@ -151,10 +153,11 @@ def _body(person: list) -> list:
 class ProofChecker:
     def __init__(self, detect: Callable, verifier: DishVerifier, negatives: Callable,
                  store: Store | None = None, *, thresholds: Thresholds = Thresholds(),
-                 drying_areas: Callable | None = None):
+                 drying_areas: Callable | None = None, follow_moves: bool = False):
         self.detect, self.verifier, self.negatives = detect, verifier, negatives
         self.store, self.thresholds = store, thresholds
         self.drying_areas = drying_areas
+        self.follow_moves = follow_moves
 
     def embedding(self, jpeg: bytes, box: list) -> list[float]:
         return self.verifier.features(_image(jpeg), box).tolist()
@@ -189,6 +192,19 @@ class ProofChecker:
         with self.store.lock:
             row = self.store.conn.execute("SELECT dishes FROM obligations WHERE id=?", (obligation_id,)).fetchone()
         return [d["kind"] for d in json.loads(row["dishes"])] if row else []
+
+    def _observed_move(self, obligation_id, found, box, areas):
+        destination = area_for(box, areas)
+        if self.store is None or destination is None:
+            return False
+        with self.store.lock:
+            return self.store.conn.execute("""
+                SELECT 1 FROM events
+                WHERE obligation_id=? AND event='dish_moved' AND unixepoch(created_at) BETWEEN ? AND ?
+                AND json_extract(data,'$.to.id')=? AND json_extract(data,'$.from.id')<>?
+                LIMIT 1
+                """, (obligation_id, found["before"]["at"] - 2, found["left"]["at"] + 45,
+                      destination["id"], destination["id"])).fetchone() is not None
 
     def __call__(self, obligation_id: int, found: dict, late_jpeg: bytes, box: list, late_box: list | None) -> dict | str:
         result = self.evaluate(obligation_id, found, late_jpeg, box, late_box)
@@ -270,9 +286,12 @@ class ProofChecker:
         # Judged after the arrival checks: at a moment the dish was already there, a pan look
         # (#901's bowl read as a frying pan once) must not stop the search for its real arrival.
         cookware = negative.get("looks_like") in COOKWARE or any(k in COOKWARE for k in self._kinds(obligation_id))
-        if cookware and not any(rests_in(box, a) for a in areas
-                                if any(w in f"{a.get('id', '')} {a.get('name', '')}".lower() for w in STOVE_WORDS)):
-            reasons.append("a pan or pot set down off the stove was likely moved there after cooking; who cooked with it isn't shown")
+        moved = cookware and not any(rests_in(box, a) for a in areas
+                                     if any(w in f"{a.get('id', '')} {a.get('name', '')}".lower() for w in STOVE_WORDS))
+        if not moved and self.follow_moves:
+            moved = self._observed_move(obligation_id, found, box, areas)
+        if moved and not self.follow_moves:
+            reasons.append(MOVED_COOKWARE)
 
         choices = []
         hidden_frames = 0
@@ -319,13 +338,15 @@ class ProofChecker:
             reason = "dish already there in the before picture" if "dish already there in the before picture" in reasons else reasons[0]
             return {"status": "rejected", "reason": reason, "checks": checks}
         result = {"checks": checks, "putting": putting}
+        if moved:
+            result["moved_arrival"] = True
         if busy:
             result.update(status="waiting", reason="someone is still at the dish; waiting for a clear later picture")
         return result
 
 
 def make_check(engine, verifier: DishVerifier, store: Store, *, lock, thresholds: Thresholds = Thresholds(),
-               drying_areas: Callable | None = None) -> ProofChecker:
+               drying_areas: Callable | None = None, follow_moves: bool = False) -> ProofChecker:
     """Use runtime.lock for detector serialization; CLIP's existing embedder owns its own lock.
 
     No analyze(), face models, tracker updates, or second CLIP instance. A focused detector pass
@@ -369,4 +390,5 @@ def make_check(engine, verifier: DishVerifier, store: Store, *, lock, thresholds
     def areas():
         return [*monitoring_areas(store.settings()), *(drying_areas() if drying_areas else [])]
 
-    return ProofChecker(detect, verifier, negatives, store, thresholds=thresholds, drying_areas=areas)
+    return ProofChecker(detect, verifier, negatives, store, thresholds=thresholds, drying_areas=areas,
+                        follow_moves=follow_moves)

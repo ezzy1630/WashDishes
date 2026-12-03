@@ -43,8 +43,10 @@ MIN_EXAMPLES = 60
 MIN_AUC = 0.7
 FOLDS = 5
 DISH_WORDS = ('plate', 'bowl', 'cup', 'mug', 'drinking glass', 'cooking pot', 'frying pan', 'fork', 'knife', 'spoon', 'cookware lid')
+PRODUCE_WORDS = ('lemon', 'lime', 'orange fruit', 'apple', 'onion', 'piece of fruit', 'round vegetable')
 NON_DISH_WORDS = ('soda can', 'capped bottle', 'jar', 'plastic food container', 'kitchen scale',
-                  'empty stove burner', 'empty sink basin', 'spice container', 'cardboard box', 'towel', 'sponge', 'cutting board')
+                  'empty stove burner', 'empty sink basin', 'spice container', 'cardboard box', 'towel',
+                  'sponge', 'cutting board', *PRODUCE_WORDS)
 # Same conservative margin used by the proof checker; this is a veto, not a dirty-state classifier.
 NEGATIVE_MARGIN = .05
 log = logging.getLogger(__name__)

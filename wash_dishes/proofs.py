@@ -285,7 +285,7 @@ class Proofs:
                 # Inventory may have moved the same obligation meanwhile. Its old pictures
                 # still use the original box; only the fresh late photo uses the new one.
                 box = saved["box"]
-                trace = {k: saved[k] for k in ("method", "left_behind") if k in saved}
+                trace = {k: saved[k] for k in ("method", "left_behind", "arrival_anchor_at") if k in saved}
             except (OSError, KeyError):
                 found = None
         deadline = time.monotonic() + TRACE_SECONDS
@@ -303,6 +303,8 @@ class Proofs:
                                  earlier_than=earlier_than, deadline=deadline)
                     if isinstance(found, dict):
                         trace = {"method": found.get("method"), "left_behind": found.get("putting_action") == "left it behind"}
+                        if "arrival_anchor_at" in found:
+                            trace["arrival_anchor_at"] = found["arrival_anchor_at"]
                 if not isinstance(found, dict):
                     checked = found or "no put-down found"
                     break
@@ -366,7 +368,9 @@ class Proofs:
         waiting = checked.get("status") == "waiting"
         person_box = found["putting"].get("person_box")
         args = (oid, found["putting"]["jpeg"], box, datetime.fromtimestamp(found["putting"]["at"], utc.utc))
-        if identify is not None and identify_selected is None and not waiting and self.finished == 'ready':
+        moved = checked.get("moved_arrival", False) or saved.get("moved_arrival", False)
+        finished = "review" if moved else self.finished
+        if identify is not None and identify_selected is None and not waiting and finished == 'ready':
             identified = identify(*args)
             if identified is None:
                 self._save(oid, "untraced", {"reason": "nobody near the dish in the put-down picture"})
@@ -378,10 +382,12 @@ class Proofs:
         (folder / "late.jpg").write_bytes(late_jpeg)
         data = {"box": box, "person_box": person_box, "late_box": late_box, "checks": checked.get("checks", {}),
                 **{f"{k}_at": found[k]["at"] for k in ("before", "putting", "left")}, "late_at": late_at, **trace}
+        if moved:
+            data["moved_arrival"] = True
         if waiting:
             data.update(reason=checked["reason"], retry_at=stamp(now + RETRY))
-        self._save(oid, "waiting" if waiting else self.finished, data)
-        if identify_selected is not None and not waiting and self.finished == 'ready':
+        self._save(oid, "waiting" if waiting else finished, data)
+        if identify_selected is not None and not waiting and finished == 'ready':
             # Identity is optional to a checked proof. If describing someone fails, keep the
             # valid unnamed pictures; the prediction must observe their actual ready state.
             identified = identify_selected(*args, person_box=person_box)
@@ -390,7 +396,7 @@ class Proofs:
                 shutil.rmtree(folder, ignore_errors=True)
             elif person_box is None:
                 data["person_box"] = identified
-                self._save(oid, self.finished, data)
+                self._save(oid, finished, data)
         return oid
 
     # Seen lately and not picked up since. A dish picked up and not seen since is gone from the counter:

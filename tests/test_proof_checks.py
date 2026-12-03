@@ -118,6 +118,32 @@ def test_a_pan_is_proof_only_where_it_was_put_on_to_cook(checker):
     assert isinstance(run(check), dict)
 
 
+def test_a_checked_cookware_move_is_only_a_proposal_for_use_review(checker):
+    check, _, _ = checker
+    check.follow_moves = True
+    check.negatives = lambda _: {"label": "soda can", "margin": -.1, "looks_like": "frying pan"}
+    assert run(check)["moved_arrival"] is True
+    assert run(check, found=FOUND | {"before": {"at": 10, "jpeg": LEFT}}) == "dish already there in the before picture"
+    check.negatives = lambda _: {"label": "lemon", "margin": .07, "looks_like": "frying pan"}
+    assert run(check) == "looks more like a lemon than a dish"
+
+
+def test_a_recorded_cross_surface_move_of_a_cup_also_requires_use_review(checker, store):
+    from datetime import datetime, timezone
+
+    check, _, _ = checker
+    check.store = store
+    check.follow_moves = True
+    check.drying_areas = lambda: [{"id": "counter", "role": "dirty", "box": [.3, .3, .4, .4]}]
+    item = store.create_obligation(None, [{"kind": "cup", "quantity": 1}], candidate=True, source="vision", box=BOX)
+    assert run(check).get("moved_arrival") is None
+    with store.conn:
+        store._event(item["id"], "dish_moved", "Cup moved from island to counter",
+                     {"from": {"id": "island"}, "to": {"id": "counter"}},
+                     datetime.fromtimestamp(25, timezone.utc))
+    assert run(check)["moved_arrival"] is True
+
+
 def test_drying_area_outline_does_not_exclude_neighboring_sink(checker):
     check, _, _ = checker
     area = {"id": "mat", "role": "clean", "box": [.3, .3, .5, .5],

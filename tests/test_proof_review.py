@@ -133,6 +133,73 @@ def test_proof_worker_requires_same_user_and_item_after_handoff(store, media, on
         assert 'using_at' not in saved and not (proofs.dir / str(oid) / 'using1.jpg').exists()
 
 
+@pytest.mark.parametrize("case", ["one move", "two moves", "no source", "later reach", "later gap"])
+def test_moved_proof_only_names_the_source_user_with_continuous_evidence(store, media, monkeypatch, case):
+    from wash_dishes.proof_move import LATER_HANDLING, UNRESOLVED_MOVE, MoveOrigin
+    from wash_dishes import proof_review
+
+    store.set_settings({"deadline_minutes": 1})
+    now = utcnow()
+    start = int(now.timestamp()) - 200
+    late = now - timedelta(seconds=100)
+    oid = obligation(store, media, now - timedelta(minutes=4), late)
+    proofs = Proofs(store.root, store, media)
+    source_box = [.05, .58, .09, .08]
+    cook = [.05, .40, .065, .20]
+    after = {'at': start + 30, 'jpeg': snap(BOX), 'person_box': MOVER}
+    finder = lambda *_a, **_kw: {
+        'before': {'at': start + 26, 'jpeg': snap()},
+        'putting': after | {'at': start + 29}, 'left': after,
+    }
+    picked = []
+    proofs.run_once(finder, check=lambda *_: {"moved_arrival": True},
+                    identify_selected=lambda *_args, **_kwargs: picked.append(MOVER))
+    assert picked == []
+    assert proofs.items() == []
+    origin = MoveOrigin("stove", source_box, start + 21, start + 23, snap(source_box), start + 24)
+    intermediate = MoveOrigin("shelf", [.19, .75, .1, .1], start + 27, start + 28, snap(BOX), start + 30)
+    chain = [] if case == "no source" else [intermediate, origin] if case == "two moves" else [origin]
+    source_jpeg = origin.jpeg
+
+    def photos(_segments, times, *, deadline):
+        return {at: (at, source_jpeg) for at in times}
+
+    monkeypatch.setattr(proof_review, "recorded_photos", photos)
+    monkeypatch.setattr(proof_review, "retained_segments", lambda _: [(start - 10, late.timestamp() + 1, None)])
+    with Journal(store.root / 'journal.db') as journal:
+        for second in range(1, 101):
+            if case == "later gap" and 60 < second < 71:
+                continue
+            if second <= 21:
+                detections = [dish(source_box)]
+                if second > 2:
+                    detections.append(actor(cook, 1))
+            else:
+                detections = [dish()]
+                if case == "later reach" and second == 60:
+                    detections.append(actor(MOVER, 2))
+            journal.record(start + second, detections)
+        moments = footage_moments(journal, media.buffer)
+        assert review(store.root, store, FakeJudge(using=[]), moments) == []
+        judge = FakeJudge(using=[.99] * 21)
+        [verdict] = review(store.root, store, judge, moments, find_moved_origin=lambda *_: chain)
+    row = store.conn.execute('SELECT status,data FROM proofs WHERE obligation_id=?', (oid,)).fetchone()
+    data = json.loads(row['data'])
+    if case in ("one move", "two moves"):
+        assert row['status'] == 'ready'
+        assert data['using_boxes'] == [cook, cook]
+        assert data['using_dish_boxes'] == [source_box, source_box]
+        assert max(data['using_at']) < origin.pickup_at
+        assert data['before_at'] < min(data['using_at'])
+        assert data['before_box'] == source_box
+        assert (proofs.dir / str(oid) / 'before.jpg').read_bytes() == source_jpeg
+        assert len(verdict["move_chain"]) == len(chain)
+    else:
+        assert row['status'] == 'vetoed'
+        assert verdict['reason'] == (UNRESOLVED_MOVE if case == "no source" else LATER_HANDLING)
+        assert 'using_at' not in data
+
+
 def test_time_spread_reaches_the_late_part_of_a_long_crowded_visit():
     from wash_dishes.proof_checks import _crop, _image
     from wash_dishes.proof_review import MAX_FRAMES, _spread, judge_proof

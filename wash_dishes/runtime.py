@@ -136,7 +136,8 @@ class Runtime:
             if self.dish_verifier is None:
                 self.dish_verifier = DishVerifier(self.config.root)
             self.inventory.verify = store_hook(self.dish_verifier, self.store)
-            self.proofs.check = make_check(self.vision, self.dish_verifier, self.store, lock=self.lock)
+            self.proofs.check = make_check(self.vision, self.dish_verifier, self.store, lock=self.lock,
+                                           follow_moves=self.proofs.finished == "review")
         return self.vision
 
     def _clip_saved(self, obligation_id: int, label: str, evidence_id: str, path: Path) -> None:

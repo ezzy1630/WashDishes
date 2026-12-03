@@ -293,7 +293,7 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
         from .journal_replay import ProofJournal
         from .proof_motion import inspect_withheld, pending_motion
         from .proof_review import Judge, footage_moments, load_head, review
-        from .proof_transfer import review_transfers
+        from .proof_transfer import MaskTracker, review_transfers
         from .scheduled import observation_queue
         from .store import Store
         store = Store(config.root)
@@ -321,9 +321,23 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
                 result.append({'error': 'Missing personal review head; held proofs remain queued.'})
             model = Path(args.model_dir) if args.model_dir else config.root.parent / "vlm" / "qwen3.5-2b"
             if pending and head is not None:
+                find_moved_origin = None
+                if args.motion_model_dir:
+                    from .config import monitoring_areas
+                    from .proof_move import find_chain
+
+                    areas = monitoring_areas(store.settings())
+
+                    def find_moved_origin(data, before, left):
+                        if require_exclusive is not None:
+                            require_exclusive()
+                        tracker = MaskTracker(args.motion_model_dir, args.device)
+                        return find_chain(config.root / "buffer", journal, tracker, areas, data, before, left)
+
                 with Journal(config.root / "journal.db") as journal:
                     judge = Judge(model, head, device=args.device, require_exclusive=require_exclusive)
-                    result = review(config.root, store, judge, footage_moments(ProofJournal(journal), config.root / "buffer"))
+                    result = review(config.root, store, judge, footage_moments(ProofJournal(journal), config.root / "buffer"),
+                                    find_moved_origin=find_moved_origin)
                 del judge
             if motion_count and head is not None:
                 result.extend(inspect_withheld(store, args.motion_model_dir, model, args.device, require_exclusive=require_exclusive))

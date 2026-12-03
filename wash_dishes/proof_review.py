@@ -339,7 +339,7 @@ def _anchored(frame, data):
     if left is not None and (span is None or not span[0] - 1.25 <= left <= span[1] + 1.25):
         return False
     # An earlier candidate must also be the item seen after the deadline.
-    return data.get('method') not in ('earlier_clear_sighting', 'saved_inventory') or (span is not None and data['late_at'] <= span[1] + 1.25)
+    return data.get('method') not in ('earlier_clear_sighting', 'saved_inventory', 'moved_origin') or (span is not None and data['late_at'] <= span[1] + 1.25)
 
 
 def judge_proof(judge: Judge, data: dict, moments: Callable, *, reference: list | None = None) -> dict:
@@ -363,6 +363,8 @@ def judge_proof(judge: Judge, data: dict, moments: Callable, *, reference: list 
             skipped = len(proposals)
     else:
         frames = moments(box, start, end)
+    if "use_before" in data:
+        frames = [frame for frame in frames if frame["at"] < data["use_before"]]
     if not any(_anchored(frame, data) for frame in frames):
         scores = {"using": [], "frames": len(frames), "scored": 0, "clear": None, "linked": 0}
         if skipped:
@@ -413,7 +415,63 @@ def judge_proof(judge: Judge, data: dict, moments: Callable, *, reference: list 
             "passed": passed, "threshold": threshold, "uses": uses if passed else [], "reason": reason}
 
 
-def review(root: Path, store: Store, judge: Judge, moments: Callable) -> list[dict]:
+def judge_moved_proof(judge, data, moments, origins):
+    from .proof_checks import _crop, _image
+    from .proof_move import LATER_HANDLING, ORIGIN_LOOKBACK, UNRESOLVED_MOVE
+    from .putdown import JOURNAL_SAMPLE_GAP, _matches, _reach
+
+    def withhold(reason):
+        return {"passed": False, "uses": [], "scores": {}, "reason": reason}
+
+    if not origins:
+        return withhold(UNRESOLVED_MOVE)
+    intervals = [(data["left_at"], data["late_at"], data["box"])]
+    for index, origin in enumerate(origins):
+        if index:
+            downstream = origins[index - 1]
+            intervals.append((origin.arrived_at, downstream.at, downstream.box))
+        source = {"box": origin.box, "before_at": origin.at - ORIGIN_LOOKBACK, "left_at": origin.at,
+                  "late_at": origin.at, "use_before": origin.pickup_at - SPACING, "method": "moved_origin"}
+        reference = _crop(_image(origin.jpeg), origin.box)
+        verdict = judge_proof(judge, source, moments, reference=[reference])
+        if verdict["passed"] or verdict["scores"].get("clear"):
+            break
+    verdict["move_chain"] = [{"area": step.area, "box": step.box, "at": step.at, "pickup_at": step.pickup_at}
+                             for step in origins]
+    if not verdict["passed"]:
+        return verdict
+
+    # The source user cannot own the later dish if the footage leaves another
+    # use possible after the move. A reach is enough to abstain.
+    for start, end, box in intervals:
+        previous = start
+        for frame in moments.journal.frames(start, end):
+            if frame["at"] - previous > JOURNAL_SAMPLE_GAP or (
+                frame["at"] > start + 2 and any(d["kind"] == "person" and d["score"] >= .3
+                                                and _reach(box, d["box"]) <= REACH for d in frame["detections"])
+            ):
+                return verdict | withhold(LATER_HANDLING)
+            previous = frame["at"]
+        if end - previous > JOURNAL_SAMPLE_GAP or recording_gaps(moments.segments, start, end):
+            return verdict | withhold(LATER_HANDLING)
+
+    first = verdict["uses"][0]
+    earliest = max(first["item_span"][0], first["at"] - 60)
+    views = []
+    for frame in moments.journal.frames(earliest, first["at"] - 1):
+        dishes = [d["box"] for d in frame["detections"] if _matches(d, origin.box, None)]
+        nearby = any(d["kind"] == "person" and _reach(origin.box, d["box"]) <= REACH
+                     for d in frame["detections"])
+        if len(dishes) == 1 and not nearby:
+            views.append(frame["at"])
+    samples = recorded_photos(moments.segments, views[-8:], deadline=time.monotonic() + 15)
+    for at, jpeg in sorted(samples.values(), reverse=True):
+        if at < first["at"] and _same_view(_crop(_image(jpeg), origin.box), reference):
+            return verdict | {"source_before": {"at": at, "jpeg": jpeg, "box": origin.box}}
+    return verdict | withhold("no clear picture of the dish at its earlier spot before the observed use")
+
+
+def review(root: Path, store: Store, judge: Judge, moments: Callable, *, find_moved_origin=None) -> list[dict]:
     """Judge every proof waiting for review; pass it to 'ready' with its use pictures, or mark it 'vetoed'."""
     folder = Path(root) / "proofs"
     with store.lock:
@@ -421,17 +479,27 @@ def review(root: Path, store: Store, judge: Judge, moments: Callable) -> list[di
     results = []
     for row in rows:
         oid, data = row["obligation_id"], json.loads(row["data"])
+        if data.get("moved_arrival") and find_moved_origin is None:
+            continue
         try:
-            if not (folder / str(oid)).is_dir():
+            pictures = folder / str(oid)
+            if not pictures.is_dir():
                 raise OSError("the proof pictures are gone")
             from .proof_checks import _crop, _image
 
             try:
-                reference = [_crop(_image((folder / str(oid) / f'{stage}.jpg').read_bytes()), box)
-                             for stage, box in (('left', data['box']), ('late', data.get('late_box') or data['box']))]
+                left_jpeg = (pictures / "left.jpg").read_bytes()
+                reference = [_crop(_image(jpeg), box)
+                             for jpeg, box in ((left_jpeg, data['box']),
+                                               ((pictures / "late.jpg").read_bytes(), data.get('late_box') or data['box']))]
             except ValueError as error:
                 raise OSError('a saved proof picture is unreadable') from error
-            verdict = judge_proof(judge, data, moments, reference=reference)
+            if data.get("moved_arrival"):
+                original_before = pictures / "before-move.jpg"
+                before_jpeg = (original_before if original_before.is_file() else pictures / "before.jpg").read_bytes()
+                verdict = judge_moved_proof(judge, data, moments, find_moved_origin(data, before_jpeg, left_jpeg))
+            else:
+                verdict = judge_proof(judge, data, moments, reference=reference)
         except OSError as error:
             # Like the tracer: what cannot be read closes the proof, or it would pause analysis every hour.
             verdict = {"passed": False, "uses": [], "scores": {}, "reason": f"could not read the footage or pictures ({error})"}
@@ -441,6 +509,7 @@ def review(root: Path, store: Store, judge: Judge, moments: Callable) -> list[di
             results.append({"id": oid, "error": str(error)})
             continue
         uses = verdict.pop("uses")
+        source_before = verdict.pop("source_before", None)
         status = "ready" if uses else "vetoed"
         if uses:
             required = evidence_claims.personal_deadline(store, oid, uses[-1]["at"])
@@ -454,6 +523,8 @@ def review(root: Path, store: Store, judge: Judge, moments: Callable) -> list[di
             data.update(using_at=[f["at"] for f in uses], using_boxes=[f["person_box"] for f in uses],
                         using_dish_boxes=[f.get("dish_box", data["box"]) for f in uses],
                         person_box=uses[-1]["person_box"])
+            if source_before:
+                data.update(before_at=source_before["at"], before_box=source_before["box"])
         else:
             data["reason"] = verdict["reason"]
         with store.lock, store.conn:
@@ -462,6 +533,9 @@ def review(root: Path, store: Store, judge: Judge, moments: Callable) -> list[di
             if not saved.rowcount:
                 continue
             if uses:
+                if source_before:
+                    atomic_write(original_before, before_jpeg)
+                    atomic_write(pictures / "before.jpg", source_before["jpeg"])
                 for n, frame in enumerate(uses, 1):
                     atomic_write(folder / str(oid) / f"using{n}.jpg", frame["jpeg"])
                 # Drop the mover's automated guess while preserving human labels entered through the API.

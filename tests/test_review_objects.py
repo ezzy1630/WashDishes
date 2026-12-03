@@ -86,6 +86,33 @@ def test_live_verifier_keeps_its_existing_tight_crop_without_changing_admission(
     store.close()
 
 
+@pytest.mark.parametrize("winner,score,dish", [
+    ("lemon", .57, False),
+    ("apple", .57, False),
+    ("lemon", .52, True),
+    ("drinking glass", .57, True),
+])
+def test_live_verifier_vetoes_a_clear_produce_match(tmp_path, monkeypatch, winner, score, dish):
+    import numpy as np
+
+    from wash_dishes.verifier import DISH_WORDS, NON_DISH_WORDS, DishVerifier, Embedder, store_hook
+
+    verifier = DishVerifier(tmp_path)
+    monkeypatch.setattr(DishVerifier, "ready", property(lambda _: True))
+    monkeypatch.setattr(verifier, "score", lambda _: (.8, True))
+    vector = np.eye(1, 512, dtype=np.float32)[0]
+    monkeypatch.setattr(Embedder, "__call__", lambda *_: np.array([vector]))
+    words = DISH_WORDS + NON_DISH_WORDS
+    verifier._negative_text = np.zeros((len(words), 512), dtype=np.float32)
+    verifier._negative_text[words.index("cup"), 0] = .5
+    verifier._negative_text[words.index(winner), 0] = score
+    store = Store(tmp_path)
+    verdict = store_hook(verifier, store)(np.zeros((64, 64, 3), np.uint8), [.1, .1, .2, .2])
+    store.close()
+    assert verdict["dish"] is dish
+    assert verdict["reason"] == ("accepted" if dish else f"Looks like {winner}")
+
+
 @pytest.mark.parametrize('bad', [[float('nan')] * 512, [1., 0.]])
 def test_bad_tight_features_defer_instead_of_crashing_the_camera(tmp_path, bad):
     import numpy as np

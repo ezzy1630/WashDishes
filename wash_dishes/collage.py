@@ -149,14 +149,15 @@ def render(meta: dict, pictures: dict[str, bytes], name: str | None) -> bytes:
     from . import evidence_image as visual
     day = datetime.fromtimestamp(meta['putting_at'],utc.utc).astimezone(timezone())
     using_dishes = meta.get('using_dish_boxes') or [meta['box'], meta['box']]
-    boxes = [meta['box'], *using_dishes, *([meta['late_box']] if meta.get('late_box') else [])]
+    boxes = [meta['box'], meta.get('before_box') or meta['box'], *using_dishes,
+             *([meta['late_box']] if meta.get('late_box') else [])]
     panels = []
     # The same panels and labels are used in the operator and house claim records.
     bounds = visual.region(boxes, pictures.get('left') or pictures['before'])
     for key, at, _, label in proof_panels(meta):
         if key not in pictures:
             continue
-        box = meta.get('late_box') if key == 'late' else meta['box']
+        box = meta.get(f'{key}_box') or meta['box']
         people = meta.get('person_box') if key == 'putting' else None
         if key.startswith('using'):
             people = meta['using_boxes'][int(key[-1]) - 1]
@@ -169,7 +170,7 @@ def render(meta: dict, pictures: dict[str, bytes], name: str | None) -> bytes:
                            'boxes':[using_dishes[int(key[-1]) - 1]],'person_boxes':[box],'people':True})
             continue
         panels.append({'jpeg':pictures[key],'label':label,'time':_clock(at),
-                       'boxes':[box or meta['box']],'people':bool(people),'expected':key == 'before',
+                       'boxes':[box],'people':bool(people),'expected':key == 'before' and 'before_box' not in meta,
                        **({} if people else {'region':bounds})})
     title = f"{name} · {meta['dish']}" if name else meta['dish'].capitalize()
     return visual.render(title,f"{day:%b %-d} · {place(meta['location'])}",panels,
@@ -199,7 +200,7 @@ def render_resident(meta: dict, pictures: dict[str, bytes], *, pair: bool) -> by
     draw.text((MARGIN, 104), subtitle, font=font, fill=MUTED)
     for i, key in enumerate(stages):
         picture = pictures[key]
-        box = meta['late_box'] if key == 'late' else meta['box']
+        box = meta.get(f'{key}_box') or meta['box']
         context = [box]
         if key.startswith('using'):
             frame = int(key[-1]) - 1
@@ -225,7 +226,8 @@ def render_resident(meta: dict, pictures: dict[str, bytes], *, pair: bool) -> by
         sx, sy = image.width / (x1 - x0), image.height / (y1 - y0)
         rect = (px + (x - x0) * sx, py + (y - y0) * sy,
                 px + (x + w - x0) * sx, py + (y + height - y0) * sy)
-        _mark(draw, rect, 'dashed' if key == 'before' else 'corners' if key.startswith('using') else 'solid')
+        expected = key == 'before' and 'before_box' not in meta
+        _mark(draw, rect, 'dashed' if expected else 'corners' if key.startswith('using') else 'solid')
         draw.text((left, top + PANEL_H + 6), labels[key], font=_type(41, 600), fill=INK)
         clock = datetime.fromtimestamp(times[key], utc.utc).astimezone(timezone()).strftime('%-I:%M:%S %p')
         draw.text((left, top + PANEL_H + 54), clock, font=_type(34), fill=MUTED)
