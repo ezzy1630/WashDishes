@@ -39,4 +39,5 @@ for index, (visit_id, title) in enumerate(titles.items()):
     with Image.open(BytesIO(strip)) as image:
         width, height = image.size
     result[str(visit_id)] = {'at':at.isoformat(), 'title':title, 'area':item['location'], 'frame_times':[datetime.fromtimestamp(f['at'],at.tzinfo).isoformat() for f in frames], 'strip':f'{visit_id}-strip.jpg', 'photo':f'{visit_id}-later.jpg', 'width':width, 'height':height, 'photo_width':960, 'photo_height':540, 'arrival_seen':visit_id not in (103, 113)}
+(output / '101-use.jpg').write_bytes(jpeg('DEMO: Pan and pot, reviewed use photo'))
 print(json.dumps(result))

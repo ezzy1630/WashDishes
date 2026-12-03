@@ -228,6 +228,7 @@ function visits(records, user) {
                 ? "Pan and pot"
                 : "Pot and bowl"
               : first.title;
+      const suggests = !split && v.can_name && first.id === 101 && !confirmed.has(first.id);
       return {
         id: `visit-${first.id}`,
         dish_ids: list.map((d) => d.id),
@@ -254,13 +255,15 @@ function visits(records, user) {
         named_by: v.named_by,
         named_at: v.named_at,
         verdict: first.verdict,
-        guess:
-          !split && !first.resident && first.id === 101 && !confirmed.has(first.id)
-            ? {
+        can_suggest: suggests,
+        guess: suggests ? {
                 resident_id: 2,
                 name: "Wren",
-                basis:
-                  "Similar outfit in the arrival photos. This is a suggestion, not a confirmed name.",
+                suggestion_id: 1,
+                confidence: .92,
+                basis: "Appearance match in the reviewed use photos.",
+                evidence: [{ dish_id: first.id, at: first.out_since, image_url: `http://127.0.0.1:${port}/dev/photos/101-use.jpg`,
+                  earlier_activity_at: null }],
               }
             : null,
         dispute: v.dispute,
@@ -276,7 +279,7 @@ function visits(records, user) {
         { strong: 0, fair: 1, weak: 2 }[b.evidence],
     );
 }
-function week(start, user, includeGuess = true) {
+function week(start, user) {
   const old = start === "2026-10-26",
     older = start === "2026-10-19";
   const records = old
@@ -386,7 +389,7 @@ function week(start, user, includeGuess = true) {
       ],
     } : { coverage: { state: "ready", message: "The camera is recording and checking for dishes.", since: null } }),
     dishes: records.map((d) => ({ ...permissions(d, user), ...(auditMode ? { claims: claims(d.id) } : {}) })),
-    visits: visits(records, user).map((visit) => includeGuess ? visit : { ...visit, guess: null }).filter(
+    visits: visits(records, user).map((visit) => ({ ...visit, guess: null })).filter(
       (v) => !["not_dish", "clean", "duplicate"].includes(v.verdict?.kind),
     ),
     verdicts: visits(records, user)
@@ -768,7 +771,7 @@ const server = http.createServer(async (req, res) => {
           200,
           malformed
             ? { week: "broken" }
-            : { ...week(url.searchParams.get("start"), user, url.searchParams.get("include_guess") !== "false"),
+            : { ...week(url.searchParams.get("start"), user),
                 me: { resident: lookup(user.id), house: "Highest House" } },
         );
         return;
@@ -957,7 +960,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const photo = pathname.match(
-      /^\/dev\/photos\/(101|103|104|105|106|110|112|113)-(strip|later)\.jpg$/,
+      /^\/dev\/photos\/(101|103|104|105|106|110|112|113)-(strip|later|use)\.jpg$/,
     );
     let filename;
     if (photo) filename = path.join(fixtureRoot, `${photo[1]}-${photo[2]}.jpg`);

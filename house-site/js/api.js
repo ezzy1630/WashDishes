@@ -170,8 +170,11 @@ export const act = (visit, action, body) => {
   return parsed(request(`/${resource}/${encodeURIComponent(visit.item_id ?? visit.id)}/${action}`, { body }),
     (value) => visit.item_id === null ? parse.visit(value) : null);
 };
-/** @param {string|number} id */
-export const getVisitGuess = (id) => parsed(request(`/visits/${encodeURIComponent(id)}/guess`), parse.visitGuess);
+/** @param {string|number} id @param {string} [start] */
+export const getVisitGuess = (id, start) => parsed(
+  request(`/visits/${encodeURIComponent(id)}/guess${start ? `?start=${encodeURIComponent(start)}` : ""}`),
+  parse.visitGuess,
+);
 /** @param {string|number} id */
 export const reportWashed = (id) => request(`/dishes/${encodeURIComponent(id)}/washed`, { body: {} });
 /** @param {string|number} dish @param {string} evidence */

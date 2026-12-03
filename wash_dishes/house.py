@@ -33,6 +33,7 @@ from . import (
     evidence_claims,
     evidence_image,
     house_cleanup,
+    house_suggestions,
     house_verdicts,
     house_visits,
     league,
@@ -42,6 +43,7 @@ from . import (
 from .coverage import coverage
 from .house_auth import HouseConfig, JWTVerifier, SupabaseAdmin
 from .house_images import Thumbnails
+from .house_suggestions import reviewed_use as _reviewed_use
 from .house_schema import slug_for
 from .store import parse_stamp, stamp, utcnow
 
@@ -51,23 +53,6 @@ def _jpeg_size(path: Path, modified: int, size: int) -> tuple[int, int]:
     # File identity invalidates replacements; Pillow reads only the JPEG header.
     with JpegImageFile(path) as image:
         return image.size
-
-
-def _reviewed_use(store, oid: int, data: dict, due_at: str | None) -> bool:
-    review = data.get('review')
-    if not isinstance(review, dict) or review.get('passed') is not True:
-        return False
-    scores = review.get('scores')
-    linked = scores.get('linked') if isinstance(scores, dict) else None
-    if type(linked) is not int or linked < 2:
-        return False
-    using = data.get('using_at')
-    if not due_at or not isinstance(using, list) or len(using) != 2 or not evidence_claims.valid_camera_box(data.get('late_box')):
-        return False
-    times = [data.get('before_at'), *using, data.get('late_at')]
-    return (all(type(at) in (int, float) for at in times)
-            and all(a < b for a, b in zip(times, times[1:]))
-            and times[-1] >= evidence_claims.personal_deadline(store, oid, using[-1]))
 
 
 @lru_cache(maxsize=24)
@@ -100,6 +85,7 @@ NamingBasis = Literal['firsthand', 'evidence']
 class Name(Write):
     resident_id: int = Field(ge=1, strict=True)
     basis: NamingBasis | None = None
+    suggestion_id: int | None = Field(default=None, ge=1, strict=True)
 
 
 class SplitItem(Write):
@@ -560,9 +546,9 @@ class House:
         for dish in dishes:
             if dish['id'] in skipped_items:
                 dish['can_name'] = False
-        visits = self.visits(data['dishes'], dishes, evidence, residents, actor=actor,
+        visits = self.visits(data['dishes'], dishes, evidence, actor=actor,
                              groups=data.get('visit_groups'), duplicates=data.get('duplicates'),
-                             signals=signals, include_guess=include_guess, dimensions=dimensions)
+                             signals=signals, dimensions=dimensions)
         # A personal skip should never hide a subsequent attribution from its subject.
         if actor:
             hidden.difference_update(v['id'] for v in visits if any(
@@ -595,29 +581,18 @@ class House:
             'answerable_visit_id': answerable['id'] if answerable else None,
             'cleanup_items': cleanup, 'verdicts': verdicts, 'weeks': weeks, 'recent_proof': recent}
 
-    def visits(self, raw_dishes, dishes, evidence, residents, *, actor, groups=None, duplicates=None, signals=None,
-               include_guess=True, dimensions=True):
+    def visits(self, raw_dishes, dishes, evidence, *, actor, groups=None, duplicates=None, signals=None,
+               dimensions=True):
         raw = {d['id']: d for d in raw_dishes}
         formatted = {d['id']: d for d in dishes}
-        people = {r['id']: r for r in residents}
         visits = []
+        suggest = actor is not None and any(d['can_name'] and d['verified_proof'] for d in dishes)
+        calibrated = bool(suggest and house_suggestions.active_calibration(self.store))
         evidence_by_id = {e['id']: e for e in evidence}
         now = utcnow()
         stories = {e['obligation_id']: e for e in evidence
                    if e['label'] == 'dish story' and not e['expired'] and parse_stamp(e['expires_at']) > now}
-        gate = self.store.identity_display_gate() if include_guess else {'active': False}
         for group in house_visits.groups(raw_dishes, evidence, visits=groups, duplicates=duplicates):
-            guess = None
-            source = house_visits.identity_capture(self.store, group) if gate['active'] else None
-            if source:
-                identity = source['identity']
-                guess_id, score, _, seen = self.store.suggest_identity(identity.get('cues', {}),
-                    at=parse_stamp(source['created_at']), context=identity.get('context'),
-                    exclude_obligation=source['obligation_id'])
-                person = people.get(guess_id)
-                if person and score is not None and score >= gate['threshold']:
-                    guess = {'resident_id': person['id'], 'name': person['name'],
-                             'basis': seen.get('basis') or 'Appearance suggestion; check the arrival photos.'}
             filmstrip = group['filmstrip']
             canonical = [oid for oid in group['dish_ids'] if oid not in group['duplicate_of']]
             if len(canonical) == 1:
@@ -636,9 +611,6 @@ class House:
             member_signals = [(signals or {}).get(oid, {}) for oid in group['dish_ids']]
             rating_capture = group.get('capture', {})
             if filmstrip and filmstrip['label'] == 'dish story':
-                # An identity guess belongs to its original arrival anchor, not
-                # different visitors selected by the independent spot story.
-                guess = None
                 capture = filmstrip['capture']
                 capture = json.loads(capture) if isinstance(capture,str) else capture
                 # Rate the people actually shown, without rewriting arrival or
@@ -659,7 +631,10 @@ class House:
                     formatted[oid]['claims'].sort(key=lambda c: c['at'])
             if any(formatted[oid]['verified_proof'] for oid in group['dish_ids']):
                 rating = {'evidence': 'strong', 'reason': None}
-            visits.append(house_visits.serialize(group, raw, formatted, guess=guess, filmstrip_url=url) | rating)
+            visit = house_visits.serialize(group, raw, formatted, filmstrip_url=url) | rating
+            visit['can_suggest'] = (calibrated and visit['can_name']
+                                    and all(d['verified_proof'] for d in visit['dishes']))
+            visits.append(visit)
         # Stable passes preserve newest first within each evidence tier.
         visits.sort(key=lambda v: (parse_stamp(v['at']), v['id']), reverse=True)
         visits.sort(key=lambda v: {'strong': 0, 'fair': 1, 'weak': 2}[v['evidence']])
@@ -742,6 +717,8 @@ class House:
                             at=parse_stamp(selected['created_at']) if selected else at, context=identity.get('context'))
                 for oid in group['dish_ids']:
                     self.change(oid, action, body, actor, _in_visit=True, _at=at)
+                if action == 'name':
+                    house_suggestions.answer(store, current, actor, body, at)
             return next(v for v in self.week(week, actor, _include_hidden=True, include_guess=False)['visits']
                         if v['id'] == visit_id)
 
@@ -1282,10 +1259,11 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
     @router.get('/api/visits/{visit_id}/guess')
     def visit_guess(visit_id: str, start: str | None = None, resident=Depends(house.resident)):
         with house.week_budget.admit(f"user:{resident['id']}"):
-            visit = next((v for v in house.week(start, resident)['visits'] if v['id'] == visit_id), None)
+            visit = next((v for v in house.week(start, resident, include_guess=False, dimensions=False)['visits']
+                          if v['id'] == visit_id and not v.get('hidden')), None)
             if visit is None:
                 raise HTTPException(404, 'That visit is no longer available.')
-            return {'guess': visit['guess']}
+            return {'guess': house_suggestions.offer(house, visit, resident)}
 
     @router.get('/api/dishes/{oid}/sightings.jpg')
     def sightings_photo(oid: int, view: Literal['sightings', 'activity', 'sequence'] = 'sightings', resident=Depends(house.resident)):
@@ -1464,6 +1442,10 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
     @operator.get('/week')
     def operator_week(start: str | None = None):
         return house.week(start, None)
+
+    @operator.get('/naming-suggestions')
+    def naming_suggestions():
+        return house_suggestions.operator_metrics(house.store)
 
     @operator.get('/proof-media/{oid}/{key}')
     def operator_proof_frame(oid: int, key: str, at: str):

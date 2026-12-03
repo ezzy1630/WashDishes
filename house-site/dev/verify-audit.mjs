@@ -67,11 +67,6 @@ async function waitForWrite(page, path, click) {
   assert.ok(response.ok(), `${path} ${response.status()}`);
   return response.request().postDataJSON();
 }
-async function selectedCase(page) {
-  await page.locator(".tab").filter({ hasText: "Dishes" }).click();
-  await page.locator(".naming-row").click();
-  await page.getByRole("heading", { name: "Pan and pot", exact: true }).waitFor();
-}
 try {
   for (const mobile of [true, false]) {
     const size = mobile ? "phone" : "desktop";
@@ -85,7 +80,7 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     const guesses = [];
     page.on("request", (request) => {
-      if (request.url().endsWith("/guess")) guesses.push(request.url());
+      if (new URL(request.url()).pathname.endsWith("/guess")) guesses.push(request.url());
     });
     await signIn(page, "ezzy");
     await page.locator(".naming-row").getByText("3 dishes need a name", { exact: true }).waitFor();
@@ -146,7 +141,8 @@ try {
     await page.locator(".dish-status").getByText("Wash reported", { exact: true }).waitFor();
     assert.equal((await week()).cleanup_items[0].cleanup_status, "reported_washed");
 
-    await selectedCase(page);
+    await page.getByRole("button", { name: "Name Who Used It", exact: true }).click();
+    await page.getByRole("heading", { name: "Pan and pot", exact: true }).waitFor();
     await presence.getByText("45 sec", { exact: true }).waitFor();
     const requestedLatest = page.waitForRequest((r) => r.url().includes("/footage/chunk?"));
     await page.getByRole("button", { name: "Watch the Video" }).click();
@@ -156,12 +152,10 @@ try {
     await page.getByText("See the Case Timeline", { exact: true }).click();
     await page.getByText("Carried toward the sink", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Wren", exact: true }).count(), 0);
-    assert.equal(guesses.length, 0);
+    await page.getByRole("heading", { name: "Looks like Wren", exact: true }).waitFor();
+    assert(guesses.some((url) => url.includes("/visit-101/guess")));
+    assert.equal((await week()).visits.find((v) => v.id === "visit-101").resident, null);
     await audit(page, `${size}-02-case-evidence`);
-    await page.getByText("Show Camera Suggestion", { exact: true }).click();
-    await page.locator(".camera-guess").getByText("Wren", { exact: true }).waitFor();
-    assert.equal(guesses.length, 1);
-    assert.equal(await page.getByRole("button", { name: "Wren", exact: true }).count(), 0);
 
     const target = (await week()).visits.find((v) => v.id === "visit-101").claims.find((c) => c.kind === "use");
     const chunk = page.waitForRequest((r) => r.url().includes("/footage/chunk?"));

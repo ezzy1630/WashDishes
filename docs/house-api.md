@@ -76,7 +76,7 @@ Visit = {
   filmstrip_width: integer|null, filmstrip_height: integer|null,
   photo_width: integer|null, photo_height: integer|null,
   resident: Person|null, named_by: Person|null, named_at: UTC_ISO|null,
-  guess: {resident_id: integer, name: string, basis: string}|null,
+  guess: null, can_suggest: boolean,
   dispute: Dispute|null, can_name: boolean, can_dispute: boolean, can_settle: boolean
 }
 WeekResponse = {
@@ -133,7 +133,7 @@ name; `dishes` sums quantities. Up to eight weeks include current, bounded by
 `start_week`; open weeks have
 null `pick_name`. Unnamed dishes show potential points but contribute zero to
 standings; open disputes show zero points. `on_duty` always describes **now**, even
-on a historical page. Closed scores, roster, rules, guesses and pick stay frozen.
+on a historical page. Closed scores, roster, rules and pick stay frozen.
 
 `pick` is the authoritative decision for the operator home, weekly image and house
 site. `points` is the leading score and `lead` its margin over second place (zero
@@ -215,13 +215,38 @@ unavailable or expired filmstrips. Legacy arrival evidence (`kind=filmstrip`,
 `label=arrival`) supplies fallback membership through
 `capture={"visit_id":...,"obligation_ids":[...],"frames":[...]}`. Missing metadata
 means singleton `dish-<id>`. Titles combine quantities, e.g. `Pan and 2 bowls`.
-`guess` is null until the current identity calibration has at least 30 independent
-human-checked day-excluded predictions in a fixed confidence band with >=90% precision
-(the existing automatic-naming gate constants). Once earned, the API scores only the
-visit's unambiguous arrival anchor against the current human gallery. Scores are cue
-ranking values, not probabilities. Legacy strips without a safe anchor show no guess.
-A human tap to confirm uses the ordinary name endpoint; guesses never score points.
-Any label/gallery/model change invalidates calibration until the next successful nightly check.
+`GET /house/api/visits/{id}/guess?start=YYYY-MM-DD` returns
+`{guess: null}` or `{guess: {suggestion_id, resident_id, name, basis, score,
+confidence, evidence}}`. Each evidence item identifies the dish and reviewed
+use panel and includes its timestamp, a signed image URL, and an optional
+`earlier_activity_at` in Unix seconds to open the recording at that use.
+This endpoint checks the caller's visit visibility. Check `can_suggest` on
+the week’s visit before requesting a suggestion. The bulk week keeps
+`guess: null`, including for clients that still send `include_guess`.
+
+The existing local identity job describes the person in each of the two
+reviewed use frames. All frames for all canonical dishes must agree on a
+resident using the existing appearance matcher. A put-down, a nearby person,
+or an unverified use does not qualify. Earlier activity can point to the
+recording of a reviewed use. It does not affect the identity score.
+
+The job chooses a score threshold on earlier local days with at least 20
+predictions and 90% precision, then checks that threshold on later days with
+at least 10 predictions and 90% precision. Replay only uses earlier captures
+whose labels were already confirmed, with appearance weights fixed before the
+replay started or the default weights. Coverage includes visits without use
+evidence. `confidence` is the measured held-out precision at that threshold,
+and `score` is the weakest appearance score across the visit. The suggestion
+is absent if calibration is missing, stale, or below the bar.
+
+Confirm posts the ordinary human name with `basis: "evidence"`. Someone else
+opens the existing picker. Both can pass the issued `suggestion_id` to
+`POST /house/api/visits/{id}/name` so the same transaction records agreement.
+A suggestion alone carries no points. Authenticated operators can read
+`GET /api/league/naming-suggestions` for the calibration report and counts of
+distinct offers and answers, with the confirmation agreement over 14 days.
+Agreement measures what housemates chose after seeing the suggestion.
+
 Only eligible canonical obligations appear in `dish_ids` and `dishes`; incomplete
 canonical visits have all flags false. `duplicate_of` maps aliases to canonical
 obligations (including human Same dish answers); they score zero and never become
@@ -558,8 +583,8 @@ origin aligned with public configuration.
 | Resident action | HTTP request under `/house/api` | Result |
 |---|---|---|
 | Open This week | `GET /week?include_guess=false` | Current coverage, cleanup list and the most answerable open visit. Per-dish claims include the observation time, signed picture when retained and an optional playback time with five seconds of context. |
-| Reveal a suggestion | `GET /visits/{id}/guess` | A possible name when the identity display gate permits one. |
-| Name a visit | `POST /visits/{id}/name` | Send `resident_id` and `basis` of `firsthand` or `evidence`. |
+| Reveal a suggestion | `GET /visits/{id}/guess` | A reviewed-use suggestion and its signed evidence, when calibrated. |
+| Name a visit | `POST /visits/{id}/name` | Send `resident_id` and `basis` of `firsthand` or `evidence`, with `suggestion_id` if a suggestion was shown. |
 | Split a visit | `POST /visits/{id}/split` | Send `items` with `dish_id`, nullable `resident_id`, and `basis`. An unknown dish stays open. Individual names, disputes and settlements then use `/dishes/{id}/name`, `/dispute`, and `/settle`. A personal skip uses `/dishes/{id}/verdict` with `{"verdict":"cant_tell"}`. |
 | Open a cleanup photo | `GET /dishes/{id}/cleanup-photos/{evidence_id}` | A signed-in resident can open the retained observation referenced by the current cleanup list. The photo has its own capture time in `evidence_at`. |
 | Compare two sightings | `GET /dishes/{id}/sightings.jpg` | An open cleanup card can include two `sightings` at the same location. The JPEG marks the observed dish in both original snapshots and labels their capture times. The later capture meets the recorded follow-up time. A case with unknown deposit time keeps a null cleanup deadline. These observations carry no attribution or points. |

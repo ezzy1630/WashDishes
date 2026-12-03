@@ -173,14 +173,62 @@
   margin: -14px 0 0 20px;
   font-size: 15px;
 }
-.camera-guess-result {
-  padding: 0 6px;
-  color: var(--label-2);
-  font-size: 15px;
+.naming-suggestion {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  min-width: 0;
 }
-.camera-guess-result strong {
-  color: var(--label);
-  font-weight: 600;
+.naming-suggestion h3,
+.naming-suggestion p,
+.naming-suggestion figure {
+  margin: 0;
+}
+.naming-suggestion h3 {
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+.naming-suggestion p,
+.naming-suggestion figcaption {
+  font-size: 14px;
+  color: var(--label-2);
+}
+.naming-suggestion-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+  gap: 8px;
+}
+.naming-suggestion-evidence img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: contain;
+  background: var(--fill);
+  border-radius: var(--radius);
+}
+.suggestion-preview {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius);
+}
+.naming-suggestion figcaption {
+  padding-top: 4px;
+}
+.naming-suggestion figcaption .quiet {
+  padding-inline: 0;
+}
+.naming-suggestion-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  gap: 8px;
+}
+.sheet-body > .naming-suggestion {
+  padding: 0;
 }
 .name-footer {
   display: flex;
