@@ -1434,6 +1434,122 @@ html[data-motion="retreat"]::view-transition-new(page) {
     opacity: 0;
   }
 }
+/* Microinteractions. Each one answers a touch or a change the user caused;
+   background refreshes stay still. */
+.tab-lens {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 999px;
+  background: var(--fill);
+  pointer-events: none;
+}
+.tabbar-sliding .tab[aria-current="page"] {
+  background: transparent;
+}
+.main.enter > :last-child > * {
+  animation: content-in 0.42s var(--ease) backwards;
+}
+.main.enter > :last-child > :nth-child(2) { animation-delay: 35ms; }
+.main.enter > :last-child > :nth-child(3) { animation-delay: 70ms; }
+.main.enter > :last-child > :nth-child(4) { animation-delay: 105ms; }
+.main.enter > :last-child > :nth-child(5) { animation-delay: 140ms; }
+.main.enter > :last-child > :nth-child(n + 6) { animation-delay: 175ms; }
+@keyframes content-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+.main.enter .unavailable-icon {
+  animation: clear-pop 0.5s var(--spring) 0.08s backwards;
+}
+.main.enter .unavailable-icon path {
+  stroke-dasharray: 24;
+  animation: check-draw 0.4s ease-out 0.3s backwards;
+}
+@keyframes clear-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+}
+@keyframes check-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+}
+.skeleton > div {
+  background:
+    linear-gradient(100deg, transparent 30%, var(--fill) 50%, transparent 70%) 0 0 / 300% 100%,
+    var(--fill);
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+@keyframes shimmer {
+  from {
+    background-position: 100% 0, 0 0;
+  }
+  to {
+    background-position: 0 0, 0 0;
+  }
+}
+img.img-in {
+  animation: img-in 0.3s ease-out;
+}
+@keyframes img-in {
+  from {
+    opacity: 0;
+  }
+}
+.sheet-closing .sheet-panel {
+  animation: sheet-sink 0.26s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.sheet-closing::backdrop {
+  animation: sheet-unfade 0.26s ease-in forwards;
+}
+@keyframes sheet-sink {
+  to {
+    transform: translateY(105%);
+  }
+}
+@keyframes sheet-unfade {
+  to {
+    opacity: 0;
+  }
+}
+@media (min-width: 900px) {
+  .sheet-closing .sheet-panel {
+    animation-name: sheet-shrink;
+  }
+}
+@keyframes sheet-shrink {
+  to {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+.notice.leaving {
+  animation: receipt-out 0.22s ease-in forwards;
+}
+@keyframes receipt-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+.sheet-close,
+.receipt-action {
+  transition: transform 0.25s var(--spring);
+}
+.sheet-close:active,
+.receipt-action:active {
+  transform: scale(0.92);
+  transition: none;
+}
+.segmented button:active:not([aria-checked="true"]) {
+  opacity: 0.6;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

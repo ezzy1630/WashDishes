@@ -130,6 +130,15 @@ async function moreAnswer(page, label) {
 }
 async function capture(page, name, size, theme) {
   await page.evaluate(() => document.fonts.ready);
+  // Entrances and slides are mid-fade for a moment; check the screen they settle on.
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => {})),
+    ),
+  );
   await captureImages(page, name, size, theme);
 }
 async function captureImages(page, name, size, theme) {

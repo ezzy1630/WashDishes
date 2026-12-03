@@ -380,6 +380,8 @@ let afterSheet = null;
 // late event belongs to the old sheet and must not tear down the new one.
 let closing = false,
   replaced = false;
+/** Finishes a sheet that is sliding away, so a new sheet can take its place at once. @type {(()=>void)|null} */
+let sinking = null;
 /**
  * A bottom sheet on the shared native dialog: Escape, focus trapping and the top
  * layer all come from the browser. Drag the grabber down or tap outside to dismiss.
@@ -389,6 +391,7 @@ export function openSheet(title, content, options = {}) {
   const dialog = document.getElementById("sheet");
   if (!(dialog instanceof HTMLDialogElement)) return;
   const returnTo = document.activeElement;
+  sinking?.();
   if (closing) replaced = true;
   const panel = h(
     "div",
@@ -420,6 +423,11 @@ export function openSheet(title, content, options = {}) {
   dialog.onclick = (event) => {
     if (event.target === dialog) closeSheet();
   };
+  // Escape slides the sheet away like every other dismissal.
+  dialog.oncancel = (event) => {
+    event.preventDefault();
+    closeSheet();
+  };
   const header = /** @type {HTMLElement} */ (panel.querySelector(".sheet-header")),
     grabber = /** @type {HTMLElement} */ (panel.querySelector(".sheet-grabber"));
   for (const handle of [header, grabber]) dragToDismiss(handle, panel);
@@ -428,10 +436,27 @@ export function openSheet(title, content, options = {}) {
 }
 export function closeSheet() {
   const dialog = document.getElementById("sheet");
-  if (dialog instanceof HTMLDialogElement && dialog.open) {
+  if (!(dialog instanceof HTMLDialogElement) || !dialog.open || sinking) return;
+  const shut = () => {
+    if (!dialog.open) return;
     closing = true;
     dialog.close();
+  };
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches || document.hidden) {
+    shut();
+    return;
   }
+  // Slide down from wherever the sheet is, including mid-drag, then close.
+  dialog.classList.add("sheet-closing");
+  const finish = () => {
+    if (sinking !== finish) return;
+    sinking = null;
+    clearTimeout(timer);
+    dialog.classList.remove("sheet-closing");
+    shut();
+  };
+  const timer = setTimeout(finish, 280);
+  sinking = finish;
 }
 /** @param {HTMLElement} handle @param {HTMLElement} panel */
 function dragToDismiss(handle, panel) {
@@ -452,8 +477,8 @@ function dragToDismiss(handle, panel) {
     const moved = event.clientY - start;
     start = null;
     panel.style.transition = "";
-    panel.style.transform = "";
     if (moved > 90) closeSheet();
+    else panel.style.transform = "";
   };
   handle.addEventListener("pointerup", finish);
   handle.addEventListener("pointercancel", () => {
@@ -472,9 +497,14 @@ export function notify(text) {
   if (!host) return;
   host.textContent = text;
   host.hidden = false;
+  host.classList.remove("leaving");
   if (noticeTimer) clearTimeout(noticeTimer);
   noticeTimer = setTimeout(() => {
-    host.hidden = true;
+    host.classList.add("leaving");
+    noticeTimer = setTimeout(() => {
+      host.hidden = true;
+      host.classList.remove("leaving");
+    }, 220);
   }, 3500);
 }
 

@@ -42,6 +42,14 @@ let answerError = "",
   renderOwed = false;
 /** @type {Motion|null} */
 let motion = null;
+const stillMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+// What the tab bar last showed, so a change can animate from it.
+let tabShown = -1,
+  badgeShown = 0;
+/** @type {{lens:HTMLElement,run:Animation}|null} */
+let sliding = null;
+/** @type {ReturnType<typeof setTimeout>|undefined} */
+let enterTimer;
 /** @type {IntersectionObserver|null} */
 let titleWatch = null;
 /** @type {Map<string, number>} */
@@ -260,13 +268,13 @@ const tabs = /** @type {const} */ ([
   ["footage", "Camera", "/footage", "camera"],
   ["mine", "Me", "/mine", "me"],
 ]);
-/** @param {number} index */
-function selectTab(index) {
+/** @param {number} index @param {boolean} [swiped] The page already moved with the finger. */
+function selectTab(index, swiped = false) {
   const [key, , path] = tabs[index];
   if (key === page() && !parentOf(page()) && !state.selected) {
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     window.scrollTo({ top: 0, behavior: reduced ? "instant" : "smooth" });
-  } else navigate(path, "tab");
+  } else navigate(path, "tab", false, swiped);
 }
 /** @type {{title:HTMLElement,back:HTMLElement,bar:HTMLElement,main:HTMLElement,tabbar:HTMLElement,receipts:HTMLElement,me:HTMLElement}|null} */
 let frame = null;
@@ -344,6 +352,62 @@ function paintTabs() {
       ),
     ),
   );
+  animateTabs(active);
+}
+/** The selection pill slides to a newly chosen tab, its icon bounces, and a rising badge pops. @param {string} active */
+function animateTabs(active) {
+  if (!frame) return;
+  const bar = frame.tabbar;
+  const links = /** @type {HTMLElement[]} */ ([...bar.querySelectorAll(".tab")]);
+  const index = tabs.findIndex(([key]) => key === active);
+  const calm = stillMotion() || document.hidden;
+  if (sliding) bar.prepend(sliding.lens);
+  const from = links[tabShown],
+    to = links[index];
+  if (from && to && tabShown !== index && !calm && !bar.classList.contains("tabbar-dragging") &&
+    !matchMedia("(min-width: 900px)").matches) {
+    sliding?.run.cancel();
+    const lens = h("span", { class: "tab-lens", "aria-hidden": "true" });
+    const box = (/** @type {HTMLElement} */ el) => ({
+      transform: `translate(${el.offsetLeft}px, ${el.offsetTop}px)`,
+      width: `${el.offsetWidth}px`,
+      height: `${el.offsetHeight}px`,
+    });
+    bar.prepend(lens);
+    bar.classList.add("tabbar-sliding");
+    const run = lens.animate([box(from), box(to)], {
+      duration: 420,
+      easing: "cubic-bezier(0.3, 1.3, 0.5, 1)",
+      fill: "forwards",
+    });
+    sliding = { lens, run };
+    const done = () => {
+      if (sliding?.run !== run) return;
+      sliding = null;
+      // The tab takes its own pill back in the same frame the lens leaves.
+      const current = /** @type {HTMLElement|null} */ (bar.querySelector('.tab[aria-current="page"]'));
+      if (current) current.style.transition = "none";
+      bar.classList.remove("tabbar-sliding");
+      lens.remove();
+      if (current) {
+        void current.offsetWidth;
+        current.style.transition = "";
+      }
+    };
+    run.finished.then(done, done);
+    to.querySelector(".tab-icon")?.animate(
+      [{ transform: "scale(1)" }, { transform: "scale(1.18)", offset: 0.4 }, { transform: "scale(1)" }],
+      { duration: 380, easing: "ease-out" },
+    );
+  }
+  tabShown = index;
+  const pip = bar.querySelector(".tab-badge");
+  if (pip && badge > badgeShown && !calm)
+    pip.animate(
+      [{ transform: "scale(0.3)", opacity: 0 }, { transform: "scale(1.2)", opacity: 1, offset: 0.6 }, { transform: "scale(1)" }],
+      { duration: 420, easing: "ease-out" },
+    );
+  badgeShown = badge;
 }
 function paintBar() {
   if (!frame) return;
@@ -474,6 +538,12 @@ function offlineBanner() {
 function transition(update) {
   const kind = motion;
   motion = null;
+  // Tab switches and the first real content after the loading shapes fade up.
+  // Background refreshes redraw in place, without motion.
+  const enter =
+    (kind === "tab" || Boolean(frame?.main.querySelector(":scope > .skeleton"))) &&
+    !document.hidden &&
+    !stillMotion();
   const animate =
     kind &&
     kind !== "tab" &&
@@ -482,6 +552,7 @@ function transition(update) {
     !matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (!animate) {
     update();
+    if (enter) enterContent();
     return;
   }
   const html = document.documentElement;
@@ -489,6 +560,13 @@ function transition(update) {
   document
     .startViewTransition(update)
     .finished.finally(() => delete html.dataset.motion);
+}
+function enterContent() {
+  const main = frame?.main;
+  if (!main) return;
+  main.classList.add("enter");
+  clearTimeout(enterTimer);
+  enterTimer = setTimeout(() => main.classList.remove("enter"), 700);
 }
 /** @param {Node} content */
 function shell(content) {
@@ -785,6 +863,13 @@ window.addEventListener("popstate", (event) => {
   window.scrollTo(0, scrolls.get(location.pathname + location.search) || 0);
   if (state.me) void refresh();
 });
+// Photos that had to download fade in. A redraw reloads cached photos within a
+// few milliseconds, and those appear at once so refreshes don't flicker.
+document.addEventListener("load", (event) => {
+  const img = event.target;
+  if (img instanceof HTMLImageElement && Date.now() - renderedAt > 90 && root.contains(img))
+    img.classList.add("img-in");
+}, true);
 window.addEventListener("focus", () => {
   if (state.me && !document.hidden) void refresh();
 });

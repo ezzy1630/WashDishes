@@ -47,7 +47,7 @@ function ownsHorizontalPan(target, main) {
  * @param {{
  *   surface:()=>Surface|null,
  *   tabCount:number,
- *   selectTab:(index:number)=>void,
+ *   selectTab:(index:number, swiped?:boolean)=>void,
  *   back:()=>void,
  *   refresh:()=>Promise<void>,
  *   openDish:(id:string)=>void,
@@ -248,11 +248,12 @@ export function attachGestures(root, app) {
     if (gesture.mode === "bar") {
       const bar = gesture.surface.tabbar;
       const bounds = bar.getBoundingClientRect();
+      // Select while the drag highlight still marks the tab, so the pill doesn't slide there again.
+      if (eligible && touch && touch.clientY > bounds.top - 36 && touch.clientY < bounds.bottom + 36)
+        app.selectTab(gesture.next);
       bar.classList.remove("tabbar-dragging");
       bar.querySelector(".tab-previewed")?.classList.remove("tab-previewed");
       highlight.remove();
-      if (eligible && touch && touch.clientY > bounds.top - 36 && touch.clientY < bounds.bottom + 36)
-        app.selectTab(gesture.next);
     } else if (gesture.mode === "pull") {
       if (eligible && dy >= pullThreshold) void pull(gesture);
       else {
@@ -265,7 +266,7 @@ export function attachGestures(root, app) {
       const canSwitch = next >= 0 && next < app.tabCount;
       const action = gesture.mode === "back"
         ? direction > 0 ? app.back : undefined
-        : canSwitch ? () => app.selectTab(next) : undefined;
+        : canSwitch ? () => app.selectTab(next, true) : undefined;
       void snap(gesture, direction, eligible && travel ? action : undefined);
     }
     // Let a normal tap dispatch its click before replaying a deferred redraw.
