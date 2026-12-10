@@ -93,6 +93,7 @@ def test_live_verifier_keeps_its_existing_tight_crop_without_changing_admission(
     ("drinking glass", .57, True),
 ])
 def test_live_verifier_vetoes_a_clear_produce_match(tmp_path, monkeypatch, winner, score, dish):
+    pytest.importorskip("torch")
     import numpy as np
 
     from wash_dishes.verifier import DISH_WORDS, NON_DISH_WORDS, DishVerifier, Embedder, store_hook

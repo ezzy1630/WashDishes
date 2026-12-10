@@ -223,6 +223,7 @@ def offer(house, visit, actor):
     # Show the latest checked use photo per dish. Earlier activity can provide
     # a playback shortcut to that same use. Its people never vote on a name.
     from fastapi import HTTPException
+
     from . import house_presence
 
     evidence = []

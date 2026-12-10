@@ -398,8 +398,8 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
         store = Store(config.root)
         try:
             if args.command == "fit-identity":
-                from .identity_fit import refit
                 from .house_suggestions import refresh
+                from .identity_fit import refit
                 result = refit(store) | {'house_naming': refresh(store)}
                 print(json.dumps(result, indent=1))
                 return result

@@ -9,7 +9,16 @@ from PIL import Image
 from test_house_api import as_person, house_client, late, operator, stored_visit, visit  # noqa: F401
 from test_proofs import BOX, FakeJudge, found, jpeg, late_dish
 
-from wash_dishes import evidence_claims, house, house_cleanup, house_visits, league, learning, proof_review, proofs
+from wash_dishes import (
+    evidence_claims,
+    house,
+    house_cleanup,
+    house_visits,
+    league,
+    learning,
+    proof_review,
+    proofs,
+)
 from wash_dishes import store as store_clock
 from wash_dishes.store import parse_stamp, stamp, utcnow
 
@@ -183,7 +192,7 @@ def test_cleanup_report_is_idempotent_and_needs_independent_removal_evidence(hou
     assert summary['disputes_settled'] == {'count': 0, 'median_minutes': None}
 
 
-def test_cleanup_report_returns_only_after_a_fresh_matching_sighting(house_client, monkeypatch):
+def test_cleanup_report_returns_only_after_a_fresh_matching_sighting(house_client, monkeypatch):  # noqa: F811
     c, store = house_client, house_client.app.state.store
     now = utcnow()
     reported = now - timedelta(minutes=40)
@@ -204,7 +213,7 @@ def test_cleanup_report_returns_only_after_a_fresh_matching_sighting(house_clien
     assert c.get('/house/api/week').json()['cleanup_items'][0]['cleanup_status'] == 'reported_washed'
 
 
-def test_cleanup_not_dish_is_shared_exact_and_recorded_for_learning(house_client):
+def test_cleanup_not_dish_is_shared_exact_and_recorded_for_learning(house_client):  # noqa: F811
     c, state = house_client, house_client.app.state
     pan, bowl = late(c), late(c, kind='bowl')
     visit(c, [pan, bowl])
@@ -241,7 +250,8 @@ def test_cleanup_requires_an_empty_spot_and_preserves_sink_items(store):
     store.note_gone(bowl['id'], 'Sink', first_missing=moved, checked_at=moved + timedelta(seconds=20), area_id='sink')
     before, after = seen + timedelta(minutes=59), seen + timedelta(hours=1)
     store.scan_deadlines(now=after)
-    status = lambda now: {i['id']: i['cleanup_status'] for i in house_cleanup.items(store, now)}
+    def status(now):
+        return {i['id']: i['cleanup_status'] for i in house_cleanup.items(store, now)}
     assert status(before) == {i['id']: 'out' for i in (plate, cup, bowl)}
     # The cup was only lost, never seen gone: it is not "Put away", but after an hour it leaves
     # Left out instead of lingering as unconfirmed. The sink bowl stays open.
@@ -250,7 +260,7 @@ def test_cleanup_requires_an_empty_spot_and_preserves_sink_items(store):
     assert store.obligation(bowl['id'])['lifecycle'] == 'open'
 
 
-def test_wash_report_half_points_survive_week_close(house_client):
+def test_wash_report_half_points_survive_week_close(house_client):  # noqa: F811
     c, store = house_client, house_client.app.state.store
     owner = c.people[0]['id']
     now = utcnow()

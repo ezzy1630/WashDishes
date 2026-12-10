@@ -1,0 +1,27 @@
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      # The 2 GB detector stack stays off CI; the few tests that need it skip themselves.
+      - run: pip install -e '.[test]' -c requirements-core.lock opencv-python-headless==4.11.0.86 numpy==1.26.4
+      - run: npm ci --prefix house-site/dev
+      - run: PYTHON=python scripts/check.sh

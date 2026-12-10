@@ -43,8 +43,8 @@ from . import (
 from .coverage import coverage
 from .house_auth import HouseConfig, JWTVerifier, SupabaseAdmin
 from .house_images import Thumbnails
-from .house_suggestions import reviewed_use as _reviewed_use
 from .house_schema import slug_for
+from .house_suggestions import reviewed_use as _reviewed_use
 from .store import parse_stamp, stamp, utcnow
 
 

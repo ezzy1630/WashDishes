@@ -135,8 +135,8 @@ def test_proof_worker_requires_same_user_and_item_after_handoff(store, media, on
 
 @pytest.mark.parametrize("case", ["one move", "two moves", "no source", "later reach", "later gap"])
 def test_moved_proof_only_names_the_source_user_with_continuous_evidence(store, media, monkeypatch, case):
-    from wash_dishes.proof_move import LATER_HANDLING, UNRESOLVED_MOVE, MoveOrigin
     from wash_dishes import proof_review
+    from wash_dishes.proof_move import LATER_HANDLING, UNRESOLVED_MOVE, MoveOrigin
 
     store.set_settings({"deadline_minutes": 1})
     now = utcnow()
@@ -147,10 +147,10 @@ def test_moved_proof_only_names_the_source_user_with_continuous_evidence(store, 
     source_box = [.05, .58, .09, .08]
     cook = [.05, .40, .065, .20]
     after = {'at': start + 30, 'jpeg': snap(BOX), 'person_box': MOVER}
-    finder = lambda *_a, **_kw: {
-        'before': {'at': start + 26, 'jpeg': snap()},
-        'putting': after | {'at': start + 29}, 'left': after,
-    }
+
+    def finder(*_a, **_kw):
+        return {'before': {'at': start + 26, 'jpeg': snap()}, 'putting': after | {'at': start + 29}, 'left': after}
+
     picked = []
     proofs.run_once(finder, check=lambda *_: {"moved_arrival": True},
                     identify_selected=lambda *_args, **_kwargs: picked.append(MOVER))
