@@ -25,8 +25,9 @@ from pathlib import Path
 
 from . import evidence_claims
 from .media import atomic_write
+from .recordings import retained_segments
 from .store import Store, stamp, utcnow
-from .tracing import recorded_photos, recording_gaps, retained_segments
+from .tracing import recorded_photos, recording_gaps
 
 log = logging.getLogger(__name__)
 

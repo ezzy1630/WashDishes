@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 from . import collage, putdown
 from .media import atomic_write
+from .recordings import SEGMENT_SECONDS, recordings
 from .store import parse_stamp, stamp, utcnow
 
 KEEP = timedelta(days=7)
@@ -311,24 +312,15 @@ def footage_segments(buffer: Path):
     that file. The fixed recorder segment length supplies its approximate start;
     it never supplies an empty-before observation across the gap.
     """
-    found=[(max(start,end-10) if path.name.endswith('-000000.ts') else start,end,path)
+    found=[(max(start,end-SEGMENT_SECONDS) if path.name.endswith('-000000.ts') else start,end,path)
            for start,end,path in putdown.segments(buffer)]
     # A recorder restart's first file cannot inherit the previous stream's
     # mtime: startup gaps would stretch an eight-second video to eighteen seconds.
     # Use the same nominal ten-second bound as an isolated first segment below.
     indexed={s[2] for s in found}
-    for path in buffer.glob('*.ts'):
-        if path in indexed or path.is_symlink():
-            continue
-        try:
-            info=path.stat()
-        except FileNotFoundError:
-            continue
-        if info.st_mtime>time.time()-30:
-            continue
-        # Camera records fixed ten-second segments, also the convention used by
-        # Media.save_recent_clip. Wall times are estimates; decoder PTS stays exact.
-        found.append((info.st_mtime-10,info.st_mtime,path))
+    # Wall times are estimates; decoder PTS stays exact.
+    found += [(r.end-SEGMENT_SECONDS,r.end,r.path) for r in recordings(buffer)
+              if r.path not in indexed and r.end<=time.time()-30]
     return _Footage(sorted(found))
 
 

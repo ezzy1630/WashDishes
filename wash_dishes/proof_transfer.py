@@ -16,8 +16,8 @@ from .inventory import APPEARANCE_DISTANCE, area_for
 from .media import atomic_write
 from .process_lock import process_lock
 from .putdown import decoded_photos, samples
+from .recordings import retained_segments
 from .store import parse_stamp, stamp
-from .tracing import retained_segments
 from .vision import box_iou
 
 MAX_WINDOW = 20 * 60

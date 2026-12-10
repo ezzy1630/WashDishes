@@ -208,7 +208,8 @@ class Proofs:
 
     def _alternative(self, oid, box, late_jpeg, late_box, search, deadline):
         """Finish one earlier-window pass. The next pass starts before this one."""
-        from .tracing import alternate_arrival, recorded_detections, retained_segments
+        from .recordings import retained_segments
+        from .tracing import alternate_arrival, recorded_detections
 
         journal = self.store.root / 'journal.db'
         if not journal.is_file():

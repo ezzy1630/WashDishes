@@ -22,7 +22,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .journal import Journal
-from .tracing import retained_segments
+from .recordings import retained_segments
 from .video_frames import passthrough_option, source_frame_filter, timestamped_jpegs
 from .vision import box_iou
 

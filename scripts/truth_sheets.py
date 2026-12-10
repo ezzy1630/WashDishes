@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 
 from wash_dishes.inventory import area_for, in_area
+from wash_dishes.recordings import recordings
 from wash_dishes.video_frames import passthrough_option
 
 WIDTH, HEIGHT = 768, 432
@@ -33,8 +34,8 @@ MIN_PATCH = 80          # pixels (at 768 wide) for a patch of change worth a loo
 
 
 def keyframes(folder: Path, start: datetime, end: datetime):
-    for path in sorted(Path(folder).glob("*.ts"), key=lambda p: p.stat().st_mtime):
-        ended = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+    for recording in recordings(folder):
+        path, ended = recording.path, datetime.fromtimestamp(recording.end).astimezone()
         if not start - timedelta(seconds=10) <= ended <= end + timedelta(seconds=10):
             continue
         raw = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-skip_frame", "nokey", "-i", str(path), passthrough_option(), "passthrough",

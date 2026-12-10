@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .media import atomic_write
 from .process_lock import process_lock
+from .recordings import finished
 from .store import parse_stamp, stamp, utcnow
 
 MAX_SAMPLES = 360
@@ -184,8 +185,7 @@ class TraceSearch:
             self._write(job)
         try:
             start, end = parse_stamp(job['from']).timestamp(), parse_stamp(job['to']).timestamp()
-            complete = sorted((p for p in self.media.buffer.glob('*.ts') if not p.is_symlink()), key=lambda p: p.stat().st_mtime)[:-1]
-            segments = [(p, p.stat().st_mtime) for p in complete if start <= p.stat().st_mtime <= end]
+            segments = [(r.path, r.end) for r in finished(self.media.buffer) if start <= r.end <= end]
             job['coverage'] = {'segments': len(segments), 'sampled': 0, 'unreadable': 0,
                                'from': stamp(datetime.fromtimestamp(segments[0][1] - 10, timezone.utc)) if segments else None,
                                'to': stamp(datetime.fromtimestamp(segments[-1][1], timezone.utc)) if segments else None,
@@ -270,20 +270,23 @@ class TraceSearch:
             with tempfile.TemporaryDirectory(prefix='.clip-', dir=self._path(job_id)) as temporary:
                 staging = Path(temporary)
                 with self.media.lock:
-                    complete = sorted((p for p in self.media.buffer.glob('*.ts') if not p.is_symlink()), key=lambda p: p.stat().st_mtime)[:-1]
                     start, end = parse_stamp(row['from']).timestamp(), parse_stamp(row['to']).timestamp() + 15
                     if end - start > 180:
                         raise ValueError("This candidate spans more than three minutes. Search a shorter period to review video; its snapshots remain available.")
-                    segments = [p for p in complete if start <= p.stat().st_mtime <= end]
+                    segments = [r for r in finished(self.media.buffer) if start <= r.end <= end]
                     if not segments:
                         raise LookupError("The original rolling footage expired. Candidate snapshots remain; a clip can no longer be recovered.")
-                    times = [p.stat().st_mtime for p in segments]
+                    times = [r.end for r in segments]
                     if times[0] > start + 15 or times[-1] < parse_stamp(row['to']).timestamp() or any(b - a > 15 for a, b in zip(times, times[1:])):
                         raise ValueError("This window has missing recordings. A continuous clip is unavailable; review the snapshots instead.")
-                    for number, path in enumerate(segments):
-                        os.link(path, staging / f'{number:03d}.ts')
+                    linked = [staging / f'{number:03d}.ts' for number in range(len(segments))]
+                    try:
+                        for segment, link in zip(segments, linked):
+                            os.link(segment.path, link)
+                    except FileNotFoundError:
+                        raise LookupError("The original rolling footage expired. Candidate snapshots remain; a clip can no longer be recovered.") from None
                 listing = staging / 'segments.concat'
-                listing.write_text('\n'.join("file '" + str(p.resolve()).replace("'", "'\\''") + "'" for p in sorted(staging.glob('*.ts'))) + '\n')
+                listing.write_text('\n'.join("file '" + str(p.resolve()).replace("'", "'\\''") + "'" for p in linked) + '\n')
                 try:
                     exported = staging / 'clip.mp4'
                     subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', str(listing),
@@ -351,20 +354,6 @@ def recorded_frames(connection, start: float, end: float):
         'SELECT at,detections FROM frames WHERE at BETWEEN ? AND ? ORDER BY at', (start, end)
     ):
         yield {'at': at, 'detections': json.loads(detections)}
-
-
-def retained_segments(buffer: Path):
-    """Conservative bounds for closed recorder segments, with write gaps left open."""
-    entries = []
-    for path in buffer.glob('*.ts'):
-        try:
-            if not path.is_symlink() and path.is_file():
-                entries.append((path.stat().st_mtime, path))
-        except FileNotFoundError:
-            continue
-    entries.sort()
-    return [(max(end - 10, entries[i - 1][0]) if i else end - 10, end, path)
-            for i, (end, path) in enumerate(entries[:-1])]
 
 
 def recording_gaps(segments, start: float, end: float, *, tolerance: float = 2.0) -> list[dict]:

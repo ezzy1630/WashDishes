@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from PIL import Image, ImageDraw, ImageOps
 
 from wash_dishes.putdown import decoded_photos
-from wash_dishes.tracing import retained_segments
+from wash_dishes.recordings import retained_segments
 
 FPS = 4
 LOOKBACK = 30

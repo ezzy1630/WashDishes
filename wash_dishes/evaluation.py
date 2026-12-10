@@ -21,6 +21,7 @@ from typing import Iterator
 from .alignment import ViewAlignment, shift_areas
 from .config import Config, monitoring_areas
 from .inventory import Inventory
+from .recordings import recordings
 from .store import Store, parse_stamp
 from .video_frames import passthrough_option, source_frame_filter, timestamped_jpegs
 from .vision import LocalVision, box_iou
@@ -50,8 +51,8 @@ class _NoMedia:
 
 def frames(folder: Path, start: datetime, end: datetime, fps: float) -> Iterator[tuple[datetime, bytes]]:
     """Full-resolution JPEG frames with capture times; a segment's mtime is when it finished."""
-    found = sorted((datetime.fromtimestamp(p.stat().st_mtime, timezone.utc), p) for p in Path(folder).glob("*.ts"))
-    for ended, path in found:
+    for recording in recordings(folder):
+        ended, path = datetime.fromtimestamp(recording.end, timezone.utc), recording.path
         if not start - timedelta(seconds=10) <= ended <= end + timedelta(seconds=10):
             continue
         # A short first segment and a stalled camera both invalidate the frame-count clock.
