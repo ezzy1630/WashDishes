@@ -41,8 +41,6 @@ def replay(app, plan: dict, *, current_week=False, trace_proofs=False) -> dict:
     root = store.root
     if store.obligations(history=True) or any(runtime.media.buffer.iterdir()):
         raise ValueError("Recorded replay requires an empty store and buffer")
-    if trace_proofs and runtime.proofs.finished != "review":
-        raise ValueError("Automatic proof replay requires held use review")
 
     for source in Path(plan["models"]).iterdir():
         if source.is_file():
@@ -252,8 +250,6 @@ def record(plan_path: Path, output: Path, trace_proofs: bool) -> None:
 
     sys.addaudithook(local_network_only)
     os.umask(0o077)
-    if trace_proofs:
-        os.environ["WASHDISHES_PROOF_REVIEW"] = "1"
     app = create_app(Config(output / "data", workers=False, password="recorded-local"))
     try:
         report = replay(app, load_plan(plan_path), trace_proofs=trace_proofs)

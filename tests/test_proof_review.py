@@ -52,7 +52,7 @@ def test_worker_only_links_actor_across_unique_consecutive_observations(store, m
     start = int(now.timestamp()) - 240
     source_recording(media, start)
     oid = obligation(store, media, now - timedelta(hours=3), now - timedelta(minutes=1))
-    proofs = Proofs(store.root, store, media, review=True)
+    proofs = Proofs(store.root, store, media)
     before = {'at': start + 1, 'jpeg': snap()}
     left = {'at': start + 2, 'jpeg': snap(BOX)}
     proofs.run_once(lambda *_a, **_kw: {'before': before, 'putting': left, 'left': left, 'method': 'journal'})
@@ -96,7 +96,7 @@ def test_proof_worker_requires_same_user_and_item_after_handoff(store, media, on
     start = int(now.timestamp()) - 240
     source_recording(media, start)
     oid = obligation(store, media, now - timedelta(hours=3), now - timedelta(minutes=1))
-    proofs = Proofs(store.root, store, media, review=True)
+    proofs = Proofs(store.root, store, media)
     before = {'at': start + 1, 'jpeg': snap()}
     left = {'at': start + 2, 'jpeg': snap(BOX)}
     method = 'earlier_clear_sighting' if earlier_candidate else 'journal'
@@ -151,10 +151,7 @@ def test_moved_proof_only_names_the_source_user_with_continuous_evidence(store, 
     def finder(*_a, **_kw):
         return {'before': {'at': start + 26, 'jpeg': snap()}, 'putting': after | {'at': start + 29}, 'left': after}
 
-    picked = []
-    proofs.run_once(finder, check=lambda *_: {"moved_arrival": True},
-                    identify_selected=lambda *_args, **_kwargs: picked.append(MOVER))
-    assert picked == []
+    proofs.run_once(finder, check=lambda *_: {"moved_arrival": True})
     assert proofs.items() == []
     origin = MoveOrigin("stove", source_box, start + 21, start + 23, snap(source_box), start + 24)
     intermediate = MoveOrigin("shelf", [.19, .75, .1, .1], start + 27, start + 28, snap(BOX), start + 30)
@@ -274,12 +271,12 @@ def test_worker_resumes_with_earlier_clear_frame_after_primary_failure(store, me
         return {}
 
     failed = 'the footage has no clear view of the spot before the arrival'
-    worker = Proofs(store.root, store, media, check, review=True)
+    worker = Proofs(store.root, store, media, check)
     worker.run_once(lambda *_a, **_kw: failed, now=now)
     row = store.conn.execute('SELECT status,data FROM proofs WHERE obligation_id=?', (oid,)).fetchone()
     assert row['status'] == 'searching' and checked == []
     assert json.loads(row['data'])['cursor'] < logged.timestamp()
-    restarted = Proofs(store.root, store, media, check, review=True)
+    restarted = Proofs(store.root, store, media, check)
     restarted.run_once(lambda *_a, **_kw: pytest.fail('Primary search was already attempted'), now=now)
     row = store.conn.execute('SELECT status,data FROM proofs WHERE obligation_id=?', (oid,)).fetchone()
     assert row['status'] == 'review' and checked
@@ -296,7 +293,7 @@ def test_use_after_deposit_needs_a_fresh_photo_after_the_users_full_grace(store,
 
     from wash_dishes.store import parse_stamp, stamp
 
-    proofs = Proofs(store.root, store, media, review=True)
+    proofs = Proofs(store.root, store, media)
     item = late_dish(store, media)
     oid = item['id']
 

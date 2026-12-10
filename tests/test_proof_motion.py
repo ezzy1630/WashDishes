@@ -17,7 +17,7 @@ def test_withheld_motion_retries_then_stays_private_and_expires(store, media, mo
     tmp_path = store.root.parent
     monkeypatch.setenv("WASHDISHES_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("WASHDISHES_DEMO", "0")
-    proofs = Proofs(store.root, store, media, review=True)
+    proofs = Proofs(store.root, store, media)
     oid = late_dish(store, media)["id"]
     assert proofs.run_once(found) == oid
     with store.conn:

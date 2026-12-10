@@ -34,7 +34,7 @@ def checked(folder, left="blue", late="blue"):
 
 
 def test_worker_backfills_once_without_rerunning_motion(store, media, monkeypatch):
-    Proofs(store.root, store, media, review=True)
+    Proofs(store.root, store, media)
     oid = store.create_obligation(None, [{"kind": "plate", "quantity": 1}], candidate=True)["id"]
     folder = store.root / "proofs" / str(oid)
     data = checked(folder) | {"reason": UNLINKED}

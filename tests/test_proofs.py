@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from datetime import timedelta
 
 import pytest
@@ -30,11 +31,19 @@ def found(box, logged, until, **kwargs):
             for i, key in enumerate(("before", "putting", "left"))}
 
 
+def review_passes(store):
+    """What proof_review.review() saves once it has seen someone using every held dish."""
+    with store.lock, store.conn:
+        store.conn.execute("""UPDATE proofs SET status='ready',data=json_set(data,'$.review',json('{"passed":true}'))
+            WHERE status='review'""")
+
+
 def test_a_late_dish_is_traced_once_and_shown_only_while_it_is_out(store, media):
     proofs = Proofs(store.root, store, media)
     item = late_dish(store, media)
     assert proofs.run_once(found) == item["id"]
     assert proofs.run_once(found) is None
+    review_passes(store)
     [shown] = proofs.items()
     assert shown["dish"] == "cup" and shown["resident_name"] is None
     assert proofs.image(item["id"]).startswith(b"\xff\xd8")
@@ -51,6 +60,7 @@ def test_dishes_first_seen_already_out_are_searched_too_and_progress_is_counted(
     store.create_obligation(None, [{"kind": "bowl", "quantity": 1}], candidate=True, source="vision", box=BOX)
     assert proofs.progress() == {"checking": 1, "upcoming": 1}
     assert proofs.run_once(found) == item["id"]
+    review_passes(store)
     assert proofs.progress()["checking"] == 0 and len(proofs.items()) == 1
 
 
@@ -62,7 +72,7 @@ def test_short_deadline_can_retry_with_new_recording_but_stops_after_the_sample_
                                    at=logged, box=BOX)
     oid = item["id"]
     media.save_snapshot(oid, jpeg((90, 90, 90)), LATE, at=first, capture={"box": BOX})
-    proofs = Proofs(store.root, store, media, review=True)
+    proofs = Proofs(store.root, store, media)
     reason = "not enough footage of the dish after the camera logged it"
     def find(*_args, **_kw):
         return reason
@@ -80,7 +90,7 @@ def test_short_deadline_can_retry_with_new_recording_but_stops_after_the_sample_
 def test_only_eligible_legacy_gap_failures_get_one_new_attempt(store, media):
     from wash_dishes.putdown import JOURNAL_ARRIVAL_GAP
 
-    worker = Proofs(store.root, store, media, review=True)
+    worker = Proofs(store.root, store, media)
     ids = [late_dish(store, media)["id"] for _ in range(4)]
     for oid, status, reason in zip(ids, ["untraced", "untraced", "vetoed", "untraced"],
                                    [JOURNAL_ARRIVAL_GAP, "dish was washed", JOURNAL_ARRIVAL_GAP, JOURNAL_ARRIVAL_GAP]):
@@ -90,12 +100,12 @@ def test_only_eligible_legacy_gap_failures_get_one_new_attempt(store, media):
     seen(store, ids[3], 60)
     assert worker.progress()["checking"] == 1
     assert worker.run_once(lambda *_a, **_kw: JOURNAL_ARRIVAL_GAP) == ids[0]
-    assert Proofs(store.root, store, media, review=True).candidate() is None
+    assert Proofs(store.root, store, media).candidate() is None
 
 
 def test_prior_file_boundary_rejection_gets_one_automatic_retry(store, media):
     reason = "the recording has a gap while tracing the dish backwards"
-    worker = Proofs(store.root, store, media, review=True)
+    worker = Proofs(store.root, store, media)
     oid = late_dish(store, media)["id"]
     with store.conn:
         store.conn.execute("INSERT INTO proofs VALUES(?,?,?,?)", (
@@ -103,13 +113,13 @@ def test_prior_file_boundary_rejection_gets_one_automatic_retry(store, media):
         ))
     assert worker.progress()["checking"] == 1
     assert worker.run_once(lambda *_a, **_kw: reason) == oid
-    assert Proofs(store.root, store, media, review=True).candidate() is None
+    assert Proofs(store.root, store, media).candidate() is None
 
 
 def test_old_alternate_search_gets_a_recorded_replay_attempt(store, media):
     from wash_dishes.putdown import NO_ARRIVAL_VIEWS
 
-    worker = Proofs(store.root, store, media, review=True)
+    worker = Proofs(store.root, store, media)
     oid = late_dish(store, media)["id"]
     with store.conn:
         store.conn.execute("INSERT INTO proofs VALUES(?,?,?,?)", (
@@ -122,9 +132,8 @@ def test_old_alternate_search_gets_a_recorded_replay_attempt(store, media):
 
 def test_dishes_without_a_visible_put_down_are_never_shown_or_retried(store, media):
     proofs = Proofs(store.root, store, media)
-    untraced, nobody = late_dish(store, media), late_dish(store, media)
+    untraced = late_dish(store, media)
     assert proofs.run_once(lambda *args, **kwargs: None) == untraced["id"]
-    assert proofs.run_once(found, identify=lambda *_: None) == nobody["id"]
     assert proofs.run_once(found) is None
     assert proofs.items() == []
 
@@ -132,7 +141,8 @@ def test_dishes_without_a_visible_put_down_are_never_shown_or_retried(store, med
 def test_naming_puts_the_name_on_a_new_picture_and_rejecting_removes_it(store, media):
     proofs = Proofs(store.root, store, media)
     item = late_dish(store, media)
-    proofs.run_once(found, identify=lambda *_: [.25, .2, .2, .5])
+    proofs.run_once(found)
+    review_passes(store)
     unnamed, before = proofs.items()[0], proofs.image(item["id"])
     sam = store.add_resident("Sam")["id"]
     store.action(item["id"], "confirm", resident_id=sam)
@@ -148,6 +158,7 @@ def test_proof_api_lists_serves_and_rejects(authenticated):
     runtime = client.app.state.runtime
     item = late_dish(runtime.store, runtime.media)
     runtime.proofs.run_once(found)
+    review_passes(runtime.store)
     data = client.get("/api/proofs").json()
     assert [p["id"] for p in data["items"]] == [item["id"]]
     image = client.get(data["items"][0]["image_url"])
@@ -157,36 +168,25 @@ def test_proof_api_lists_serves_and_rejects(authenticated):
     assert client.get(f"/api/proofs/{item['id']}/image").status_code == 404
 
 
-def test_check_rejection_stores_reason_and_never_calls_identity(store, media):
+def test_check_rejection_stores_reason(store, media):
     proofs = Proofs(store.root, store, media)
     item = late_dish(store, media)
-    calls = []
-    proofs.run_once(found, identify=lambda *args: calls.append(args), check=lambda *_: "the spot is hidden in the before picture")
+    proofs.run_once(found, check=lambda *_: "the spot is hidden in the before picture")
     row = store.conn.execute('SELECT * FROM proofs').fetchone()
     assert row['status'] == 'untraced'
     assert json.loads(row['data'])['reason'] == 'the spot is hidden in the before picture'
-    assert calls == [] and proofs.items() == []
+    assert proofs.items() == []
     assert not (proofs.dir / str(item['id'])).exists()
 
 
-def test_selected_picture_and_person_reach_identity_and_collage_metadata(store, media):
+def test_the_checkers_chosen_picture_replaces_the_finders(store, media):
     proofs = Proofs(store.root, store, media)
     item = late_dish(store, media)
-    candidate = {'at': utcnow().timestamp() - 8000, 'jpeg': jpeg((10, 80, 120)), 'person_box': [.1, .2, .3, .4]}
-    calls = []
-    def identify(*args, person_box=None):
-        # Lane I freezes readiness in its prediction when this callback runs.
-        row = store.conn.execute('SELECT status,data FROM proofs WHERE obligation_id=?', (item['id'],)).fetchone()
-        assert row['status'] == 'ready' and json.loads(row['data'])['checks'] == {'probe': .85}
-        assert (proofs.dir / str(item['id']) / 'putting.jpg').read_bytes() == candidate['jpeg']
-        calls.append((*args, person_box))
-        return candidate['person_box']
-    proofs.run_once(found, check=lambda *_: {'putting': candidate, 'checks': {'probe': .85}}, identify_selected=identify)
-    assert calls[0][1] == candidate['jpeg'] and calls[0][-1] == candidate['person_box']
+    chosen = {'at': utcnow().timestamp() - 8000, 'jpeg': jpeg((10, 80, 120)), 'person_box': [.1, .2, .3, .4]}
+    proofs.run_once(found, check=lambda *_: {'putting': chosen, 'checks': {'probe': .85}})
     data = json.loads(store.conn.execute('SELECT data FROM proofs').fetchone()[0])
-    assert data['checks'] == {'probe': .85} and data['person_box'] == candidate['person_box']
-    assert (proofs.dir / str(item['id']) / 'putting.jpg').read_bytes() == candidate['jpeg']
-    assert proofs.image(item['id']).startswith(b'\xff\xd8')
+    assert data['checks'] == {'probe': .85} and data['person_box'] == chosen['person_box']
+    assert (proofs.dir / str(item['id']) / 'putting.jpg').read_bytes() == chosen['jpeg']
 
 
 def test_a_dish_whose_footage_cannot_be_read_does_not_hold_up_the_next(store, media):
@@ -201,36 +201,22 @@ def test_a_dish_whose_footage_cannot_be_read_does_not_hold_up_the_next(store, me
     assert proofs.run_once(find) == stuck['id']
     assert proofs.run_once(find) == nxt['id']
     statuses = dict(store.conn.execute('SELECT obligation_id, status FROM proofs').fetchall())
-    assert statuses == {stuck['id']: 'untraced', nxt['id']: 'ready'}
-
-
-def test_selected_identity_absence_withdraws_proof_but_description_failure_keeps_checked_pictures(store, media):
-    proofs = Proofs(store.root, store, media)
-    missing = late_dish(store, media)
-    proofs.run_once(found, check=lambda *_: {}, identify_selected=lambda *args, **kwargs: None)
-    assert proofs.items() == [] and not (proofs.dir / str(missing['id'])).exists()
-    item = late_dish(store, media)
-    def broken(*args, **kwargs):
-        raise OSError('identity description unavailable')
-    with pytest.raises(OSError):
-        proofs.run_once(found, check=lambda *_: {'checks': {'person_verified': True}}, identify_selected=broken)
-    assert [p['id'] for p in proofs.items()] == [item['id']]
-    assert proofs.image(item['id']).startswith(b'\xff\xd8')
+    assert statuses == {stuck['id']: 'untraced', nxt['id']: 'review'}
 
 
 def test_waiting_needs_new_late_photo_and_delay_then_reuses_trace_after_restart(store, media):
     proofs = Proofs(store.root, store, media)
     item = late_dish(store, media)
     now = utcnow()
-    traces, identities, checked = [], [], []
+    traces, checked = [], []
     def find(*args, **kwargs):
         traces.append(args)
         return found(*args) | {'method': 'journal', 'putting_action': 'left it behind'}
     def check(oid, trace, late, box, late_box):
         checked.append((trace, late))
         return {'status': 'waiting', 'reason': 'someone is still at the dish', 'checks': {'busy': True}}
-    proofs.run_once(find, identify=lambda *_: identities.append(1), now=now, check=check)
-    assert len(traces) == 1 and identities == [] and proofs.items() == []
+    proofs.run_once(find, now=now, check=check)
+    assert len(traces) == 1 and proofs.items() == []
     assert proofs.run_once(find, now=now+timedelta(minutes=6)) is None
     fresh = jpeg((20, 30, 40))
     moved = [.5, .6, .1, .1]
@@ -246,6 +232,7 @@ def test_waiting_needs_new_late_photo_and_delay_then_reuses_trace_after_restart(
         return {'checks': {'busy': False}}
     proofs.run_once(find, now=now+timedelta(minutes=6), check=accept)
     assert len(traces) == 1
+    review_passes(store)
     assert len(proofs.items(now+timedelta(minutes=6))) == 1
     assert (proofs.dir / str(item['id']) / 'late.jpg').read_bytes() == fresh
     saved = json.loads(store.conn.execute('SELECT data FROM proofs WHERE obligation_id=?', (item['id'],)).fetchone()[0])
@@ -289,6 +276,7 @@ def test_items_contract_and_batched_identity_basis(store, media):
         calls.append(ids)
         return {item['id']: 'same outfit as earlier'}
     store.suggestion_basis = basis
+    review_passes(store)
     [shown] = proofs.items()
     assert calls == [[item['id']]]
     assert set(shown) == {'id', 'dish', 'location', 'put_down_at', 'late_at', 'resident_id', 'resident_name',
@@ -305,6 +293,7 @@ def test_reject_validates_reason_and_not_a_dish_uses_review_dismissal(store, med
     proofs.run_once(found, check=lambda *_: {'checks': {'left_embedding': [1., 0.]}})
     with pytest.raises(ValueError):
         proofs.reject(item['id'], 'anything')
+    review_passes(store)
     proofs.reject(item['id'], 'not_a_dish')
     record = store.obligation(item['id'])
     assert record['lifecycle'] == 'dismissed' and record['reason'] == 'Not a dish'
@@ -318,6 +307,7 @@ def test_a_picked_up_dish_leaves_the_page_at_once_and_returns_if_seen_again(stor
     proofs = Proofs(store.root, store, media)
     item = late_dish(store, media)
     proofs.run_once(found)
+    review_passes(store)
     assert [p["id"] for p in proofs.items()] == [item["id"]]
     store.event("dish_picked_up", "Cup picked up from Dining table", item["id"])
     assert proofs.items() == []
@@ -352,6 +342,7 @@ def test_already_there_retries_before_rejected_before_and_checks_the_new_trace(s
     data = json.loads(store.conn.execute('SELECT data FROM proofs WHERE obligation_id=?', (item['id'],)).fetchone()[0])
     assert data['putting_at'] == checked[1]['putting']['at']
     assert data['checks'] == {'verified': True} and data['method'] == 'journal'
+    review_passes(store)
     assert len(proofs.items()) == 1
 
 
@@ -388,7 +379,7 @@ def test_already_there_uses_the_shared_budget_with_strictly_earlier_attempts(sto
     def check(*args):
         checks.append(args)
         return module.ALREADY_THERE
-    proofs.run_once(find, check=check, identify=lambda *_: pytest.fail('Rejected proof cannot identify someone'))
+    proofs.run_once(find, check=check)
     assert len(calls) == 4 and len(checks) == 3  # no unchecked result after the deadline
     assert calls[3] < calls[2] < calls[1]
     assert proofs.items() == []
@@ -404,6 +395,7 @@ def test_genuine_arrival_after_three_rejected_episodes_can_still_make_a_proof(st
         calls.append(earlier_than)
         return found(box, logged if earlier_than is None else earlier_than, until)
     proofs.run_once(find, check=lambda *_: ALREADY_THERE if len(calls) <= 3 else {})
+    review_passes(store)
     assert len(calls) == 4 and len(proofs.items()) == 1
 
 
@@ -470,6 +462,7 @@ def test_retry_waiting_keeps_earlier_trace_and_reuses_it_with_new_late_photo(sto
     media.save_snapshot(item['id'], jpeg((9, 8, 7)), LATE, at=now + timedelta(minutes=1), capture={'box': BOX})
     proofs = Proofs(store.root, store, media)
     proofs.run_once(find, check=lambda *_: {}, now=now + timedelta(minutes=6))
+    review_passes(store)
     assert len(calls) == 2 and len(proofs.items(now + timedelta(minutes=6))) == 1
     data = json.loads(store.conn.execute('SELECT data FROM proofs').fetchone()[0])
     assert data['putting_at'] == checks[1]['putting']['at']
@@ -513,6 +506,7 @@ def test_a_late_dish_with_no_proof_is_listed_until_it_is_gone_or_proved(store, m
     assert [p["id"] for p in proofs.out_items()] == [untraced["id"], traced["id"]]
     assert proofs.run_once(lambda *args, **kwargs: None) == untraced["id"]
     assert proofs.run_once(found) == traced["id"]
+    review_passes(store)
     [out] = proofs.out_items()
     assert out["id"] == untraced["id"] and out["resident_name"] is None and out["timing_known"]
     assert [p["id"] for p in proofs.items()] == [traced["id"]]
@@ -576,6 +570,7 @@ def test_house_review_exclusions_remove_shareable_proofs_until_undone(authentica
     person = runtime.store.add_resident('Sam')
     runtime.proofs.run_once(found)
     runtime.store.action(item['id'], 'confirm', resident_id=person['id'])
+    review_passes(runtime.store)
     assert ledger.tally(runtime.store)[0]['count'] == 1
     visit = next(v for v in client.get('/api/league/week').json()['visits'] if item['id'] in v['dish_ids'])
     for verdict in ('clean', 'not_dish'):
@@ -614,7 +609,7 @@ def footage(*times, asked=None):
 
 def test_held_proofs_need_two_pictures_of_someone_using_the_dish(store, media):
     from wash_dishes.proof_review import review
-    proofs = Proofs(store.root, store, media, review=True)
+    proofs = Proofs(store.root, store, media)
     used, moved, nobody = late_dish(store, media), late_dish(store, media), late_dish(store, media)
     for _ in range(3):
         oid = proofs.run_once(found)
@@ -662,11 +657,17 @@ def test_held_proofs_need_two_pictures_of_someone_using_the_dish(store, media):
     assert proofs.run_once(found) is None
 
 
-def test_without_review_proofs_are_ready_at_once(store, media):
+@pytest.mark.parametrize('data', [{}, {'review': {'passed': False}}, {'review': {'reason': 'no use seen'}}])
+def test_no_proof_reaches_the_page_before_someone_is_seen_using_the_dish(store, media, data):
     proofs = Proofs(store.root, store, media)
-    late_dish(store, media)
+    oid = late_dish(store, media)['id']
     proofs.run_once(found)
-    assert len(proofs.items()) == 1
+    assert proofs.items() == []
+    with pytest.raises(sqlite3.IntegrityError, match='proof_review'):
+        proofs._save(oid, 'ready', data)
+    with pytest.raises(sqlite3.IntegrityError, match='proof_review'), store.conn:
+        store.conn.execute("UPDATE proofs SET status='ready',data=? WHERE obligation_id=?", (json.dumps(data), oid))
+    assert proofs.items() == []
 
 
 def test_head_score_matches_a_logistic_model():
@@ -684,7 +685,7 @@ def test_original_inventory_frames_can_reopen_a_retained_failed_arrival(store, m
     from wash_dishes.putdown import UNSTABLE_ARRIVAL
     from wash_dishes.store import parse_stamp
 
-    proofs = Proofs(store.root, store, media, review=True)
+    proofs = Proofs(store.root, store, media)
     item = late_dish(store, media)
     oid = item['id']
     logged = parse_stamp(item['created_at'])

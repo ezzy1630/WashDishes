@@ -47,8 +47,7 @@ class Runtime:
         self.sequences = SequenceCollection(store, media)
         self.recovery = EvidenceRecovery(store, media, self.dataset)
         self.incidents = Incidents(store, media, self.sequences)
-        # WASHDISHES_PROOF_REVIEW=1 holds new proofs for the nightly picture check (proof_review.py).
-        self.proofs = Proofs(config.root, store, media, review=os.getenv("WASHDISHES_PROOF_REVIEW") == "1")
+        self.proofs = Proofs(config.root, store, media)
         # What the detector saw on every analysed frame, so a put-down can be looked up instead of re-scanned.
         self.journal = Journal(config.root / "journal.db")
         self.filmstrips = Filmstrips(store, media, self.journal, identify=self._identify_arrival)
@@ -136,8 +135,7 @@ class Runtime:
             if self.dish_verifier is None:
                 self.dish_verifier = DishVerifier(self.config.root)
             self.inventory.verify = store_hook(self.dish_verifier, self.store)
-            self.proofs.check = make_check(self.vision, self.dish_verifier, self.store, lock=self.lock,
-                                           follow_moves=self.proofs.finished == "review")
+            self.proofs.check = make_check(self.vision, self.dish_verifier, self.store, lock=self.lock, follow_moves=True)
         return self.vision
 
     def _clip_saved(self, obligation_id: int, label: str, evidence_id: str, path: Path) -> None:
@@ -235,7 +233,7 @@ class Runtime:
                     seeing = self.store.settings()["vision_enabled"] and self.local_vision().status()["ready"]
                 # Every proof is checked before it is shown; without vision there is nothing to check with.
                 if seeing:
-                    self.proofs.run_once(self._find_putdown, check=self.proofs.check, identify_selected=self._identify_putdown)
+                    self.proofs.run_once(self._find_putdown, check=self.proofs.check)
             except Exception:
                 # One bad recording or picture must not stop proofs for every later dish.
                 pass
@@ -302,54 +300,6 @@ class Runtime:
             enrolled_faces=faces, exclude_obligation=obligation_id)
         self.store.set_suggestion(obligation_id, resident, evidence, seen)
         return evidence_id
-
-    def _identify_putdown(self, obligation_id: int, jpeg: bytes, dish_box: list[float], at, *, person_box=None) -> list[float] | None:
-        """Box of the person putting the dish down, or None if nobody is within reach of it.
-
-        Their appearance replaces whatever the camera captured when it logged the dish (often a
-        while later and of someone else), so naming this proof trains on the right person and the
-        guess shown next to it is about them.
-        """
-        x, y, w, h = dish_box
-        cx, cy = x + w / 2, y + h / 2
-        def reach(person: dict) -> float:
-            px, py, pw, ph = person["box"]
-            return max(px - cx, 0, cx - px - pw) + max(py - cy, 0, cy - py - ph)
-        with self.lock:
-            engine = self.local_vision()
-            supplied = {"box": person_box} if person_box is not None else None
-            if supplied and (len(person_box) != 4 or any(not 0 <= v <= 1 for v in person_box)
-                             or person_box[2] <= 0 or person_box[3] <= 0):
-                supplied = None
-            person = supplied if supplied and reach(supplied) <= 0.1 else min(engine.people(jpeg), key=reach, default=None)
-            if person is None or reach(person) > 0.1:
-                self.store.replace_putdown_samples(obligation_id, {}, "", at=at)
-                self.store.set_suggestion(obligation_id, None, None)
-                return None
-            try:
-                cues, crop = engine.describe_person(jpeg, person["box"])
-                faces = engine.enrolled_faces()
-            except Exception:
-                self.store.replace_putdown_samples(obligation_id, {}, "", at=at)
-                self.store.set_suggestion(obligation_id, None, None)
-                return person["box"]
-            try:
-                face = engine.putdown_face(self.media.buffer, at.timestamp(), jpeg, person["box"], cues["outfit"])
-                if face is not None:
-                    cues["face"] = face
-            except Exception:
-                # Missing/expired recordings must not discard the valid anchor crop.
-                pass
-        settings = self.store.settings()
-        location = self.store.obligation(obligation_id)["location"]
-        context = next((a["id"] for a in monitoring_areas(settings) if a.get("name") == location), None)
-        evidence_id = self.media.save_snapshot(obligation_id, crop, "Who put it down (from footage)", at=at,
-                                               capture={"person_box": person["box"], "identity_source": "putdown"})
-        self.store.replace_putdown_samples(obligation_id, cues, evidence_id, at=at, context=context)
-        resident, evidence, _, seen = self.store.suggest_identity(cues, at=at, context=context, enrolled_faces=faces,
-                                                                exclude_obligation=obligation_id)
-        self.store.set_suggestion(obligation_id, resident, evidence, seen)
-        return person["box"]
 
     def _notify_worker(self) -> None:
         while not self.stop_event.wait(30):

@@ -293,7 +293,7 @@ def test_rejection_memory_survives_restart_but_not_different_spot_or_object(stor
     check.store = store
     item = late_dish(store, media)
     proofs = Proofs(store.root, store, media)
-    proofs._save(item["id"], "ready", {"box": BOX, "checks": {"left_embedding": [1., 0.]}})
+    proofs._save(item["id"], "ready", {"review": {"passed": True}, "box": BOX, "checks": {"left_embedding": [1., 0.]}})
     proofs.reject(item["id"], "not_a_dish")
     assert store.obligation(item["id"])["lifecycle"] == "dismissed"
     new = late_dish(store, media)
@@ -312,7 +312,7 @@ def test_wrong_photos_memory_does_not_teach_that_the_dish_is_not_a_dish(store, m
     check, _, _ = checker
     item = late_dish(store, media)
     proofs = Proofs(store.root, store, media)
-    proofs._save(item["id"], "ready", {"box": BOX, "checks": {"left_embedding": [1., 0.]}})
+    proofs._save(item["id"], "ready", {"review": {"passed": True}, "box": BOX, "checks": {"left_embedding": [1., 0.]}})
     proofs.reject(item["id"])
     assert store.obligation(item["id"])["lifecycle"] == "open"
     check.store = store

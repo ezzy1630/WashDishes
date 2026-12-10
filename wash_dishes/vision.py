@@ -439,52 +439,6 @@ class LocalVision:
         """Legacy whole-visit clips lack a person anchor; they cannot supply identity evidence."""
         return None
 
-    def putdown_face(self, buffer: Path, at: float, jpeg: bytes, person_box: Sequence[float],
-                     outfit: list[float]) -> list[float] | None:
-        """Look six seconds either side, requiring the same body and outfit in every used frame.
-
-        An unrelated lone face elsewhere in a visit is not the handler. At most six nearby frames
-        are examined, with gaps, overlapping people and conflicting faces causing abstention.
-        """
-        from .putdown import photos, segments
-
-        frames = [frame for segment in segments(buffer) if segment[0] <= at + 6 and segment[1] >= at - 6
-                  for frame in photos(segment) if 0.5 < abs(frame[0] - at) <= 6]
-        chosen = {}
-        for offset in (-6, -4, -2, 2, 4, 6):
-            frame = min(frames, key=lambda f: abs(f[0] - at - offset), default=None)
-            if frame and abs(frame[0] - at - offset) <= 1.2:
-                chosen[frame[0]] = frame[1]
-        faces = []
-        # Include the anchor's face so a different person's clearer face cannot replace it.
-        anchor = self._person_crop(self._image(jpeg), person_box)
-        face = self.sighting_face(anchor)
-        if face is not None:
-            faces.append(face)
-        for frame in chosen.values():
-            people = self.people(frame)
-            candidates = []
-            for person in people:
-                if box_iou(person_box, person["box"]) < 0.35:
-                    continue
-                # Overlapping bodies defeat a crop-based association; do not choose the larger face.
-                if any(other is not person and box_iou(other["box"], person["box"]) > 0.15 for other in people):
-                    continue
-                crop = self._person_crop(self._image(frame), person["box"])
-                vector = self._appearance(crop, ((0.12, 0.55), (0.55, 1.0)), 256)
-                if len(vector) == len(outfit):
-                    candidates.append((sum(a * b for a, b in zip(vector, outfit)), crop))
-            candidates.sort(key=lambda c: c[0], reverse=True)
-            if not candidates or candidates[0][0] < 0.94 or (len(candidates) > 1 and candidates[0][0] - candidates[1][0] < 0.055):
-                continue
-            face = self.sighting_face(candidates[0][1])
-            if face is not None:
-                if any(sum(a * b for a, b in zip(face, previous)) < 0.55 for previous in faces):
-                    return None
-                faces.append(face)
-        return _unit_vector([sum(values) for values in zip(*faces)]) if faces else None
-
-    @staticmethod
     def _person_crop(image: Any, box: Sequence[float]) -> Any:
         height, width = image.shape[:2]
         if len(box) != 4 or not all(math.isfinite(v) for v in box):

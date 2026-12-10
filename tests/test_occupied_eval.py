@@ -90,7 +90,7 @@ def test_automatic_replay_counts_only_complete_use_proofs(occupied, tmp_path):
     app = create_app(Config(tmp_path / "data", workers=False))
     runtime = app.state.runtime
     try:
-        worker = Proofs(runtime.store.root, runtime.store, runtime.media, review=True)
+        worker = Proofs(runtime.store.root, runtime.store, runtime.media)
         oid = late_dish(runtime.store, runtime.media)["id"]
         def arrival(*args, **kwargs):
             frames = found(*args, **kwargs)

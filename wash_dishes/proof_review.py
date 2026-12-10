@@ -1,7 +1,7 @@
 """An hourly look through the footage for someone USING each new proof's dish, by a small local
 vision-language model (Qwen3.5-2B).
 
-With WASHDISHES_PROOF_REVIEW=1 the tracer saves a finished proof as 'review' instead of 'ready',
+The tracer saves a finished proof as 'review', never 'ready',
 so it stays off the house page (the dish still shows as a plain still-out card) until this check
 passes it to 'ready' or marks it 'vetoed'. Run as `python -m wash_dishes review-proofs` with live
 analysis stopped: the model needs the Jetson's GPU memory. The recorder keeps running.

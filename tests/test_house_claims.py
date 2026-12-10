@@ -286,8 +286,6 @@ def test_claims_match_operator_frames_and_prioritize_a_use_and_late_pair(house_c
     item = late_dish(store, media)
     newer = late(c, kind='cup')
     media.save_snapshot(newer['id'], jpeg((20, 20, 20)), 'Person near this dish; handling is unverified')
-    proofs.finished = 'review'
-
     def arrival(*args, **kwargs):
         stages = found(*args, **kwargs)
         stages['left']['jpeg'] = jpeg((90, 90, 90))
@@ -395,8 +393,6 @@ def test_worker_review_surfaces_without_arrival_in_deadline_week(house_client, m
     league.start_week(store, now=now)
     item = late_dish(store, media)
     oid = item['id']
-    worker.finished = 'review'
-
     def arrival(*args, **kwargs):
         stages = found(*args, **kwargs)
         stages['left']['jpeg'] = jpeg((90, 90, 90))
