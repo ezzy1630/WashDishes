@@ -459,6 +459,19 @@ def _contact_candidates(candidates: list[dict], box: list[float]) -> list[dict]:
             and box_iou(c["person_box"], t["person_box"]) >= .15 for t in touching)]
 
 
+def _one_person(frames: Iterable[list[dict]]) -> bool:
+    last = None
+    for people in frames:
+        if len(people) > 1:
+            return False
+        for person in people:
+            same_track = last and person.get("track_id") is not None and person["track_id"] == last.get("track_id")
+            if last and not same_track and box_iou(person["box"], last["box"]) < .3:
+                return False
+            last = person
+    return True
+
+
 def _jpeg_patch(jpeg: bytes, box: list[float]):
     import io
 
@@ -867,7 +880,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
                        and distances[s[0]] > max(.25, threshold * 1.5)), default=before[0])
         during = [f for f in around if min(not_yet, settled_at - 10) <= f["at"] <= settled_at + .5]
         alone = (settled_at - not_yet <= ALONE_WITHIN
-                 and all(sum(d["kind"] == "person" for d in f["detections"]) <= 1 for f in during))
+                 and _one_person([d for d in f["detections"] if d["kind"] == "person"] for f in during))
         candidates = _contact_candidates(candidates, box) or (candidates if alone else [])
         if prefer_recent:
             recent = [c for c in candidates if c["at"] > left[0] - 5]

@@ -9,6 +9,7 @@ import base64
 import json
 import os
 from collections.abc import Callable
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -65,7 +66,7 @@ def already_there(key: str, before: bytes, after: bytes, box: list[float]) -> fl
     try:
         with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             answer = json.load(response)["answers"]["already_there"]["noul"]
-    except (URLError, OSError, ValueError, KeyError, TypeError):
+    except (URLError, HTTPException, OSError, ValueError, KeyError, TypeError):
         return None
     return float(answer) if isinstance(answer, (int, float)) else None
 

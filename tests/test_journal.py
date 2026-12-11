@@ -582,15 +582,17 @@ def test_late_journal_contact_without_exact_contact_cannot_hide_the_release(tmp_
         assert result["left"]["at"] > 29
 
 
-@pytest.mark.parametrize("others", [0, 1])
+@pytest.mark.parametrize("others", [0, 1, "earlier"])
 def test_neighboring_person_without_box_contact_must_be_the_only_one_in_the_kitchen(tmp_path, monkeypatch, others):
     person = PERSON | {"box": [.2, .2, .19, .5]}
     assert putdown._reach(BOX, person["box"]) < .1
-    across_the_room = [PERSON | {"box": [.8, .2, .15, .5]}] * others
+    stranger = PERSON | {"box": [.8, .2, .15, .5], "track_id": 2}
+    across_the_room = [stranger] * (others == 1)
     empty, dish = scene(False), scene(True)
     with Journal(tmp_path / "journal.db") as journal:
         for t in range(50):
-            journal.record(t, frame(t, t >= 20, across_the_room + [person] if 18 <= t <= 20 else [])["detections"])
+            journal.record(t, frame(t, t >= 20, across_the_room + [person] if 18 <= t <= 20
+                                    else [stranger] if others == "earlier" and 14 <= t <= 17 else [])["detections"])
         monkeypatch.setattr(putdown, "segments", lambda _: [(0, 50, tmp_path / "clip.ts")])
         monkeypatch.setattr(putdown, "samples", lambda *args: [putdown.Sample(t, putdown._jpeg_patch(dish if t >= 20 else empty, BOX)) for t in range(50)])
         monkeypatch.setattr(putdown, "decoded_photos", lambda _, **kw: [(t / 4, dish if t / 4 >= 20 else empty)

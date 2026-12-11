@@ -559,6 +559,24 @@ def test_a_different_dish_at_the_same_spot_gets_its_own_record(kitchen):
     assert kitchen.inventory.listing()[0]['obligation_id'] != record['id']
 
 
+def test_another_kind_of_dish_never_takes_over_a_lost_dishs_record(store, media):
+    kitchen = Kitchen(store, media)
+    kitchen.put('plate', 'plate', 'counter')()
+    kitchen.wait(40)
+    [record] = kitchen.items()
+    store.action(record['id'], 'confirm', resident_id=store.add_resident('Owner')['id'], now=kitchen.at)
+    kitchen.put('bag', 'bag', 'counter', dx=.02, dy=.05, size=(.1, .14))()
+    kitchen.hidden |= {'plate', 'bag'}
+    for _ in range(13):
+        kitchen.step(seconds=60)
+    kitchen.take('bag')()
+    kitchen.wait(10)
+    kitchen.relabel['plate'] = 'cup'
+    kitchen.hidden.clear()
+    kitchen.wait(65)
+    assert [i['obligation_id'] for i in kitchen.inventory.listing()] != [record['id']]
+
+
 def test_lights_turning_on_are_not_dishes(kitchen):
     kitchen.visit("counter", change=kitchen.put("plate", "plate", "counter"))
     kitchen.wait(40)

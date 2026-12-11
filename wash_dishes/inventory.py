@@ -1038,6 +1038,7 @@ class Inventory:
         self.lost = deque((e for e in self.lost if observed_at - e["at"] <= MOVE_WINDOW), maxlen=MAX_ITEMS)
         candidates = [e for e in [*self.lost, *self.in_hand]
                       if e["from"]["id"] == zone.area["id"] and e["item"].get("obligation_id") and not e["item"].get("sink_tracked")
+                      and same_dish_family(e["item"]["kind"], detection["kind"])
                       and box_iou(e["item"]["box"], detection["box"]) >= .55 and self._unchanged(e["item"], image)]
         if len(candidates) != 1 or any(box_iou(i["box"], detection["box"]) >= .3 for i in self._items_in(zone)):
             return False

@@ -64,7 +64,7 @@ def test_dishes_first_seen_already_out_are_searched_too_and_progress_is_counted(
     assert proofs.progress()["checking"] == 0 and len(proofs.items()) == 1
 
 
-@pytest.mark.parametrize("outcome,known", [({}, True), ({"moved_arrival": True}, False), ("dish already there in the before picture", False)])
+@pytest.mark.parametrize("outcome,known", [({}, True), ({"moved_arrival": True}, False), ({"status": "waiting", "reason": "busy"}, False), ("dish already there in the before picture", False)])
 def test_a_dish_first_seen_already_out_gets_the_put_down_time_the_footage_shows(store, media, outcome, known):
     proofs = Proofs(store.root, store, media, check=lambda *_: outcome)
     item = late_dish(store, media, timing_known=False)

@@ -108,7 +108,8 @@ export function dishPage(context) {
     empty("This dish isn’t here anymore.", "It may have been put away or the week moved on."));
   const dish = dishOf(data, id);
   const viewer = context.state.me?.resident.id;
-  const title = item?.title || visit?.title || "Dish";
+  const borrowed = visit && visit.dish_ids.length > 1 && (item || String(visit.dish_ids[0]) !== id);
+  const title = item?.title || (borrowed ? dish?.title : visit?.title) || "Dish";
   const place = item?.location || visit?.area || "";
   const paused = visit?.dispute?.state === "open";
   const owner = item && !paused ? ownerOf(data, item) : visit?.resident || null;
@@ -144,10 +145,10 @@ export function dishPage(context) {
   } else if (!item && dish?.verified_proof) {
     media = h("div", { class: "dish-hero" }, verifiedProof(dish));
   } else {
-    const src = dish?.photo_url || visit?.photo_url || null;
+    const src = dish?.photo_url || (borrowed ? null : visit?.photo_url) || null;
     const strip = visit?.filmstrip_url || null;
     if (src && imageURL(src)) media = h("div", { class: "dish-hero" }, photo(src, `${title} at ${place}`));
-    else if (strip && visit) media = h("div", { class: "dish-hero" }, photo(strip, `${title} at ${place}`, true, false, mediaSize(visit, true)));
+    else if (strip && visit && !borrowed) media = h("div", { class: "dish-hero" }, photo(strip, `${title} at ${place}`, true, false, mediaSize(visit, true)));
   }
 
   /** @type {File|null} */

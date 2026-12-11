@@ -1,5 +1,6 @@
 import io
 import json
+from http.client import IncompleteRead
 from urllib.error import URLError
 
 import pytest
@@ -44,7 +45,7 @@ def test_the_saved_key_asks_about_both_pictures_in_order(tmp_path, replies):
     assert first.getpixel(middle)[2] > 150 and second.getpixel(middle)[0] > 150  # blue before, red after
 
 
-@pytest.mark.parametrize("answer", [URLError("offline"), TimeoutError(), {"error": {"code": "safety"}}, {"answers": {}}])
+@pytest.mark.parametrize("answer", [URLError("offline"), TimeoutError(), IncompleteRead(b""), {"error": {"code": "safety"}}, {"answers": {}}])
 def test_no_answer_leaves_the_decision_to_the_local_checks(tmp_path, replies, answer):
     _, answers = replies
     answers.append(answer)
