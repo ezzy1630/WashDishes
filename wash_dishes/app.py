@@ -733,8 +733,8 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
             raise HTTPException(404, "Evidence not found.")
         if json.loads(item["capture"]).get("derived_sequence") and runtime.sequences.get(item["obligation_id"])["stale"]:
             raise HTTPException(409, "This record changed. Its collage is being updated; check again shortly.")
+        # Cleanup marks it expired when it deletes the file; marking it here would strand the file.
         if item["expired"] or parse_stamp(item["expires_at"]) <= utcnow():
-            store.expire_evidence(evidence_id)
             raise HTTPException(410, "This recording expired. Its event history is retained.")
         path = media.safe_path(item["filename"])
         if not path.exists():

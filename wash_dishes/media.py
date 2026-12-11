@@ -171,9 +171,9 @@ class Media:
                 if recording.end < min(cutoff.timestamp(), now.timestamp() - 30):
                     recording.path.unlink(missing_ok=True)
                     removed += 1
-            for evidence in self.store.all_evidence(include_expired=True):
+            for evidence in self.store.all_evidence():
                 path = self.safe_path(evidence["filename"])
-                if evidence["expired"] or parse_stamp(evidence["expires_at"]) <= now or not path.exists():
+                if parse_stamp(evidence["expires_at"]) <= now or not path.exists():
                     existed = path.exists()
                     path.unlink(missing_ok=True)
                     self.store.expire_evidence(evidence["id"])

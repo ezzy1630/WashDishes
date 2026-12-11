@@ -221,7 +221,7 @@ class SequenceCollection:
         """One bounded background batch. Saved originals and the existing media quota remain authoritative."""
         with self.lock:
             with self.store.lock:
-                ids = [r[0] for r in self.store.conn.execute("SELECT obligation_id FROM evidence WHERE kind='snapshot' AND obligation_id IS NOT NULL GROUP BY obligation_id ORDER BY max(label LIKE 'Matching dish still visible after the deadline%') DESC, obligation_id DESC")]
+                ids = [r[0] for r in self.store.conn.execute("SELECT obligation_id FROM evidence WHERE expired=0 AND expires_at>? AND kind='snapshot' AND obligation_id IS NOT NULL GROUP BY obligation_id ORDER BY max(label LIKE 'Matching dish still visible after the deadline%') DESC, obligation_id DESC", (stamp(),))]
             if obligation_id is not None:
                 ids = [obligation_id]
             updated = 0

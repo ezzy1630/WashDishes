@@ -1216,10 +1216,10 @@ class Store:
             row = self.conn.execute("SELECT * FROM evidence WHERE id=?", (evidence_id,)).fetchone()
             return dict(row) if row else None
 
-    def all_evidence(self, *, include_expired: bool = False) -> list[dict]:
+    def all_evidence(self) -> list[dict]:
+        """Evidence whose file is still kept, oldest first."""
         with self.lock:
-            where = "" if include_expired else " WHERE expired=0"
-            return [dict(row) for row in self.conn.execute("SELECT * FROM evidence" + where + " ORDER BY created_at")]
+            return [dict(row) for row in self.conn.execute("SELECT * FROM evidence WHERE expired=0 ORDER BY created_at")]
 
     def expire_evidence(self, evidence_id: str) -> None:
         with self.lock, self.conn:
