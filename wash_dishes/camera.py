@@ -200,8 +200,9 @@ class Camera:
                 with self.lock:
                     if process is not self.process:
                         return
-                    self.frame, self.frame_time = frame, stamp()
-                    observed_at = self.frame_time
+                    now = utcnow()
+                    self.frame, self.frame_time = frame, stamp(now)
+                    observed_at = now.isoformat()  # A stamp's whole second would make four frames look like one.
                     self.message = "Camera connected. Recording locally." + ("" if self.relayed else " Install go2rtc for smooth live video and to keep the camera password out of the process list.")
                 # Vision runs independently; a slow detector cannot block the recording pipe.
                 if self.callback:

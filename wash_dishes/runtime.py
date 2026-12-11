@@ -346,7 +346,8 @@ class Runtime:
                     analysis = None
             if analysis and frame:
                 current = self.store.settings()
-                observed_at = parse_stamp(frame[2])
+                captured_at = parse_stamp(frame[2])
+                observed_at = captured_at.replace(microsecond=0)  # Records are kept to the second.
                 if not current["camera_enabled"] or not current["vision_enabled"] or frame[1] != self.camera.stream_generation or (utcnow() - observed_at).total_seconds() > 15:
                     self.reset_observations()
                     continue
@@ -383,16 +384,16 @@ class Runtime:
                         self.vision_message = "An observation could not be saved. Check data storage; manual review remains available."
                         continue
                     finally:
-                        self._remember_frame(observed_at, analysis["detections"], looked, areas)
+                        self._remember_frame(captured_at, analysis["detections"], looked, areas)
                     analysis["latency_ms"] = round((time.monotonic() - analyzed) * 1000)
-                    self.publish_live(frame[0], frame[1], frame[2], analysis, areas, inventory)
+                    self.publish_live(frame[0], frame[1], stamp(observed_at), analysis, areas, inventory)
                 try:
                     by_area = self.live["by_area"] if self.live else {}
                     self.dataset.consider(frame[0], analysis, by_area, notable=self.inventory.notable, observed_at=observed_at)
                 except OSError:
                     pass
 
-    def _remember_frame(self, observed_at, detections: list[dict], looked: list[dict], areas: list[dict]) -> None:
+    def _remember_frame(self, captured_at, detections: list[dict], looked: list[dict], areas: list[dict]) -> None:
         """Journal the frame with the closer area looks made for it. The full-room pass misses the small
         and nested dishes those looks exist to catch, and the put-down finder only knows what is here."""
         # As in the inventory, a detail-model box counts only inside its own area. The room pass is kept
@@ -401,7 +402,7 @@ class Runtime:
                                    or d["detail_area"] == (area_for(d["box"], areas) or {}).get("id")])
         extra = [d for d in looked if not any(d["kind"] == seen["kind"] and box_iou(d["box"], seen["box"]) >= .5 for seen in detections)]
         try:
-            self.journal.record(observed_at.timestamp(), [*detections, *extra])
+            self.journal.record(captured_at.timestamp(), [*detections, *extra])
         except Exception:
             pass  # History helps find put-downs later; it must never stop live tracking.
 

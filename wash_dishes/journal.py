@@ -47,7 +47,8 @@ class Journal:
             # unbounded RAM queue. Preserve the failed batch and let the caller retry.
             if len(self.pending) >= self.batch_size:
                 self.flush()
-            if self.last_at is not None and abs(at - self.last_at) < 1 / self.max_fps - 1e-6:
+            # Frames at the camera's own rate arrive a little unevenly; only a faster source is thinned.
+            if self.last_at is not None and abs(at - self.last_at) < .8 / self.max_fps:
                 return False
             self.pending.append((at, _encode(detections, tracked=True)))
             self.last_at = at
