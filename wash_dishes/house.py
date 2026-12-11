@@ -1159,7 +1159,7 @@ class House:
                     raise missing
                 info = path.stat()
                 frames.append((key, path, info.st_mtime_ns, info.st_size))
-            return _put_down_jpeg(store.dish_description(item['dishes']), json.dumps(data, sort_keys=True), tuple(frames))
+            return _put_down_jpeg(collage.dish_name(item['dishes']).capitalize(), json.dumps(data, sort_keys=True), tuple(frames))
         except (OSError, ValueError):
             raise missing from None
 
