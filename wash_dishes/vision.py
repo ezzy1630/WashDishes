@@ -10,6 +10,7 @@ import importlib.util
 import json
 import math
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -44,6 +45,13 @@ _MAX_ENROLLMENT_BYTES = 2 * 1024 * 1024
 
 class VisionError(RuntimeError):
     """A user-correctable local model, dependency, image, or enrollment error."""
+
+
+def refuse_on_mac() -> None:
+    """Call before loading model weights. Training and replays have made Ezzy's Mac unusable while he was on it."""
+    if sys.platform == "darwin" and not os.environ.get("WASHDISHES_MAC_JOBS"):
+        raise VisionError("Models don't run on Ezzy's Mac. Run this on the Jetson, or on a machine Ezzy named. "
+                          "If Ezzy named this Mac for this job, set WASHDISHES_MAC_JOBS=1 and run it under nice.")
 
 
 def detector_kind(label: str) -> str:
@@ -383,6 +391,7 @@ class LocalVision:
         if not status["ready"]:
             raise VisionError(status["message"])
         try:
+            refuse_on_mac()
             YOLO = _import_yolo_offline(self.root / "vision-settings")
             import torch
             available = torch.cuda.is_available()

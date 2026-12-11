@@ -80,6 +80,8 @@ class Judge:
     def _load(self):
         # The Jetson shares memory between CPU and CUDA. This model needs the
         # analysis memory even on CPU. Unlinked candidates never load it.
+        from .vision import refuse_on_mac
+        refuse_on_mac()
         if self.require_exclusive is not None:
             self.require_exclusive()
         import torch

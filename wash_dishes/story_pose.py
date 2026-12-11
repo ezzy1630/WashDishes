@@ -17,8 +17,9 @@ class PoseRanker:
         import cv2
         import numpy as np
 
-        from .vision import LocalVision, _import_yolo_offline
+        from .vision import LocalVision, _import_yolo_offline, refuse_on_mac
         if self.model is None:
+            refuse_on_mac()
             YOLO = _import_yolo_offline(self.settings)
             self.model = YOLO(str(self.path.resolve()), task='pose')
             self.model.add_callback('on_predict_start', LocalVision._limit_inference_threads)

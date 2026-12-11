@@ -12,7 +12,15 @@ import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from .vision import DETECTOR_NAME, KINDS, SFACE_NAME, YUNET_NAME, VisionError, _import_yolo_offline
+from .vision import (
+    DETECTOR_NAME,
+    KINDS,
+    SFACE_NAME,
+    YUNET_NAME,
+    VisionError,
+    _import_yolo_offline,
+    refuse_on_mac,
+)
 
 YUNET_URL = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
 SFACE_URL = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
@@ -162,6 +170,7 @@ def train_detector(root: Path, data_yaml: Path, *, epochs: int = 80, imgsz: int 
 
     The result is saved beside the current detector; switch to it in Setup only if it scores better.
     """
+    refuse_on_mac()
     models = Path(root) / "models"
     base = _download(BASE_URL, models / "yolo26s.pt", BASE_SHA256, size=20422725)
     YOLO = _import_yolo_offline(Path(root) / "vision-settings")

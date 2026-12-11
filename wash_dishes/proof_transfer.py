@@ -18,7 +18,7 @@ from .process_lock import process_lock
 from .putdown import decoded_photos, samples
 from .recordings import retained_segments
 from .store import parse_stamp, stamp
-from .vision import box_iou
+from .vision import box_iou, refuse_on_mac
 
 MAX_WINDOW = 20 * 60
 TRACK_SECONDS = 30
@@ -105,6 +105,7 @@ def forward_pictures(segments, start, deadline):
 
 class MaskTracker:
     def __init__(self, model_dir, device):
+        refuse_on_mac()
         import torch
         from transformers import Sam2VideoModel, Sam2VideoProcessor
 
