@@ -298,6 +298,13 @@ def test_alternate_finds_the_appearance_change_during_a_journal_gap(tmp_path, mo
                    for candidate in proposal["candidates"])
 
 
+@pytest.fixture(autouse=True)
+def patches_from_pictures(monkeypatch):
+    """Tests draw whole pictures; the finder's fast look at just the spot comes from the same ones."""
+    monkeypatch.setattr(putdown, "decoded_patches", lambda segment, box, **window: [
+        (at, putdown._jpeg_patch(jpeg, box)) for at, jpeg in putdown.decoded_photos(segment, **window)])
+
+
 @pytest.mark.parametrize("detection_delay", [0, 4])
 def test_finder_returns_ordered_real_frames_candidates_and_departure_metadata(tmp_path, monkeypatch, detection_delay):
     person = PERSON | {"box": [.2, .2, .25, .5]}
@@ -381,6 +388,67 @@ def test_gap_search_skips_past_episodes_but_preserves_the_outage_boundary(tmp_pa
         assert journal_arrival(recent, BOX, 99) == JOURNAL_ARRIVAL_GAP
 
 
+def log(seen, *, hide=lambda t: False, seconds=3600, every=1):
+    """A detector log of one spot: seen(t) is how often the dish is reported at that moment."""
+    import random
+    chance = random.Random(4)
+    for t in range(0, seconds, every):
+        if not hide(t):
+            yield frame(t, chance.random() < seen(t))
+
+
+def test_the_log_finds_the_switch_through_misses_false_sightings_and_outages():
+    # The detector reports the dish in under a third of the frames, and something else there 3% of the time.
+    frames = list(log(lambda t: .3 if t >= 2000 else .03, hide=lambda t: 600 <= t < 900 or 2400 <= t < 2700))
+    [switch] = putdown.detector_switches(frames, BOX)
+    assert switch.empty <= 2000 <= switch.dish and switch.dish - switch.empty <= 90
+
+
+def test_the_log_lists_each_stay_newest_first_and_a_person_in_the_way_is_no_evidence():
+    blocking = PERSON | {"box": BOX}
+    frames = [f if not 1500 <= f["at"] < 1700 else frame(f["at"], False, [blocking])
+              for f in log(lambda t: .9 if 600 <= t < 1200 or t >= 1400 else 0)]
+    newest, older = putdown.detector_switches(frames, BOX)
+    assert newest.empty <= 1400 <= newest.dish
+    assert older.empty <= 600 <= older.dish
+
+
+def test_four_looks_a_second_weigh_the_same_as_one():
+    once = list(log(lambda t: 1 if 2000 <= t else 0))
+    fourfold = [f | {"at": f["at"] + i / 4} for f in once for i in range(4)]
+    assert putdown.detector_switches(once, BOX) == putdown.detector_switches(fourfold, BOX)
+
+
+def test_a_log_that_never_changed_or_never_saw_the_dish_has_no_switch():
+    assert putdown.detector_switches(log(lambda t: 1), BOX) == []
+    assert putdown.detector_switches(log(lambda t: 0), BOX) == []
+    assert putdown.detector_switches([], BOX) == []
+
+
+def test_finder_uses_the_log_where_a_frame_by_frame_walk_stops_at_an_outage(tmp_path, monkeypatch):
+    """The detector stopped for ten seconds an hour after the dish landed: the dish still landed at 2000."""
+    person = PERSON | {"box": [.2, .2, .25, .5]}
+    empty, dish = scene(False), scene(True)
+    checked = []
+    with Journal(tmp_path / "journal.db") as journal:
+        for t in range(6000):
+            if not 5500 <= t < 5510:
+                journal.record(t, frame(t, t >= 2000, [person] if 1998 <= t <= 2000 else [])["detections"])
+        monkeypatch.setattr(putdown, "segments", lambda _: [(t, t + 10, tmp_path / f"1-{t // 10:06}.ts") for t in range(0, 6000, 10)])
+
+        def samples(segment, *_):
+            checked.append(segment)
+            return [putdown.Sample(t, putdown._jpeg_patch(dish if t >= 2000 else empty, BOX)) for t in range(segment[0], segment[1], 2)]
+
+        monkeypatch.setattr(putdown, "samples", samples)
+        monkeypatch.setattr(putdown, "decoded_photos", lambda segment, **kw: [
+            (t / 4, dish if t / 4 >= 2000 else empty) for t in range(segment[0] * 4, segment[1] * 4) if kw["t0"] <= t / 4 <= kw["t1"]])
+        result = putdown.find_putdown_journal(journal, tmp_path, BOX, 5700, 5990)
+    assert isinstance(result, dict), result
+    assert abs(result["putting"]["at"] - 2000) <= 3 and result["before"]["at"] < 2000
+    assert len(checked) < 40  # A walk back through the pictures needed over a hundred looks.
+
+
 @pytest.mark.parametrize("next_prefix,next_number,previous_end,expected", [
     ("1", 1, 196.005, True),
     ("1", 1, 195.7, True),
@@ -395,6 +463,7 @@ def test_patch_rewinds_minutes_late_recognition_to_the_actual_reach(
     with Journal(tmp_path / "journal.db") as journal:
         for t in range(300):
             journal.record(t, frame(t, t >= 200, [person] if 18 <= t <= 20 else [])["detections"])
+        monkeypatch.setattr(putdown, "detector_switches", lambda *_, **__: [])  # The log alone found nothing.
         # The last keyframe in the containing clip is too far away, even
         # though the next clip starts five milliseconds after the lookup.
         seam = 196.005
@@ -422,19 +491,25 @@ def test_finder_does_not_call_detector_for_missing_history(tmp_path):
         assert putdown.find_putdown_journal(journal, tmp_path, BOX, 30, 50) == JOURNAL_TOO_NEW
 
 
-def test_brief_clear_glimpse_during_handling_cannot_be_the_left_frame(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stays_until", [45, 85])
+def test_brief_clear_glimpse_during_handling_cannot_be_the_left_frame(tmp_path, monkeypatch, stays_until):
     person = PERSON | {"box": [.2, .2, .25, .5]}
     empty, dish = scene(False), scene(True)
     with Journal(tmp_path / "journal.db") as journal:
-        for t in range(70):
-            nearby = [person] if 18 <= t <= 19 or 23 <= t <= 45 else []
+        for t in range(120):
+            nearby = [person] if 18 <= t <= 19 or 23 <= t <= stays_until else []
             journal.record(t, frame(t, t >= 20, nearby)["detections"])
         monkeypatch.setattr(putdown, "journal_arrival", lambda *args, **kwargs: putdown.Arrival(17, 20, 21, False, "vessel"))
-        monkeypatch.setattr(putdown, "segments", lambda _: [(0, 70, tmp_path / "clip.ts")])
-        monkeypatch.setattr(putdown, "samples", lambda *args: [putdown.Sample(t, putdown._jpeg_patch(dish if t >= 20 else empty, BOX)) for t in range(70)])
+        monkeypatch.setattr(putdown, "segments", lambda _: [(0, 120, tmp_path / "clip.ts")])
+        monkeypatch.setattr(putdown, "samples", lambda *args: [putdown.Sample(t, putdown._jpeg_patch(dish if t >= 20 else empty, BOX)) for t in range(120)])
         monkeypatch.setattr(putdown, "decoded_photos", lambda _, **kw: [(t / 4, dish if t / 4 >= 20 else empty)
-                                                                     for t in range(280) if kw["t0"] <= t / 4 <= kw["t1"]])
-        assert putdown.find_putdown_journal(journal, tmp_path, BOX, 50, 69) == "the footage has no clear view after the handling finished"
+                                                                     for t in range(480) if kw["t0"] <= t / 4 <= kw["t1"]])
+        result = putdown.find_putdown_journal(journal, tmp_path, BOX, 50, 119)
+        if stays_until == 85:
+            assert result == "the footage has no clear view after the handling finished"
+        else:
+            assert isinstance(result, dict), result
+            assert result["left"]["at"] > 46 and result["putting"]["at"] < 22
 
 
 @pytest.mark.parametrize("recording_gap", [False, True])
@@ -513,18 +588,21 @@ def test_late_journal_contact_without_exact_contact_cannot_hide_the_release(tmp_
         assert result["left"]["at"] > 29
 
 
-def test_neighboring_person_without_box_contact_is_not_a_putting_frame(tmp_path, monkeypatch):
+@pytest.mark.parametrize("others", [0, 1])
+def test_neighboring_person_without_box_contact_must_be_the_only_one_in_the_kitchen(tmp_path, monkeypatch, others):
     person = PERSON | {"box": [.2, .2, .19, .5]}
     assert putdown._reach(BOX, person["box"]) < .1
+    across_the_room = [PERSON | {"box": [.8, .2, .15, .5]}] * others
     empty, dish = scene(False), scene(True)
     with Journal(tmp_path / "journal.db") as journal:
         for t in range(50):
-            journal.record(t, frame(t, t >= 20, [person] if 18 <= t <= 20 else [])["detections"])
+            journal.record(t, frame(t, t >= 20, across_the_room + [person] if 18 <= t <= 20 else [])["detections"])
         monkeypatch.setattr(putdown, "segments", lambda _: [(0, 50, tmp_path / "clip.ts")])
         monkeypatch.setattr(putdown, "samples", lambda *args: [putdown.Sample(t, putdown._jpeg_patch(dish if t >= 20 else empty, BOX)) for t in range(50)])
         monkeypatch.setattr(putdown, "decoded_photos", lambda _, **kw: [(t / 4, dish if t / 4 >= 20 else empty)
                                                                      for t in range(200) if kw["t0"] <= t / 4 <= kw["t1"]])
-        assert isinstance(putdown.find_putdown_journal(journal, tmp_path, BOX, 30, 49), str)
+        result = putdown.find_putdown_journal(journal, tmp_path, BOX, 30, 49)
+        assert isinstance(result, str if others else dict), result
 
 
 def test_earlier_clear_view_prevents_uncovering_an_old_dish_becoming_arrival(tmp_path, monkeypatch):
