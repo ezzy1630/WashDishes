@@ -45,18 +45,17 @@ export function priorPresence(dish, location, data, watch, offline) {
       status.textContent = "No one was seen near it in the hour before.";
       return null;
     }
-    const rows = moments.map((moment) => {
+    const strip = h("div", { class: "presence-strip" }, moments.map((moment) => {
       const seconds = Math.floor(moment.seconds);
       const duration = seconds >= 60 ? `${Math.floor(seconds / 60)} min` : seconds > 0 ? `${seconds} sec` : "Brief sighting";
-      return row({
-        label: when(new Date(moment.start * 1000).toISOString(), data.week.timezone),
-        detail: duration,
-        thumb: imageURL(moment.thumbnail_url),
-        leading: "film", tile: "gray",
-        run: () => watch(moment.at),
-      });
-    });
-    status.replaceWith(...rows);
+      const src = imageURL(moment.thumbnail_url);
+      return h("button", { type: "button", class: "presence-moment", onclick: () => watch(moment.at) },
+        src ? h("img", { class: "row-thumb", src, alt: "", loading: "lazy", referrerpolicy: "no-referrer" })
+          : h("span", { class: "row-thumb", "aria-hidden": "true" }),
+        h("strong", {}, when(new Date(moment.start * 1000).toISOString(), data.week.timezone)),
+        h("span", {}, duration));
+    }));
+    status.parentElement?.replaceWith(strip);
     section.append(h("p", { class: "group-note" }, "Watch what happened before naming anyone."));
     return moments[0].at;
   }).catch(() => {
@@ -92,8 +91,9 @@ function basisSelect(hasProof) {
 }
 
 /** @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {boolean} hasProof @param {number|null} [suggestionId] */
-function namePeople(visit, data, context, hasProof, suggestionId) {
+function peopleGrid(visit, data, context, hasProof, suggestionId) {
   const people = [...data.standings].sort((a, b) => a.name.localeCompare(b.name));
+  const viewer = String(context.state.me?.resident.id);
   const choices = bases(hasProof);
   let how = choices[0].value;
   const picker = h("div", { class: "basis-picker" });
@@ -105,24 +105,27 @@ function namePeople(visit, data, context, hasProof, suggestionId) {
     }));
   }
   paint();
-  openSheet(visit.dish_ids.length > 1 ? "Who used these?" : "Who used it?", [
-    h("p", { class: "sheet-caption", "aria-hidden": "true" }, "How do you know?"),
-    picker,
-    visit.dish_ids.length > 1 ? h("p", { class: "help sheet-caption" }, "This applies the name to every dish in the visit.") : null,
-    h("div", { class: "group-rows name-chips", role: "group", "aria-label": "Choose a housemate" },
-      ...people.map((person) => {
-        const choice = write(context, row({ label: person.name, chevron: false, run: () => {
-          closeSheet();
+  return h("div", { class: "people-picker" },
+    h("div", { class: "people-grid", role: "group", "aria-label": "Choose a housemate" },
+      people.map((person) => {
+        const choice = write(context, h("button", { type: "button", class: "person-choice", "aria-label": person.name, onclick: () => {
+          if (choice.closest("dialog")) closeSheet();
           void context.mutate(visit, "name", {
             resident_id: person.resident_id, basis: how,
             ...(suggestionId ? { suggestion_id: suggestionId } : {}),
           }, `Named ${person.name}`);
-        } }));
-        choice.classList.add("person-row");
-        if (suggestionId && choice instanceof HTMLButtonElement) namingWrite(choice, context);
-        choice.prepend(avatar(person.name));
+        } }, avatar(person.name), h("span", { class: "person-name" }, String(person.resident_id) === viewer ? "Me" : person.name)));
+        if (suggestionId) namingWrite(choice, context);
         return choice;
       })),
+    h("div", { class: "people-basis" }, h("span", { "aria-hidden": "true" }, "How do you know?"), picker));
+}
+
+/** @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {boolean} hasProof @param {number|null} [suggestionId] */
+function namePeople(visit, data, context, hasProof, suggestionId) {
+  openSheet(visit.dish_ids.length > 1 ? "Who used these?" : "Who used it?", [
+    visit.dish_ids.length > 1 ? h("p", { class: "help sheet-caption" }, "This applies the name to every dish in the visit.") : null,
+    h("div", { class: "group-rows" }, peopleGrid(visit, data, context, hasProof, suggestionId)),
   ]);
 }
 
@@ -243,9 +246,12 @@ export async function openNamingSuggestion(visit, data, context, otherwise) {
     return;
   }
   const anchor = document.activeElement;
+  const from = location.href;
   const hasProof = hasUsePhotos(visit, data);
   const suggestion = await loadSuggestion(visit, context);
-  if (context.state.offline || !anchor?.isConnected || document.activeElement !== anchor) return;
+  const waiting = anchor?.isConnected ? anchor : document.body;
+  if (context.state.offline || location.href !== from || document.activeElement !== waiting
+      || document.querySelector("dialog[open]")) return;
   if (suggestion) {
     openSheet(`Looks like ${suggestion.name}`, suggestionCard(visit, data, context, suggestion, hasProof, true));
   } else if (otherwise) {
@@ -258,14 +264,11 @@ export async function openNamingSuggestion(visit, data, context, otherwise) {
 /** @param {Visit} visit @param {Week} data @param {ScreenContext} context */
 export function attribution(visit, data, context) {
   const hasProof = hasUsePhotos(visit, data);
-  const fallback = visit.can_name ? write(context, row({
-    label: "I Recognize Who Used It", leading: "person", tile: "blue",
-    run: () => namePeople(visit, data, context, hasProof),
-  })) : null;
+  const fallback = visit.can_name ? peopleGrid(visit, data, context, hasProof) : null;
   if (fallback) {
     void loadSuggestion(visit, context).then((suggestion) => {
       if (!suggestion || !fallback.isConnected || context.state.offline
-          || document.activeElement === fallback || document.querySelector("dialog[open]")) return;
+          || fallback.contains(document.activeElement) || document.querySelector("dialog[open]")) return;
       fallback.replaceWith(suggestionCard(visit, data, context, suggestion, hasProof));
     });
   }

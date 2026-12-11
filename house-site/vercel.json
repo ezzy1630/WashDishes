@@ -125,6 +125,10 @@
     {
       "source": "/dish",
       "destination": "/index.html"
+    },
+    {
+      "source": "/person",
+      "destination": "/index.html"
     }
   ]
 }

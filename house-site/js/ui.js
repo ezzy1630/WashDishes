@@ -83,10 +83,18 @@ export function tabGlyph(name) {
   svg.append(p);
   return svg;
 }
+/** @type {Map<string, number>} */
+const roster = new Map();
+/** @param {string[]} names */
+export function setRoster(names) {
+  roster.clear();
+  [...names].sort((a, b) => a.localeCompare(b)).forEach((name, i) => roster.set(name, i % 10));
+}
 /** @param {string} name @param {string} [className] */
 export function avatar(name, className = "") {
   const letters = name.trim().split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
-  return h("span", { class: `avatar ${className}`, "aria-hidden": "true" }, letters);
+  const color = roster.get(name);
+  return h("span", { class: `avatar ${color === undefined ? "" : `who-${color}`} ${className}`.trim(), "aria-hidden": "true" }, letters);
 }
 /**
  * @param {string} label @param {{value:string,label:string}[]} options @param {string} value @param {(value:string)=>void} change
@@ -125,6 +133,10 @@ export function segmented(label, options, value, change) {
 /** @param {string} label @param {(event:MouseEvent)=>void} run @param {string} [className] */
 export const button = (label, run, className = "") =>
   h("button", { type: "button", class: className, onclick: run }, label);
+/** @param {string} label @param {IconName|null} glyph @param {(event:MouseEvent)=>void} run @param {'filled'|'plain'|'danger'} [tone] */
+export function capsule(label, glyph, run, tone = "plain") {
+  return h("button", { type: "button", class: `capsule capsule-${tone}`, onclick: run }, glyph ? icon(glyph) : null, h("span", {}, label));
+}
 /** @param {string} label @param {HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement} input @param {string} [help] */
 export function field(label, input, help = "") {
   const id = input.name || `field-${Math.random().toString(36).slice(2)}`;
@@ -484,6 +496,43 @@ function dragToDismiss(handle, panel) {
     panel.style.transition = "";
     panel.style.transform = "";
   });
+}
+
+/** @param {{anchor:HTMLElement,title:string,details:string,src:string|null,due:HTMLElement,open:()=>void,actions:(HTMLElement|null)[],onclose:()=>void}} peek */
+export function openPeek({ anchor, title, details, src, due, open, actions, onclose }) {
+  const dialog = document.getElementById("peek");
+  if (!(dialog instanceof HTMLDialogElement)) return;
+  const image = imageURL(src);
+  const stack = h("div", { class: "peek-stack", tabindex: "-1", autofocus: true },
+    h("button", { type: "button", class: "peek-card", onclick: open },
+      image ? h("img", { src: image, alt: `Photo of ${title}`, referrerpolicy: "no-referrer" }) : null,
+      h("span", { class: "peek-text" },
+        h("strong", { id: "peek-title" }, title),
+        due,
+        details ? h("span", { class: "peek-details" }, details) : null)),
+    h("div", { class: "peek-menu" }, actions));
+  const rect = anchor.getBoundingClientRect();
+  stack.style.transformOrigin = `50% ${Math.round(((rect.top + rect.height / 2) / window.innerHeight) * 100)}%`;
+  dialog.replaceChildren(stack);
+  dialog.classList.remove("peek-closing");
+  dialog.onclick = (event) => {
+    if (event.target === dialog || event.target === stack) closePeek();
+  };
+  dialog.oncancel = (event) => {
+    event.preventDefault();
+    closePeek();
+  };
+  dialog.onclose = () => {
+    dialog.replaceChildren();
+    onclose();
+    if (anchor.isConnected) anchor.focus({ preventScroll: true });
+  };
+  dialog.showModal();
+}
+export function closePeek() {
+  const dialog = document.getElementById("peek");
+  if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return;
+  dialog.close();
 }
 
 /** @type {ReturnType<typeof setTimeout>|null} */

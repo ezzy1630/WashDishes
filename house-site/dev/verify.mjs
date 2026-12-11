@@ -93,13 +93,16 @@ async function navigation(page, label) {
   await tabNamed(page, tab).click();
   await page.locator("#main h1").waitFor();
 }
-async function openNamePicker(page) {
-  await page.getByRole("button", { name: "I recognize who used it" })
-    .or(page.getByRole("button", { name: "Someone else", exact: true })).click();
-}
 async function nameResident(page, name) {
-  await openNamePicker(page);
-  await page.getByRole("dialog").getByRole("button", { name, exact: true }).click();
+  const someoneElse = page.locator("article.naming").getByRole("button", { name: "Someone else", exact: true });
+  await someoneElse.waitFor({ timeout: 600 }).catch(() => {});
+  const suggested = await someoneElse.count();
+  if (suggested) await someoneElse.click();
+  await page.locator(suggested ? "dialog[open]" : "article.naming").getByRole("button", { name, exact: true }).click();
+}
+async function openDish(page, title) {
+  await page.locator(".mine-page .dish-row").filter({ hasText: title }).first().click();
+  await page.locator(".dish-page").waitFor();
 }
 async function signOutVia(page) {
   await navigation(page, "My dishes");
@@ -345,6 +348,12 @@ try {
         assert.ok(await notDish.isDisabled(), "the preview disables Not a Dish offline");
         await context.setOffline(false);
         await dishPreview.getByRole("button", { name: "Name Who Used It" }).click();
+        const nameSheet = page.getByRole("dialog", { name: "Looks like Wren" });
+        await nameSheet.getByRole("button", { name: "Confirm", exact: true }).waitFor();
+        await dishPreview.waitFor({ state: "hidden" });
+        await page.locator(".sheet-close").click();
+        await nameSheet.waitFor({ state: "hidden" });
+        await dish.tap();
         await route("/dish");
         await page.waitForFunction(() =>
           document.querySelector(".page-dish") && !document.documentElement.dataset.motion);
@@ -695,8 +704,9 @@ try {
       );
 
       await page.getByRole("button", { name: "Someone else", exact: true }).click();
-      await page.getByRole("dialog").locator(".row-label").first().waitFor();
-      const offered = await page.getByRole("dialog").locator(".row-label").allTextContents();
+      await page.getByRole("dialog").locator(".person-choice").first().waitFor();
+      const offered = await page.getByRole("dialog").locator(".person-choice")
+        .evaluateAll((choices) => choices.map((choice) => choice.getAttribute("aria-label")));
       await page.keyboard.press("Escape");
       await page.getByRole("dialog").waitFor({ state: "hidden" });
       assert.deepEqual(
@@ -1079,7 +1089,8 @@ try {
   );
   await check("photo zoom and Escape return focus", async () => {
     await navigation(page, "My dishes");
-    await page.getByText("See the Photos", { exact: true }).first().click();
+    await page.locator(".mine-dishes .dish-row").first().click();
+    await page.getByText("See Arrival Photos", { exact: true }).click();
     const enlarge = page
       .getByRole("button", { name: /Enlarge.*evidence/ })
       .first();
@@ -1136,16 +1147,32 @@ try {
       await page.getByRole("button", { name: "Send dispute" }).click();
       await page
         .getByText(
-          "These points don’t count until another housemate settles it.",
+          "The points are paused until a housemate who knows settles it.",
         )
         .waitFor();
-      await page.getByRole("button", { name: "Not Them", exact: true }).click();
-      await page.getByRole("heading", { name: "All settled." }).waitFor();
+      await page.getByRole("heading", { name: "You said this wasn’t you" }).waitFor();
+      assert.equal(await page.getByRole("button", { name: /^That Wasn’t Me$|^It Was |^Not Ezzy$/ }).count(), 0);
+      await navigation(page, "My dishes");
+      await openDish(page, "Did Nico use this?");
+      await page.getByRole("heading", { name: "Nico says it wasn’t them" }).waitFor();
+      const cleared = page.waitForResponse((r) => r.url().endsWith("/settle"));
+      await page.getByRole("button", { name: "Not Nico", exact: true }).click();
+      assert.deepEqual((await cleared).request().postDataJSON(), { decision: "not_them" });
+      await page.locator(".dispute-card").waitFor({ state: "detached" });
+      await page.getByText("No one’s named yet", { exact: true }).waitFor();
+      await navigation(page, "My dishes");
+      assert.equal(await page.locator(".settlement-list").count(), 0);
       await signOutVia(page);
       await signedIn(page, "finn");
+      assert.equal(await tabNamed(page, "Dishes").locator(".tab-badge").innerText(), "1");
       await navigation(page, "My dishes");
-      await page.getByRole("button", { name: "It was them" }).click();
-      await page.getByRole("heading", { name: "All settled." }).waitFor();
+      await openDish(page, "Did Ezzy use this?");
+      const upheld = page.waitForResponse((r) => r.url().endsWith("/settle"));
+      await page.getByRole("button", { name: "It Was Ezzy", exact: true }).click();
+      assert.deepEqual((await upheld).request().postDataJSON(), { decision: "them" });
+      await page.getByText("Settled: Ezzy used it", { exact: true }).waitFor();
+      await navigation(page, "My dishes");
+      assert.equal(await page.locator(".settlement-list").count(), 0);
     },
   );
   await check(
@@ -1212,7 +1239,7 @@ try {
       await page
         .getByRole("heading", { name: "Nothing named as yours." })
         .waitFor();
-      await page.getByRole("heading", { name: "All settled." }).waitFor();
+      assert.equal(await page.locator(".settlement-list").count(), 0);
       await control({ reset: true, missingPhotos: true });
       await page.reload();
       await navigation(page, "Name dishes");
@@ -1368,6 +1395,111 @@ try {
       assert.ok(await page.evaluate(() => window.__tab.isConnected), "the tab bar persists");
     },
   );
+  for (const [width, height] of [[390, 844], [1280, 800]])
+    for (const theme of ["light", "dark"])
+      await check(`your dish leads Dishes, and every dish and housemate opens ${width} ${theme}`, async () => {
+        await control({ reset: true, busy: true });
+        const context = await browser.newContext({
+          viewport: { width, height }, colorScheme: theme, reducedMotion: "reduce",
+          isMobile: width < 600, hasTouch: width < 600,
+        });
+        const page = await context.newPage();
+        observe(page);
+        const size = `${width}x${height}`;
+        try {
+          await signedIn(page, "wren");
+          const yours = page.locator(".your-dish");
+          await page.getByRole("heading", { name: "This one’s yours" }).waitFor();
+          assert.equal(await yours.count(), 1);
+          assert.equal(await page.locator(".group-title").first().innerText(), "This one’s yours");
+          assert.equal(await yours.locator(".dish-row").getAttribute("data-dish-id"), "120");
+          assert.match(await yours.locator(".your-stakes").innerText(), /^(Only 1 point if you wash it by .+\. After that it’s|It’s at) 2 points/);
+          assert.equal(await tabNamed(page, "Dishes").locator(".tab-badge").innerText(), "2");
+          await page.locator("#cleanup-124").getByText("Finn said it’s washed").waitFor();
+          await capture(page, "home-yours", size, theme);
+
+          await yours.locator(".dish-row").click();
+          await page.locator(".dish-status").getByText(/^Yours · Overdue by /).waitFor();
+          const ladder = await page.locator(".stakes-step strong").allTextContents();
+          assert.deepEqual([ladder[0], ladder.at(-1)], ["0", "2"]);
+          assert.equal(await page.locator(".stakes-step[aria-current=step]").count(), 1);
+          await page.getByRole("button", { name: "That Wasn’t Me", exact: true }).waitFor();
+          await capture(page, "dish-yours", size, theme);
+          await page.locator(".navbar-back").click();
+
+          await page.locator("#cleanup-124").click();
+          await page.locator(".dish-status").getByText("Wash reported").waitFor();
+          assert.equal(await page.getByRole("button", { name: "I Washed It" }).count(), 0);
+          await capture(page, "dish-reported", size, theme);
+          await page.locator(".navbar-back").click();
+
+          await navigation(page, "League");
+          await page.locator(".standing").filter({ hasText: "Nico" }).click();
+          await page.getByRole("heading", { name: "Nico", exact: true }).waitFor();
+          assert.equal(await page.locator(".person-page .dish-row").count(), 2);
+          await capture(page, "person", size, theme);
+          await page.locator(".person-page .dish-row").filter({ hasText: "Paused" }).click();
+          await page.getByRole("heading", { name: "Nico says it wasn’t them" }).waitFor();
+          await capture(page, "dish-dispute", size, theme);
+          await page.locator(".navbar-back").click();
+          await page.getByRole("heading", { name: "Nico", exact: true }).waitFor();
+
+          await navigation(page, "Past weeks");
+          await page.getByRole("link", { name: /Oct 19/ }).click();
+          await page.locator(".standing").filter({ hasText: "Ezzy" }).click();
+          await page.getByText("Dishes that week", { exact: true }).waitFor();
+          assert.equal(new URL(page.url()).searchParams.get("start"), "2026-10-19");
+          await page.locator(".person-page .dish-row").first().waitFor();
+          await capture(page, "person-past", size, theme);
+
+          await page.goto(`${origin}/dish?id=121&mock=1`);
+          await page.getByText("No one’s named yet", { exact: true }).waitFor();
+          await capture(page, "dish-unnamed", size, theme);
+          const named = page.waitForResponse((r) => r.url().endsWith("/name"));
+          await page.getByRole("button", { name: "That Was Mine", exact: true }).click();
+          assert.deepEqual((await named).request().postDataJSON(), { resident_id: 2, basis: "firsthand" });
+          await page.locator(".dish-status").getByText(/^Yours/).waitFor();
+
+          await page.goto(`${origin}/?mock=1`);
+          await page.getByRole("heading", { name: "These are yours" }).waitFor();
+          assert.equal(await yours.count(), 2);
+          const washed = page.waitForResponse((r) => r.url().endsWith("/dishes/120/washed"));
+          await yours.filter({ has: page.locator("#cleanup-120") }).getByRole("button", { name: "I Washed It" }).click();
+          await washed;
+          await page.locator("#notice").getByText("Wash reported. The camera will check.", { exact: true }).waitFor();
+          await page.locator("#cleanup-120").getByText("You said it’s washed").waitFor();
+          assert.equal(await yours.count(), 1);
+        } finally { await context.close(); }
+      });
+  await check("the points ladder matches the league's clock", async () => {
+    const steps = await page.evaluate(async () => {
+      const { stakes } = await import("/js/dishes.js");
+      const real = Date.now;
+      const at = (left, hoursLater, kind = "pan") => {
+        const created = Date.parse(left);
+        const due = new Date(created + 7200000).toISOString();
+        Date.now = () => created + hoursLater * 3600000;
+        const data = {
+          week: { timezone: "America/Los_Angeles" }, rules: { weights: { pan: 2, pot: 2, default: 1 } },
+          dishes: [{ id: 1, kind, out_since: left, due_at: due }],
+        };
+        const ladder = stakes(data, { id: 1, title: "Dish", due_at: due, cleanup_status: "out" });
+        return ladder && [ladder.steps.map((step) => [step.until && (step.until - created) / 3600000, step.share]), ladder.current, ladder.worth];
+      };
+      try {
+        return {
+          early: at("2026-11-04T18:00:00-08:00", 1), half: at("2026-11-04T18:00:00-08:00", 5),
+          full: at("2026-11-04T18:00:00-08:00", 6.5), night: at("2026-11-05T02:00:00-08:00", 3, "cup"),
+          dawn: at("2026-11-05T05:00:00-08:00", 1),
+        };
+      } finally { Date.now = real; }
+    });
+    const evening = [[2, 0], [6, 0.5], [null, 1]];
+    assert.deepEqual(steps, {
+      early: [evening, 0, 2], half: [evening, 1, 2], full: [evening, 2, 2],
+      night: [[[2, 0], [4, 0.5], [null, 1]], 1, 1], dawn: [[[2, 0], [null, 1]], 0, 2],
+    });
+  });
   await check("duplicate originals beyond the nearest twenty remain reachable", async () => {
     await control({ reset: true });
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
@@ -1399,7 +1531,7 @@ try {
   await check("every client route is served by the deployed rewrites", async () => {
     const config = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
     const sources = config.rewrites.map((r) => r.source);
-    for (const route of ["/join", "/name", "/mine", "/past", "/help", "/footage", "/league"])
+    for (const route of ["/join", "/name", "/mine", "/past", "/help", "/footage", "/league", "/dish", "/person"])
       assert.ok(sources.includes(route), `${route} survives a refresh`);
   });
   await context.close();

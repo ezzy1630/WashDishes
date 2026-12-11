@@ -6,7 +6,7 @@ A standalone, phone-first static site. Vanilla ES modules and CSS; no framework,
 
 Fill the three marked public values in `config.js`. Use a **Supabase publishable key** (`sb_publishable_…`), never a secret or service-role key. Then run `node house-site/dev/prepare.mjs` from the repository root. This local preflight validates the config and copies its two HTTPS origins into the Vercel CSP, so configuration is entered in one place. It changes no remote resources.
 
-When the lead is authorized to deploy, the Vercel project root is `house-site`, with no build command. `vercel.json` rewrites `/join`, `/name`, `/mine`, `/past`, `/help`, `/league` and `/footage` to the SPA and applies restrictive CSP, no-referrer, frame denial, MIME protection, and disabled camera/microphone/location/payment access. The versioned Supabase bundle can be cached immutably; the public config and app documents are not stored. `dev/` is excluded by `.vercelignore`. No infrastructure has been created or deployed by this lane.
+When the lead is authorized to deploy, the Vercel project root is `house-site`, with no build command. `vercel.json` rewrites `/join`, `/name`, `/mine`, `/past`, `/help`, `/league`, `/person`, `/dish` and `/footage` to the SPA and applies restrictive CSP, no-referrer, frame denial, MIME protection, and disabled camera/microphone/location/payment access. The versioned Supabase bundle can be cached immutably; the public config and app documents are not stored. `dev/` is excluded by `.vercelignore`. No infrastructure has been created or deployed by this lane.
 
 Icons cache for one day. Unversioned JS, CSS and the mark revalidate before reuse;
 HTML and public config remain `no-store`. The initial account read warms sign-in
@@ -27,9 +27,9 @@ Already registered names remain disabled and use the sign-in link. Shared invite
 cannot reset passwords; individual first-time/reset links retain their existing
 flow. Only share the complete private link in the household group chat.
 
-`GET /house/api/week` must include both `dishes` and the lead's new `visits` array. Naming, disputes, and settlements operate exclusively on `/house/api/visits/{id}/{name|dispute|settle}`. A visit contains `dish_ids`, `title`, `area`, `at`, `points`, signed media, attribution, `guess`, dispute, and permission flags. `guess.basis` is a plain string. Each visit also includes nullable `verdict: {kind, by: {id, name}, at}`, and the week includes `unreviewed_count`. A guess is visually highlighted, with an explicit tap to confirm; it has no attribution effect before that tap. Every name stays in the alphabetical chip grid, including the outlined camera suggestion. Names come from the week's full ten-resident standings and stay alphabetic. The server must include zero-point housemates there because the public login-name endpoint has been removed.
+`GET /house/api/week` must include both `dishes` and the lead's new `visits` array. Naming, disputes, and settlements operate exclusively on `/house/api/visits/{id}/{name|dispute|settle}`. A visit contains `dish_ids`, `title`, `area`, `at`, `points`, signed media, attribution, `guess`, dispute, and permission flags. `guess.basis` is a plain string. Each visit also includes nullable `verdict: {kind, by: {id, name}, at}`, and the week includes `unreviewed_count`. A guess is visually highlighted, with an explicit tap to confirm; it has no attribution effect before that tap. Every name stays in the alphabetical monogram grid on the naming page; a reviewed suggestion takes its place, with Someone else opening the grid. Names come from the week's full ten-resident standings and stay alphabetic. The server must include zero-point housemates there because the public login-name endpoint has been removed.
 
-The home CTA reports `clear_count` as “N clear ones to name”, with an optional `weak_count` disclosure. Visits carry server-computed `evidence` and `reason`, ordered strong → fair → weak, then newest first. Unnamed visits simply do not count; closed weak unnamed visits are no longer pending. The naming flow advances one **visit** at a time. Each visit has the primary person question and four secondary answers: “Not a dish,” “It’s clean,” “Same as another,” and “Can’t tell.” They POST to `/house/api/visits/{id}/verdict` using `not_dish`, `clean`, `duplicate` (plus `of_visit_id`), or `cant_tell`. The duplicate picker shows the other visits’ photos, titles, places, times, and known names. “Can’t tell” records a skip and leaves the visit unnamed. Excluded verdicts appear in review history with their kind and reviewer; signed media remains unavailable for excluded visits. A dish only counts once someone names it. All actions respect server `can_*` flags and refetch the week afterward. Point and lead meters explain thresholds, while the API's `pick` and `on_duty` remain authoritative. Past-week selection refetches the selected week; leaving Past weeks restores the current week.
+The home row reports how many dishes need a name; hard-to-see ones stay behind a reveal on the naming page. Visits carry server-computed `evidence` and `reason`, ordered strong → fair → weak, then newest first. Unnamed visits simply do not count; closed weak unnamed visits are no longer pending. The naming flow advances one **visit** at a time. Each visit has the primary person question and four secondary answers: “Can’t Tell,” and under Something’s Off, “Not a Dish,” “It’s Clean” and “Same as Another.” They POST to `/house/api/visits/{id}/verdict` using `not_dish`, `clean`, `duplicate` (plus `of_visit_id`), or `cant_tell`. The duplicate picker shows the other visits’ photos, titles, places, times, and known names. “Can’t tell” records a skip and leaves the visit unnamed. Excluded verdicts appear in review history with their kind and reviewer; signed media remains unavailable for excluded visits. A dish only counts once someone names it. All actions respect server `can_*` flags and refetch the week afterward. Point and lead meters explain thresholds, while the API's `pick` and `on_duty` remain authoritative. Past-week selection refetches the selected week; leaving Past weeks restores the current week.
 
 Only a last-loaded snapshot in memory is kept during an outage. No household results or photos are saved to browser storage. The site refreshes signed URLs on window focus, visibility restoration, and every 60 seconds while visible. Typing a dispute note and enlarging a photo survive background refresh. Auth session storage is managed by Supabase. Unknown and unavailable evidence remains explicit.
 
@@ -60,11 +60,11 @@ node house-site/dev/verify-audit.mjs
 node house-site/dev/verify-auth.mjs
 ```
 
-`DISHWATCH_SCRATCH` overrides the external tooling/output directory; `MOCK_ORIGIN` and the mock server's `PORT` override its loopback address. The verification scripts default to macOS Chrome. Set `CHROME_EXECUTABLE` to use an installed Chromium build on a training host, and `PYTHON` to its project Python executable. They check strict JavaScript types against official Supabase declarations; all six screens plus no-pick, offline, duplicate picker, reviewed visits, Undo, full-size filmstrip zoom, and pick/override/disabled duty states at 390×844 and 1280×800 in light/dark; axe WCAG A/AA checks, document width, descendant card bounds and text glyph bounds, 44px controls, and twelve groups of end-to-end flows including all four verdicts, cancelled and refused saves, and a real two-finger pinch gesture on an emulated phone. The audit check uses a synthetic recording to verify that both touch selection and coordinate entry submit the paused frame, along with the new evidence, split visit, cleanup, and feedback controls. The separate Auth check drives the actual vendored client through password sign-in, bearer API access, persisted-session refresh, and sign-out with intercepted Auth HTTP responses.
+`DISHWATCH_SCRATCH` overrides the external tooling/output directory; `MOCK_ORIGIN` and the mock server's `PORT` override its loopback address. The verification scripts default to macOS Chrome. Set `CHROME_EXECUTABLE` to use an installed Chromium build on a training host, and `PYTHON` to its project Python executable. They check strict JavaScript types against official Supabase declarations; every screen plus your own dish, reported, unnamed and disputed dishes, a housemate this week and a past week, no-pick, offline, duplicate picker, reviewed visits, Undo, full-size filmstrip zoom, and pick/override/disabled duty states at 390×844 and 1280×800 in light/dark; axe WCAG A/AA checks, document width, descendant card bounds and text glyph bounds, 44px controls, and end-to-end flows including all four verdicts, cancelled and refused saves, and a real two-finger pinch gesture on an emulated phone. The audit check uses a synthetic recording to verify that both touch selection and coordinate entry submit the paused frame, along with the new evidence, split visit, cleanup, and feedback controls. The separate Auth check drives the actual vendored client through password sign-in, bearer API access, persisted-session refresh, and sign-out with intercepted Auth HTTP responses.
 
 Screenshots: `/Volumes/Neural/dishwatch-scratch/houseleague/laneC/screenshots/<screen>-<size>-<theme>.png`, where screens are `sign-in`, `join`, `this-week`, `name-visits`, `naming-undo`, `my-dishes`, `past-weeks`, `no-pick`, `offline`, `duplicate-picker`, `reviewed-visits`, `arrival-not-recorded`, `filmstrip-zoom`, `duty-pick`, `duty-override`, `duty-disabled`; sizes are `390x844`, `1280x800`; themes are `light`, `dark`. `verification.json` and `auth-verification.json` in the scratch directory record results and Chrome version. Private screenshots remain outside Git and deployment.
 
-Mock controls: local `POST /dev/control` accepts `reset`, `offline`, `empty`, `missingPhotos`, `malformed`, `delay`, and `dutyMode` (`pick`, `carry`, `override`, `disabled`), supporting failure and state checks. Nothing from this endpoint exists in production.
+Mock controls: local `POST /dev/control` accepts `reset`, `offline`, `empty`, `missingPhotos`, `malformed`, `delay`, `busy`, and `dutyMode` (`pick`, `carry`, `override`, `disabled`), supporting failure and state checks. `busy` fills Dishes with a realistic week: sign in as `wren` to be the housemate with a pan out. Nothing from this endpoint exists in production.
 
 ## Design
 
@@ -73,12 +73,18 @@ the graphite operator dashboard (see the House site section of `../DESIGN.md`):
 system fonts, inset grouped lists, light and dark following the device, a floating
 glass tab bar (Dishes, League, Camera) that becomes a sidebar at 900px and up,
 round glass bar buttons (back, and Me as a monogram), and inset sheets. Dishes opens
-on a list of dishes left out, overdue first, each with a photo, where it is and its
-time left. A row pushes to that dish: its proof photos (a 2 Photos / 4 Photos
-segmented control when both exist), Send to House Chat, which hands the JPEG to
-the share sheet (or downloads it), then the details and actions (I Washed It,
-Name Who Used It, Watch Clip). League shows who's on kitchen duty, the standings
-and the rules in a footer; Camera holds recorded footage. Me is the header monogram
+on the dishes with your name, each with what it costs you now and later, I Washed It
+and That Wasn't Me. Then everything else left out, overdue first, disputes and dishes
+waiting for an answer, your week, and what was cleared. The count on the Dishes tab
+is yours: your dishes out plus disputes you can settle. A row pushes to that dish's
+page, which is the one place to act on it: its proof photos (a 2 Photos / 4 Photos
+segmented control when both exist), the dispute if there is one, I Washed It, That
+Wasn't Me or Send to House Chat (the JPEG and a link to the dish go to the share
+sheet, or the JPEG downloads), the points by time, who used it, clips and earlier
+activity. Every named dish of any week opens the same page. Pressing and holding a
+row lifts its photo over a blurred screen with the same actions. League shows who's
+on kitchen duty, the standings and the rules in a footer; each housemate opens a
+page of their points and dishes for that week; Camera holds recorded footage. Me is the header monogram
 on phones and a sidebar entry on wide screens. Plain HTML and CSS were kept on
 purpose: Ionic and Framework7 were tried under the site's CSP and both inject inline
 styles it refuses. `style.css` holds the tokens and components; `screens.css` and
@@ -86,7 +92,7 @@ styles it refuses. `style.css` holds the tokens and components; `screens.css` an
 nearest originals; Show more keeps every other original reachable. A failed
 dispute keeps its note and an error in the sheet until retry succeeds or the
 housemate dismisses it. Past Weeks is pushed from its row on League; Help the Camera is pushed from
-Me; naming and each dish are pushed from Dishes. Each has a back button. Pushes, pops and answering a dish slide via
+Me; naming and each dish are pushed from Dishes, and a housemate from League. Each has a back button. Pushes, pops and answering a dish slide via
 the View Transitions API where supported and are instant with reduced motion.
 The bars and shell stay mounted between pages; a background read only redraws
 when the week's content changed (photo link rotation alone doesn't count, but
@@ -106,7 +112,7 @@ showing “Can’t reach the kitchen”; writes are never retried automatically.
 
 ## Frontend modules
 
-`js/app.js` owns navigation, session lifecycle, refresh, mutation handling, and the shell. Per-screen renderers live in `js/pages/{week,name,mine,past,auth}.js`; shared standings, visit records, and duty/date copy live beside them. Screens receive a typed context from the controller and never import it, keeping module dependencies one-way. `ui.js` and `api.js` remain the shared DOM/media and HTTP boundaries.
+`js/app.js` owns navigation, session lifecycle, refresh, mutation handling, and the shell. Per-screen renderers live in `js/pages/{now,dish,person,week,name,mine,past,auth}.js`; shared standings, dish rows, proof photos, dish actions, the press-and-hold preview, and duty/date copy live beside them. `js/dishes.js` answers what state a dish is in, whose it is, what is waiting on you, and what washing it now costs. Screens receive a typed context from the controller and never import it, keeping module dependencies one-way. `ui.js` and `api.js` remain the shared DOM/media and HTTP boundaries.
 
 Weekly pick headings use the API’s `pick.state` and selected name. Details display
 its name-free `pick.reason` verbatim. Meters use `pick.points` and `pick.lead`;
@@ -119,10 +125,12 @@ The displayed week close time is formatted directly from the API’s `closes_at`
 
 ## Housemate UX
 
-Home leads with the signed-in housemate's counted points and current-duty or
-next-pick status. It reads `pick` and `on_duty` directly; it never computes a duty
-assignment from rank. My dishes explains paused dispute points and offers a jump
-to disputes the server permits that resident to settle.
+Dishes leads with what the signed-in housemate has to deal with. The points ladder
+on a dish mirrors `wash_dishes/league.py`: nothing by the due time, half until six
+hours after it was left out or 6 AM if sooner, then full. It only explains; the
+server's points are the ones that count. Duty comes from `pick` and `on_duty`
+directly and is never computed from rank. A disputed dish says its points are paused
+and offers It Was / Not to whoever the server permits to settle it.
 
 Naming advances immediately. Each name or verdict has a five-second **Undo**
 receipt before its POST is sent. Undo cancels that unsent answer; it does not

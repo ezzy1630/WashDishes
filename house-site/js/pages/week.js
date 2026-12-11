@@ -14,7 +14,7 @@ export function howItWorks(data) {
       h("li", {}, h("strong", {}, "Most points gets kitchen duty."), ` Next week’s duty goes to whoever has at least ${data.rules.min_points} points and leads by ${data.rules.min_lead}. If it’s closer than that, whoever’s on stays on.`),
     ),
     h("h3", {}, "If your name’s on the wrong dish"),
-    h("p", {}, "Go to Me and tap That wasn’t me. Your points for it pause until another housemate settles it. You and the person who named you can’t settle it yourselves."),
+    h("p", {}, "Open that dish and tap That Wasn’t Me. Your points for it pause until another housemate settles it. You and the person who named you can’t settle it yourselves."),
     h("h3", {}, "When the week ends"),
     h("p", {}, `Weeks run Monday to Sunday. Naming stays open a little past the end of the week; this one closes ${closeTime(data)}. After that the result is final.`),
   ];
@@ -69,7 +69,7 @@ export function weekPage(context) {
     { class: "week-page" },
     heading("League", weekRange(data.week.start, data.week.end, data.week.timezone)),
     duty,
-    standings(data, viewer),
+    standings(context, data),
     group("", [
       row({ label: "How It Works", leading: "info", tile: "blue", run: () => openSheet("How it works", howItWorks(data)) }),
       row({ label: "Past Weeks", leading: "calendar", tile: "gray", href: href("/past"),

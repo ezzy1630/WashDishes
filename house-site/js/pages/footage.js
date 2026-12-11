@@ -13,7 +13,7 @@ import { selectDish } from "./investigation.js";
 let dispose = null;
 export function stopFootage() { dispose?.(); dispose = null; }
 
-/** @param {import('../types.js').Visit} visit @param {import('../types.js').ScreenContext} context @param {'name'|'mine'} [from] @param {import('../types.js').Claim} [proof] @param {{dish:string|number,latest:Promise<number|null>}} [earlier] */
+/** @param {import('../types.js').Visit} visit @param {import('../types.js').ScreenContext} context @param {'name'|'cleanup'} [from] @param {import('../types.js').Claim} [proof] @param {{dish:string|number,latest:Promise<number|null>}} [earlier] */
 export function watchFootage(visit, context, from = "name", proof, earlier) {
   const link = button("Watch the video", async () => {
     const at = (await earlier?.latest) ?? Date.parse(proof?.at ?? visit.at) / 1000;
@@ -83,7 +83,7 @@ export function footagePage(context) {
     "aria-label": "Check for new video", onclick: () => void refreshIndex() }, refreshGlyph());
   const from = params.get("from"), caseId = params.get("case"), dishId = params.get("dish");
   /** @type {HTMLElement|null} */ let returnTo = null;
-  if ((from === "name" || from === "mine") && caseId)
+  if (from === "name" && caseId)
     returnTo = context.link(casePath(from, caseId, dishId ?? undefined, params.get("start") ?? undefined), { class: "case-return" }, "Back to this case");
   returnTo?.prepend(icon("back"));
   const results = h("section", { class: "group investigation-results", hidden: true });

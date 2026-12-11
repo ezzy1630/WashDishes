@@ -357,7 +357,7 @@ export function namePage(context) {
   const note = proof
     ? (visit.dish_ids.length > 1 ? `These use photos show the ${proof.title.toLowerCase()} only.` : "")
     : visit.can_suggest ? "" : [arrivalNote,
-        visit.reason || !arrivalNote ? "Use is unverified. Name someone only if you saw what happened." : "Use is unverified."]
+        visit.reason || !arrivalNote ? "Name who used it, not who moved it, and only if you saw it." : "Name who used it, not who moved it."]
       .filter(Boolean).join(" ");
   const skip = () => void mutate(visit, "verdict", { verdict: "cant_tell" }, "Skipped");
   const naming = attribution(visit, data, context).filter(Boolean);
@@ -402,14 +402,12 @@ export function namePage(context) {
         h("header", { class: "name-caption" },
           h("h2", {}, visit.title),
           h("p", {}, `${visit.area} · ${when(visit.at, data.week.timezone)} · ${proof ? "Unnamed" : `${visit.points} ${visit.points === 1 ? "point" : "points"} · ${evidenceLabels[visit.evidence]}`}`)),
-        earlier?.section,
       ),
       h(
         "section",
         { class: "name-answers", "aria-label": "Answer" },
         naming.length ? group("", naming, note) : null,
         group("", [
-          write(context, row({ label: "I Only See Who Moved It", tone: "tint", chevron: false, run: skip })),
           write(context, row({ label: "Can’t Tell", tone: "tint", chevron: false, run: skip })),
           offTarget ? write(context, row({ label: "Something’s Off", tone: "tint", run: () => moreAnswers(visit, data, context) })) : null,
         ], naming.length ? "" : note),
@@ -418,6 +416,7 @@ export function namePage(context) {
       h(
         "section",
         { class: "name-more", "aria-label": "More evidence" },
+        earlier?.section,
         group("", [
           watch,
           claims ? disclosure("See the Case Timeline", () => claims, { leading: "clock", tile: "gray", className: "later-photo" }) : null,
