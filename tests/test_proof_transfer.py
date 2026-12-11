@@ -1,4 +1,5 @@
 from datetime import timedelta
+from pathlib import Path
 
 from test_inventory import AREAS
 
@@ -72,3 +73,36 @@ def test_departure_review_searches_original_absence_window_and_stops_at_later_vi
     source = [(10*i, 10*i+10, tmp_path/f'1-{i}.ts') for i in range(65)]
     monkeypatch.setattr('wash_dishes.proof_transfer.samples', sample)
     assert departure_window(source, [.12, .2, .1, .1], 10, 18, 618, time.monotonic()+2) == (10, 12, 14)
+
+
+def test_a_slow_dish_is_left_unresolved_and_the_next_dish_is_still_reviewed(store, monkeypatch):
+    import json
+
+    from wash_dishes import proof_transfer
+    from wash_dishes.store import utcnow
+    start = (utcnow() - timedelta(hours=1)).replace(microsecond=0)
+    for i in range(2):
+        item = store.create_obligation(None, [{'kind': 'pan', 'quantity': 1}], candidate=True,
+                                       source='vision', timing_known=True, at=start)
+        last = start + timedelta(minutes=5 + 10*i)
+        store.record_seen(item['id'], last)
+        store.note_gone(item['id'], 'Counter', first_missing=last+timedelta(seconds=8),
+                        checked_at=last+timedelta(minutes=2), box=[.1, .56, .05, .06],
+                        area_id='counter', areas=AREAS)
+    begin = start.timestamp()
+    segments = [(begin + 10*i, begin + 10*i + 10, store.root/'buffer'/f'1-{i:06}.ts') for i in range(300)]
+    monkeypatch.setattr(proof_transfer, 'retained_segments', lambda _: segments)
+    searched = []
+
+    def window(_, box, last, *rest):
+        searched.append(last)
+        if len(searched) == 1:
+            raise TimeoutError('Departure search timed out')
+
+    monkeypatch.setattr(proof_transfer, 'departure_window', window)
+    result = proof_transfer.review_transfers(store, store.root/'model', 'cpu')
+    assert [row['status'] for row in result] == ['unresolved', 'unresolved'] and len(searched) == 2
+    first = json.loads((Path(result[0]['packet'])/'review.json').read_text())
+    assert first['reason'] == 'Departure search timed out'
+    # The slow dish is settled: it must not pause the camera again every hour.
+    assert proof_transfer.pending_transfers(store, segments) == []
