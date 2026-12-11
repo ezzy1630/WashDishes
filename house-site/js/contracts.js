@@ -46,6 +46,16 @@ export function displayName(name) {
     ? name.replace(/(^|[\s-])(\p{L})/gu, (_, gap, letter) => gap + letter.toUpperCase())
     : name;
 }
+/** @param {string} title */
+export function dishTitle(title) {
+  const parts = title.split(", ");
+  if (!parts.every((part) => /^\d+ \p{L}/u.test(part))) return title;
+  const names = parts.map((part) => part.replace(/^1 /, ""));
+  const text = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  return text[0].toUpperCase() + text.slice(1);
+}
+/** @param {unknown} value */
+const dishName = (value) => dishTitle(string(value));
 /** @param {unknown} value */
 const personName = (value) => displayName(string(value));
 /** @param {unknown} value */
@@ -120,12 +130,13 @@ function coverage(value) {
 /** @param {unknown} value */
 function cleanupItem(value) {
   const c = object(value);
-  return { id: id(c.id), title: string(c.title), location: string(c.location),
+  return { id: id(c.id), title: dishName(c.title), location: string(c.location),
     last_seen_at: nullable(c.last_seen_at, timestamp), due_at: nullable(c.due_at, timestamp),
     cleanup_status: string(c.cleanup_status),
     visibility: nullable(c.visibility, string), evidence_id: nullable(c.evidence_id, string),
     evidence_at: nullable(c.evidence_at, timestamp),
-    handling_at: nullable(c.handling_at, number), resident_name: nullable(c.resident_name, string),
+    handling_at: nullable(c.handling_at, number), resident_name: nullable(c.resident_name, personName),
+    reported_at: nullable(c.reported_at, timestamp), reported_by: nullable(c.reported_by, id),
     sightings: c.sightings == null ? [] : array(c.sightings, (v) => {
       const photo = object(v);
       return { at: timestamp(photo.at), id: nullable(photo.id, string) };
@@ -137,7 +148,7 @@ export function dish(value) {
   return {
     id: id(d.id),
     kind: string(d.kind),
-    title: string(d.title),
+    title: dishName(d.title),
     location: string(d.location),
     out_since: string(d.out_since),
     due_at: string(d.due_at),
@@ -209,7 +220,7 @@ export function week(value) {
     visits,
     recent_proof: nullable(x.recent_proof, (item) => {
       const proof = object(item);
-      return { id: id(proof.id), title: string(proof.title), location: string(proof.location), start: string(proof.start) };
+      return { id: id(proof.id), title: dishName(proof.title), location: string(proof.location), start: string(proof.start) };
     }),
     coverage: coverage(x.coverage ?? w.coverage),
     answerable_visit_id: nullable(x.answerable_visit_id, id),
@@ -223,7 +234,7 @@ export function week(value) {
       return {
         ...verdict(v),
         visit_id: id(v.visit_id),
-        title: string(v.title),
+        title: dishName(v.title),
         of_visit_id: nullable(v.of_visit_id, string),
       };
     }),
@@ -304,7 +315,7 @@ export function visit(value) {
     split: v.split === undefined ? false : boolean(v.split),
     can_split: v.can_split === undefined ? null : boolean(v.can_split),
     dish_ids: array(v.dish_ids, id),
-    title: string(v.title),
+    title: dishName(v.title),
     area: string(v.area),
     at: string(v.at),
     points: points(v.points),

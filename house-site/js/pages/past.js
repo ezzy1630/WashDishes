@@ -22,7 +22,7 @@ export function pastPage(context) {
               run: (e) => { e.preventDefault(); navigate(`/name?start=${encodeURIComponent(data.week.start)}`); } })
           : null,
       ]),
-      standings(data, state.me?.resident.id),
+      standings(context, data),
     );
   }
   const today = data.week.start;

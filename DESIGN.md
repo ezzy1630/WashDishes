@@ -198,11 +198,16 @@ look, chosen 2026-11-07: it should feel like a native iPhone app. It uses the
 system font stack (SF on Apple devices), iOS system backgrounds and grouped
 inset lists, 12px card radius, 0.5px separators, one blue tint (#0a66d6 fill;
 #0056c2 light-mode text and #4da3ff dark-mode text for contrast), and follows the
-device's light/dark setting. A translucent tab bar holds This week, Dishes (with
-a count badge), Footage and Me; the large page title collapses into a centered
-bar title on scroll. Secondary answers, the duplicate picker, disputes and How it
-works open as bottom sheets with a grabber. Naming keeps the photo first, with a
-docked name grid and Can’t tell / Something’s off above the tab bar. Pressed
+device's light/dark setting. A translucent tab bar holds Dishes (with a badge for
+what's waiting on you), League, Camera and Me; the large page title collapses into
+a centered bar title on scroll. Dishes starts with the viewer's own dish, its cost
+in points and two capsule buttons. The one filled button on a screen is what the
+viewer should do next; every dish and housemate has a page, and a dish's page is
+where it's acted on. Each housemate has a fixed monogram color, in the same order
+everywhere. Pressing and holding a dish lifts its photo card over a blurred screen
+with a menu below. Secondary answers, the duplicate picker, disputes and How it
+works open as bottom sheets with a grabber. Naming keeps the photo first, then a
+grid of ten monograms, one tap to name. Pressed
 states scale slightly; motion is limited to page pushes, answer slides, sheet
 rise and the Undo pill, all disabled under reduced motion. Copy avoids system
 words (visit, evidence tier, chunk, operator) in favour of plain ones. The

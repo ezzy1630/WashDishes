@@ -1,5 +1,4 @@
-import { reportNotDish, reportWashed } from "./api.js";
-import { announce, button, closeSheet, group, h, notify, openSheet, row } from "./ui.js";
+import { announce, h } from "./ui.js";
 
 const dishRow = "a.dish-row[data-dish-id]";
 const interactive = "input, textarea, select, [contenteditable], .camera-scrub, .footage-stage, video";
@@ -50,8 +49,7 @@ function ownsHorizontalPan(target, main) {
  *   selectTab:(index:number, swiped?:boolean)=>void,
  *   back:()=>void,
  *   refresh:()=>Promise<void>,
- *   openDish:(id:string)=>void,
- *   canWash:(id:string)=>boolean,
+ *   previewDish:(anchor:HTMLAnchorElement)=>void,
  *   idle:()=>void,
  * }} app
  */
@@ -62,8 +60,6 @@ export function attachGestures(root, app) {
   let handled = null;
   let settling = false;
   let refreshing = false;
-  /** @type {(()=>void)|null} */
-  let syncPreview = null;
   const indicator = h("div", { class: "refresh-indicator", hidden: true, "aria-hidden": "true" },
     h("span", { class: "refresh-spinner" }));
   const highlight = h("span", { class: "tab-preview", "aria-hidden": "true" });
@@ -103,74 +99,10 @@ export function attachGestures(root, app) {
   /** @param {Gesture} gesture @param {HTMLAnchorElement} anchor */
   function preview(gesture, anchor) {
     if (drag !== gesture || !current(gesture) || !anchor.isConnected) return;
-    const id = anchor.dataset.dishId;
-    if (!id) return;
     gesture.mode = "preview";
-    const title = anchor.querySelector(".row-label")?.textContent || "Dish";
-    const details = [...anchor.querySelectorAll(".row-detail")]
-      .map((detail) => detail.textContent).filter(Boolean).join(" · ");
-    const due = anchor.querySelector(".dish-due");
-    const source = anchor.querySelector("img")?.src;
-    const status = h("p", { class: "action-error", role: "alert" });
-    const open = () => {
-      closeSheet();
-      app.openDish(id);
-    };
-    let saving = false;
-    /** @param {typeof reportWashed} send @param {string} message */
-    const submit = (send, message) => async () => {
-      if (saving || !app.canWash(id) || !navigator.onLine) return;
-      saving = true;
-      syncActions();
-      status.textContent = "";
-      try {
-        await send(id);
-        tick();
-        if (status.isConnected) closeSheet();
-        notify(message);
-        await app.refresh();
-      } catch (error) {
-        status.textContent = error instanceof Error ? error.message : "Couldn’t save. Try again.";
-        saving = false;
-        syncActions();
-      }
-    };
-    const washed = row({
-      label: "I Washed It", leading: "check", tile: "green", chevron: false,
-      run: submit(reportWashed, "Wash reported. The camera will check."),
-    });
-    const notDish = row({
-      label: "Not a Dish", tone: "danger", chevron: false,
-      run: submit(reportNotDish, "Removed from the house’s dish list."),
-    });
-    const syncActions = () => {
-      for (const action of [washed, notDish]) {
-        if (action instanceof HTMLButtonElement) action.disabled = saving || !navigator.onLine || !app.canWash(id);
-      }
-    };
-    syncPreview = syncActions;
-    syncActions();
-    window.addEventListener("offline", syncActions);
-    window.addEventListener("online", syncActions);
     tick();
     anchor.focus({ preventScroll: true });
-    openSheet(title, [
-      source ? h("img", { class: "dish-preview-photo", alt: `Photo of ${title}`, src: source, referrerpolicy: "no-referrer" }) : null,
-      h("div", { class: "dish-preview-summary" },
-        details ? h("p", {}, details) : null,
-        due ? h("span", { class: due.className }, due.textContent) : null),
-      group("", [
-        row({ label: "Open", leading: "arrow", tile: "blue", run: open }),
-        washed,
-        row({ label: "Name Who Used It", leading: "person", tile: "gray", run: open }),
-        notDish,
-      ]),
-      status,
-    ], { onclose: () => {
-      syncPreview = null;
-      window.removeEventListener("offline", syncActions);
-      window.removeEventListener("online", syncActions);
-    } });
+    app.previewDish(anchor);
   }
 
   /** @param {Gesture} gesture @param {number} distance */
@@ -379,6 +311,5 @@ export function attachGestures(root, app) {
   }, true);
   return {
     active: () => Boolean(drag || settling),
-    syncPreview: () => syncPreview?.(),
   };
 }

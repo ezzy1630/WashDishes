@@ -86,7 +86,7 @@ try {
     await page.locator(".naming-row").getByText("3 dishes need a name", { exact: true }).waitFor();
     assert.equal(await page.locator("#cleanup-101 .row-label").innerText(), "Pan");
     await page.locator("#cleanup-101").getByText(/^Island sink · last seen /).waitFor();
-    await page.locator("#cleanup-101").getByText("Removal unconfirmed", { exact: true }).waitFor();
+    await page.locator("#cleanup-101").getByText("Might be gone already", { exact: true }).waitFor();
     await page.locator("#cleanup-102").getByText("Put away", { exact: true }).waitFor();
     assert.equal(await page.getByText("Dish detection is paused", { exact: true }).count(), 0);
     await audit(page, `${size}-01-now`);
@@ -134,7 +134,7 @@ try {
     });
     const weekRead = page.waitForResponse((r) => r.url().includes("/house/api/week"));
     assert.deepEqual(await waitForWrite(page, "/dishes/101/washed", () => washed.click()), {});
-    await page.getByText("Wash reported. The camera will check.", { exact: true }).waitFor();
+    await page.locator("#notice").getByText("Wash reported. The camera will check.", { exact: true }).waitFor();
     await weekRead;
     delayWeek = false;
     await page.reload();
@@ -158,8 +158,8 @@ try {
     await presence.getByText("45 sec", { exact: true }).waitFor();
     await page.getByText("See the Case Timeline", { exact: true }).click();
     await page.getByText("Carried toward the sink", { exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Wren", exact: true }).count(), 0);
     await page.getByRole("heading", { name: "Looks like Wren", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Wren", exact: true }).count(), 0);
     assert(guesses.some((url) => url.includes("/visit-101/guess")));
     assert.equal((await week()).visits.find((v) => v.id === "visit-101").resident, null);
     await audit(page, `${size}-02-case-evidence`);
@@ -231,7 +231,8 @@ try {
       await signIn(wren, "wren");
       // Me is the header button on phones.
       await wren.locator("a.navbar-me").click();
-      const pan = wren.locator('article[data-dish-id="dish-101"]');
+      await wren.locator('.mine-page .dish-row[data-case-id="dish-101"]').click();
+      const pan = wren.locator('.dish-page[data-dish-id="101"]');
       await pan.getByRole("button", { name: "That wasn’t me" }).click();
       await wren.getByLabel("What happened?").fill("I saw Nico move this, but didn’t use it myself.");
       await waitForWrite(wren, "/dishes/101/dispute", () => wren.getByRole("button", { name: "Send dispute" }).click());
@@ -243,22 +244,21 @@ try {
       // The timeline sits behind its own row on a dish case.
       await pan.getByText("See the Case Timeline", { exact: true }).click();
       await pan.getByRole("link", { name: "Watch footage before: Possible use at the stove" }).click();
-      await wren.getByRole("link", { name: "Back to this case" }).click();
-      await wren.getByRole("heading", { name: "Dish case" }).waitFor();
-      await wren.locator('article[data-dish-id="dish-101"]').waitFor();
+      await wren.waitForURL((url) => url.pathname === "/footage");
+      await wren.locator(".navbar-back").click();
+      await pan.getByRole("heading", { name: "You said this wasn’t you" }).waitFor();
       await named.close();
     } else {
       const pot = page.locator('article[data-dish-id="dish-102"]');
-      await pot.getByRole("button", { name: "I recognize who used it" }).click();
       const name = await waitForWrite(page, "/dishes/102/name", () =>
-        page.getByRole("dialog").getByRole("button", { name: "Nico", exact: true }).click());
+        pot.getByRole("button", { name: "Nico", exact: true }).click());
       assert.deepEqual(name, { resident_id: 3, basis: "firsthand" });
       assert.equal((await week()).dishes.find((dish) => dish.id === 102).resident?.name, "Nico");
     }
 
     await control({ reset: true });
     await page.goto(`${origin}/name?mock=1`);
-    await page.getByRole("button", { name: "I only see who moved it" }).click();
+    await page.getByRole("button", { name: "Can’t Tell", exact: true }).click();
     await page.getByRole("heading", { name: "Help check the last case?" }).waitFor();
     assert.equal((await week()).dishes.find((dish) => dish.id === 101).resident, null);
     const prompt = await waitForWrite(page, "/visits/visit-101/learning-prompt", () =>

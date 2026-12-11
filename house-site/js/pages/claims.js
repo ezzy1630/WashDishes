@@ -17,7 +17,7 @@ export function caseDishes(visit, data) {
   return visit.dishes.length ? visit.dishes : data.dishes.filter((dish) => visit.dish_ids.includes(dish.id));
 }
 
-/** @param {'name'|'mine'} page @param {string|number} id @param {string|number} [dish] @param {string} [start] */
+/** @param {'name'} page @param {string|number} id @param {string|number} [dish] @param {string} [start] */
 export function casePath(page, id, dish, start) {
   const query = new URLSearchParams({ case: String(id) });
   if (dish !== undefined) query.set("dish", String(dish));
@@ -74,7 +74,7 @@ export function linkRow(context, path, label, options) {
   return context.link(path, { class: "row" }, ...rowParts(label, options));
 }
 
-/** Every saved moment in the case, oldest first. @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {'name'|'mine'} page */
+/** Every saved moment in the case, oldest first. @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {'name'|'cleanup'} page */
 export function claimPanels(visit, data, context, page) {
   const verified = new Set(caseDishes(visit, data).filter((dish) => dish.verified_proof).map((dish) => dish.id));
   const claims = claimsFor(visit, data).map((claim) => claim.kind === "use" && !verified.has(claim.dish_id)

@@ -8,12 +8,17 @@ import { namePage } from "./pages/name.js";
 import { pastPage } from "./pages/past.js";
 import { helpPage } from "./pages/help.js";
 import { weekPage } from "./pages/week.js";
-import { clearProofs, clockKey, dishPage, nowPage, overdueCount } from "./pages/now.js";
+import { clockKey, waitingOn } from "./dishes.js";
+import { dishPage } from "./pages/dish.js";
+import { clearProofs } from "./pages/dish-proof.js";
+import { nowPage } from "./pages/now.js";
+import { peekDish, syncPeek } from "./pages/peek.js";
+import { personPage } from "./pages/person.js";
 import { footagePage, stopFootage } from "./pages/footage.js";
-import { announce, avatar, button, closeSheet, fill, h, heading, icon, tabGlyph } from "./ui.js";
+import { announce, avatar, button, closePeek, closeSheet, fill, h, heading, icon, setRoster, tabGlyph } from "./ui.js";
 
 /** @typedef {import('./types.js').Visit} Visit */
-/** @typedef {'now'|'dish'|'league'|'name'|'mine'|'past'|'help'|'footage'} Page */
+/** @typedef {'now'|'dish'|'person'|'league'|'name'|'mine'|'past'|'help'|'footage'} Page */
 /** @typedef {'push'|'pop'|'tab'|'advance'|'retreat'} Motion */
 const root = /** @type {HTMLDivElement} */ (document.getElementById("app"));
 history.scrollRestoration = "manual";
@@ -125,26 +130,52 @@ function page() {
               ? "league"
               : path.startsWith("/dish")
                 ? "dish"
-                : "now";
+                : path.startsWith("/person")
+                  ? "person"
+                  : "now";
 }
 /** @param {Page} current @returns {{parent:string,label:string}|null} Pushed screens go back to their parent. */
 function parentOf(current) {
   if (current === "help") return { parent: "/mine", label: "Me" };
-  if (current === "dish") return { parent: "/", label: "Dishes" };
+  if (current === "dish")
+    return cameFrom(["/", "/mine", "/person"])
+      || (state.selected ? { parent: pastPath(), label: "Week results" } : { parent: "/", label: "Dishes" });
+  if (current === "person")
+    return cameFrom(["/league", "/dish", "/past"])
+      || (state.selected ? { parent: pastPath(), label: "Week results" } : { parent: "/league", label: "League" });
   if (current === "footage") {
     const query = new URLSearchParams(location.search);
     const dish = query.get("dish");
-    if (query.get("from") === "cleanup" && dish) return { parent: `/dish?id=${encodeURIComponent(dish)}`, label: "Dish" };
+    const start = query.get("start");
+    if (query.get("from") === "cleanup" && dish)
+      return { parent: `/dish?id=${encodeURIComponent(dish)}${start ? `&start=${encodeURIComponent(start)}` : ""}`, label: "Dish" };
   }
   if (current === "name")
     return state.selected
-      ? { parent: `/past?start=${encodeURIComponent(state.selected)}`, label: "Week results" }
+      ? { parent: pastPath(), label: "Week results" }
       : { parent: "/", label: "Dishes" };
   if (current === "past")
     return state.selected
       ? { parent: "/past", label: "Past weeks" }
       : { parent: "/league", label: "League" };
   return null;
+}
+const pastPath = () => `/past?start=${encodeURIComponent(state.selected)}`;
+/** @param {string[]} screens */
+function cameFrom(screens) {
+  const from = history.state?.from;
+  if (typeof from !== "string" || !screens.includes(from.split("?")[0])) return null;
+  /** @type {Record<string,string>} */
+  const labels = { "/": "Dishes", "/mine": "Me", "/person": "Housemate", "/league": "League", "/dish": "Dish", "/past": "Week results" };
+  return { parent: from, label: labels[from.split("?")[0]] };
+}
+/** @returns {Page} */
+function activeTab() {
+  const current = page();
+  if (tabs.some(([key]) => key === current)) return current;
+  const home = history.state?.tab;
+  if (tabs.some(([key]) => key === home)) return home;
+  return current === "past" || current === "person" || state.selected ? "league" : current === "help" ? "mine" : "now";
 }
 const depth = () => Number(history.state?.depth) || 0;
 let lastDepth = depth();
@@ -157,13 +188,14 @@ function navigate(path, direction = "push", replace = false, interactive = false
   stopFootage();
   root.querySelector(".footage-page")?.remove();
   void answers.flush();
+  const tab = activeTab();
   if (replace) {
     lastDepth = depth();
-    history.replaceState({ depth: lastDepth, from: history.state?.from }, "", href(path));
+    history.replaceState({ depth: lastDepth, from: history.state?.from, tab }, "", href(path));
   } else {
     const from = here();
     lastDepth = depth() + 1;
-    history.pushState({ depth: lastDepth, from }, "", href(path));
+    history.pushState({ depth: lastDepth, from, tab }, "", href(path));
   }
   if (!fromFootage && !path.startsWith("/footage?")) {
     state.skipped.clear();
@@ -192,7 +224,7 @@ function goBack(interactive = false) {
 }
 function syncSelection() {
   const selected =
-    page() === "past" || page() === "name"
+    ["past", "name", "person", "dish"].includes(page())
       ? new URLSearchParams(location.search).get("start") || ""
       : "";
   if (selected !== state.selected) {
@@ -237,6 +269,7 @@ function clearSession() {
   stopFootage();
   clearProofs();
   closeSheet();
+  closePeek();
   const photo = document.getElementById("photo-dialog");
   if (photo instanceof HTMLDialogElement) photo.close();
   answers.cancel();
@@ -309,8 +342,7 @@ function mountFrame() {
 function paintTabs() {
   if (!frame) return;
   const current = page();
-  const active =
-    current === "past" ? "league" : current === "help" ? "mine" : current === "name" || current === "dish" ? "now" : current;
+  const active = activeTab();
   fill(
     frame.tabbar,
     h(
@@ -496,8 +528,10 @@ function receiptNodes() {
         button(
           entry.saving ? "Saving…" : "Undo",
           () => {
-            motion = "retreat";
+            const naming = page() === "name";
+            if (naming) motion = "retreat";
             answers.undo(entry.visit.id);
+            if (!naming) return;
             window.scrollTo(0, 0);
             focusHeading();
           },
@@ -627,7 +661,7 @@ async function refresh() {
     const key = contentKey(data);
     const clock = clockKey(data);
     const counting = page() === "now" || page() === "dish";
-    const nextBadge = selected ? badge : data.week.closed ? 0 : overdueCount(data) + data.clear_count;
+    const nextBadge = selected ? badge : waitingOn(data, identity.resident.id);
     changed =
       key !== fingerprint ||
       nextBadge !== badge ||
@@ -643,8 +677,8 @@ async function refresh() {
     state.data = data;
     state.offline = false;
     problem = "";
-    if (!selected)
-      badge = data.week.closed ? 0 : overdueCount(data) + data.clear_count;
+    badge = nextBadge;
+    setRoster(data.standings.map((person) => person.name));
     state.lastLoaded = Date.now();
   } catch (error) {
     if (requestEpoch !== epoch) return;
@@ -660,7 +694,7 @@ async function refresh() {
   } finally {
     refreshing = false;
     state.loading = false;
-    gestures.syncPreview();
+    syncPeek();
     if (requestEpoch === epoch && changed) render();
     if (refreshAgain) {
       refreshAgain = false;
@@ -676,7 +710,7 @@ function busy() {
     document.querySelector("dialog[open]")
   );
 }
-for (const id of ["sheet", "photo-dialog"])
+for (const id of ["sheet", "peek", "photo-dialog"])
   document.getElementById(id)?.addEventListener("close", () => {
     if (renderOwed && !busy()) render();
   });
@@ -748,6 +782,8 @@ function render(force = false) {
                 ? weekPage(context)
                 : page() === "dish"
                   ? dishPage(context)
+                  : page() === "person"
+                  ? personPage(context)
                   : nowPage(context),
     ),
   );
@@ -760,8 +796,10 @@ async function mutate(dish, action, body, message) {
   }
   if (action === "name" || action === "verdict" || action === "split") {
     answerError = "";
-    motion = "advance";
+    const naming = page() === "name";
+    if (naming) motion = "advance";
     answers.add(dish, action, body, message);
+    if (!naming) return true;
     window.scrollTo(0, 0);
     focusHeading();
     return true;
@@ -836,17 +874,14 @@ const gestures = attachGestures(root, {
   selectTab,
   back: () => goBack(true),
   refresh,
-  openDish: (id) => navigate(`/dish?id=${encodeURIComponent(id)}`),
-  canWash: (id) => !state.offline && Boolean(state.data?.cleanup_items.some(
-    (item) => String(item.id) === id && ["out", "still_here"].includes(item.cleanup_status),
-  )),
+  previewDish: (anchor) => peekDish(context, anchor),
   idle: () => { if (renderOwed && !busy()) render(); },
 });
 window.addEventListener("offline", () => {
-  if (page() === "dish") render();
+  if (page() === "dish" || page() === "now") render();
 });
 window.addEventListener("online", () => {
-  if (page() !== "dish") return;
+  if (page() !== "dish" && page() !== "now") return;
   render();
   void refresh();
 });

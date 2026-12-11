@@ -62,7 +62,9 @@ let learningState = "cards",
   learningAnswers = [],
   helpCards = [];
 let dishes = [];
+let busy = false;
 let auditMode = false, coverage = "ready", stillHere = false;
+const washedBy = new Map();
 let washed = new Set(), splitVisits = new Set(), caseDisplays = new Set();
 let investigations = new Map();
 const skippedItems = new Set();
@@ -121,6 +123,7 @@ function item(id, kind, owner = null, dispute = null) {
 }
 function reset() {
   auditMode = false;
+  busy = false;
   coverage = "ready";
   stillHere = false;
   washed.clear();
@@ -178,6 +181,43 @@ function reset() {
   delay = 0;
 }
 reset();
+const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+function busyDishes() {
+  const recent = (id, kind, title, location, out, owner, fixture) => ({
+    ...item(id, kind, owner),
+    title,
+    location,
+    out_since: minutesAgo(out),
+    due_at: minutesAgo(out - 120),
+    points: owner ? 0 : ["pan", "pot"].includes(kind) ? 2 : 1,
+    photo_url: `http://127.0.0.1:${port}/dev/photos/${fixture}-later.jpg`,
+    filmstrip_url: `http://127.0.0.1:${port}/dev/photos/${fixture}-strip.jpg`,
+    named_at: owner ? minutesAgo(30) : null,
+    evidence: "strong",
+  });
+  return [
+    recent(120, "pan", "1 pan", "Island sink", 190, 2, 104),
+    recent(121, "bowl", "2 bowls", "Counter by the stove", 150, null, 110),
+    recent(122, "plate", "1 plate", "Dining table", 430, 3, 103),
+  ];
+}
+function busyCleanup() {
+  const named = (id) => dishes.find((d) => d.id === id)?.resident?.name ?? null;
+  const row = (id, title, location, out, more) => ({
+    id, title, location, last_seen_at: minutesAgo(4), due_at: minutesAgo(out - 120),
+    cleanup_status: washed.has(id) ? "reported_washed" : "out", reported_at: null, reported_by: null,
+    resident_name: dishes.find((d) => d.id === id)?.dispute?.state === "open" ? null : named(id),
+    ...(washed.has(id) ? { reported_at: minutesAgo(0), reported_by: washedBy.get(id) } : {}), ...more,
+  });
+  return [
+    row(120, "1 pan", "Island sink", 190, { evidence_id: "busy-120" }),
+    row(121, "2 bowls", "Counter by the stove", 150, {}),
+    row(122, "1 plate", "Dining table", 430, { visibility: "last_seen", last_seen_at: minutesAgo(75) }),
+    row(123, "1 cup", "Counter by the stove", 80, {}),
+    row(124, "1 pot", "Island sink", 300, { cleanup_status: "reported_washed", reported_at: minutesAgo(18), reported_by: 4 }),
+    row(125, "3 cups", "Dining table", 260, { cleanup_status: "verified_removed" }),
+  ].filter((card) => dishes.find((d) => d.id === card.id)?.verdict?.kind !== "not_dish");
+}
 function permissions(d, user) {
   return {
     ...d,
@@ -378,7 +418,7 @@ function week(start, user) {
         since: coverage === "paused" ? new Date(footageStart * 1000).toISOString() : null,
       },
       answerable_visit_id: records.some((dish) => dish.id === 101 && !dish.resident) ? "visit-101" : null,
-      cleanup_items: old || older || !records.length ? [] : [
+      cleanup_items: old || older || !records.length ? [] : busy ? busyCleanup() : [
         { id: 101, title: "Pan", location: "Island sink", visibility: stillHere ? "visible" : "last_seen", evidence_id: "sink-observation",
           evidence_at: new Date((footageStart + 400) * 1000).toISOString(),
           last_seen_at: new Date((footageStart + 400) * 1000).toISOString(), due_at: new Date((footageStart + 3600) * 1000).toISOString(),
@@ -570,6 +610,10 @@ const server = http.createServer(async (req, res) => {
       const b = await body(req);
       if (b.reset) reset();
       if ("auditMode" in b) auditMode = !!b.auditMode;
+      if (b.busy) {
+        auditMode = busy = true;
+        dishes.push(...busyDishes());
+      }
       if ("stillHere" in b) stillHere = Boolean(b.stillHere);
       if (b.halfPoints) {
         for (const dish of dishes.filter((d) => [106, 107, 108, 109].includes(d.id))) dish.points /= 2;
@@ -684,7 +728,8 @@ const server = http.createServer(async (req, res) => {
       }
       const presence = route.match(/^\/dishes\/(\d+)\/prior-presence$/);
       if (presence && req.method === "GET") {
-        const dish = dishes.find(({ id }) => id === Number(presence[1]));
+        const dish = dishes.find(({ id }) => id === Number(presence[1]))
+          ?? (busy ? busyCleanup().find(({ id }) => id === Number(presence[1])) : undefined);
         if (!dish) {
           json(res, 404, { detail: "This dish is no longer available." });
           return;
@@ -781,6 +826,11 @@ const server = http.createServer(async (req, res) => {
         );
         return;
       }
+      if (busy && route === "/dishes/120/cleanup-photos/busy-120") {
+        res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" });
+        res.end(await readFile(path.join(fixtureRoot, fixtureInfo["104"].photo)));
+        return;
+      }
       if (auditMode && ["/dishes/101/proof.jpg", "/dishes/101/cleanup-photos/sink-observation", "/dishes/102/sightings.jpg"].includes(route)) {
         res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" });
         res.end(await readFile(path.join(fixtureRoot, fixtureInfo["101"].photo)));
@@ -851,9 +901,10 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         const allowed = permissions(dish, user);
-        if (dishAction[2] === "washed" && dish.id === 101) {
+        if (dishAction[2] === "washed" && (dish.id === 101 || busy)) {
           stillHere = false;
           washed.add(dish.id);
+          washedBy.set(dish.id, user.id);
         } else if (dishAction[2] === "verdict" && b.verdict === "not_dish" && dish.id === 101) {
           dish.verdict = { kind: "not_dish", by: lookup(user.id), at };
           json(res, 200, { verdict: "not_dish" });
@@ -867,6 +918,7 @@ const server = http.createServer(async (req, res) => {
           dish.dispute = { state: "open", by: lookup(user.id), note: b.note, at, settled_by: null };
         } else if (dishAction[2] === "settle" && allowed.can_settle && ["them", "not_them"].includes(b.decision)) {
           Object.assign(dish.dispute, { state: b.decision === "them" ? "upheld" : "overturned", settled_by: lookup(user.id) });
+          if (b.decision === "not_them") Object.assign(dish, { resident: null, named_by: null, named_at: null });
         } else {
           json(res, 403, { detail: "This action isn’t available to you." });
           return;
@@ -940,13 +992,14 @@ const server = http.createServer(async (req, res) => {
           match[2] === "settle" &&
           can.can_settle &&
           ["them", "not_them"].includes(b.decision)
-        )
+        ) {
           d.dispute = {
             ...d.dispute,
             state: b.decision === "them" ? "upheld" : "overturned",
             settled_by: lookup(user.id),
           };
-        else {
+          if (b.decision === "not_them") Object.assign(d, { resident: null, named_by: null, named_at: null });
+        } else {
           json(res, 403, { detail: "This action isn’t available to you." });
           return;
         }
