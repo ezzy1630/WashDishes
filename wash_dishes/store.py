@@ -1188,6 +1188,30 @@ class Store:
                 self._action_locked(obligation_id, "dismiss", note=UNCLAIMED_NOTE, now=at or utcnow())
             return True
 
+    def found_putdown(self, obligation_id: int, at: datetime) -> bool:
+        """The footage shows when a dish first seen already sitting there was put down: start its clock then."""
+        with self.lock, self.conn:
+            item = self.obligation(obligation_id)
+            if (item["timing_known"] or item["lifecycle"] != "open" or item["archived_at"] or item["location_context"]
+                    or at > parse_stamp(item["created_at"])):
+                return False
+            due = at + timedelta(minutes=self.settings()["deadline_minutes"])
+            self.conn.execute("UPDATE obligations SET timing_known=1,created_at=?,due_at=? WHERE id=?",
+                              (stamp(at), stamp(due), obligation_id))
+            self._event(obligation_id, "putdown_found", "Put-down time found in the footage", {"first_seen_at": item["created_at"]})
+            return True
+
+    def resume_unclaimed(self, obligation_id: int, *, at: datetime) -> bool:
+        """A dish let go as gone is still there: its record goes on. One a person or a cleanup closed does not."""
+        with self.lock, self.conn:
+            item = self.obligation(obligation_id)
+            if item["archived_at"]:
+                return False
+            if item["lifecycle"] == "dismissed" and item["reason"] == UNCLAIMED_NOTE:
+                self._action_locked(obligation_id, "reopen", note="Seen again where it was", now=at)
+                return True
+            return item["lifecycle"] == "open"
+
     def unclaimed(self) -> list[int]:
         with self.lock:
             return [row[0] for row in self.conn.execute("SELECT id FROM obligations WHERE archived_at IS NULL AND lifecycle='open' AND location_context IS NULL AND timing_known=0 AND resident_id IS NULL")]

@@ -262,6 +262,8 @@ class Inventory:
                 item['verification_pending'] = True
         self.zones: dict[str, Zone] = {}
         self.in_hand: list[dict] = []
+        # Dishes that went unseen long enough to be let go: found again unmoved, they keep their record.
+        self.lost: deque[dict] = deque(maxlen=MAX_ITEMS)
         self.sink_visits: dict[Any, list[dict]] = {}
         self.transfer_tracks: dict[str, dict] = {}
         self.transfer_arrivals: dict[str, dict] = {}
@@ -797,6 +799,8 @@ class Inventory:
                 else:
                     # It may have sat out unseen through the gap; only a person can say.
                     self.store.note_missing(item["obligation_id"], zone.area["name"])
+            if item.get("obligation_id"):
+                self.lost.append({"item": item, "at": observed_at, "from": zone.area})
             del self.items[item["key"]]
         for detection in extra:
             carried_here = [e for e in self.in_hand if e["item"].get("sink_tracked")
@@ -817,6 +821,8 @@ class Inventory:
             if any(box_iou(detection['box'], old['box']) >= .3 for old in missing):
                 continue  # An ambiguous match does not establish a second dish.
             if detection["score"] >= START_SCORE:
+                if self._found_again(zone, detection, observed_at, jpeg, image):
+                    continue
                 verdict = self._verify_new(image, detection['box'])
                 self._add(zone, detection, observed_at, jpeg, placed_at=None,
                           ignored=verdict if verdict['dish'] is False else None,
@@ -906,6 +912,7 @@ class Inventory:
                     and self._touched(zone, mask, item['box']) >= TOUCHED):
                 if item.get('obligation_id'):
                     self.store.close_unclaimed(item['obligation_id'], at=observed_at)
+                    self.lost.append({'item': item, 'at': observed_at, 'from': zone.area})
                 del self.items[item['key']]
         pairs, missing, extra = self._match(zone, detections, observed_at, image)
         for item, detection in pairs:
@@ -1161,6 +1168,29 @@ class Inventory:
         chosen = candidates[0]
         self.in_hand.remove(chosen)
         return chosen | {'same_spot': True}
+
+    def _found_again(self, zone: Zone, detection: dict, observed_at: datetime, jpeg: bytes, image: Any) -> bool:
+        """Give a dish lost from view back its record, instead of opening a second one for it."""
+        self.lost = deque((e for e in self.lost if observed_at - e["at"] <= MOVE_WINDOW), maxlen=MAX_ITEMS)
+        candidates = [e for e in [*self.lost, *self.in_hand]
+                      if e["from"]["id"] == zone.area["id"] and e["item"].get("obligation_id") and not e["item"].get("sink_tracked")
+                      and box_iou(e["item"]["box"], detection["box"]) >= .55 and self._unchanged(e["item"], image)]
+        if len(candidates) != 1 or any(box_iou(i["box"], detection["box"]) >= .3 for i in self._items_in(zone)):
+            return False
+        [entry] = candidates
+        item = entry["item"]
+        record = self.store.obligation(item["obligation_id"])
+        # Someone was seen handling a named person's dish: what is there now may be a new use by someone else.
+        if (record["resident_id"] is not None and entry.get("handler")) or not self.store.resume_unclaimed(record["id"], at=observed_at):
+            return False
+        self.lost = deque((e for e in self.lost if e is not entry), maxlen=MAX_ITEMS)
+        self.in_hand = [e for e in self.in_hand if e is not entry]
+        self.items[item["key"]] = item
+        self._update(item, detection, observed_at)
+        self._remember(item, image)
+        self._record_seen(item, jpeg, observed_at)
+        self.store.event("dish_relinked", "Same dish found again, unmoved, after it went unseen", record["id"])
+        return True
 
     def _remember_sink_return(self, zone: Zone, visitor: dict, image: Any, observed_at: datetime) -> None:
         if zone.area['role'] != 'dirty' or not any(v['end']-v['start'] >= timedelta(seconds=4)

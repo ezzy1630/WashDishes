@@ -534,6 +534,50 @@ def test_dish_the_detector_misses_right_after_a_restart_is_found_again_quietly(s
     assert [i["key"] for i in restarted.inventory.listing()] == [i["key"] for i in kitchen.inventory.listing()]
 
 
+@pytest.mark.parametrize('restart', [False, True])
+@pytest.mark.parametrize('owner', [None, 'Owner'])
+def test_dish_found_again_where_it_was_keeps_its_record(store, media, restart, owner):
+    kitchen = Kitchen(store, media)
+    kitchen.put('plate', 'plate', 'counter')()
+    kitchen.wait(40)
+    [record] = kitchen.items()
+    if owner:
+        store.action(record['id'], 'confirm', resident_id=store.add_resident(owner)['id'], now=kitchen.at)
+    if restart:
+        resumed = Kitchen(store, media)
+        resumed.at, resumed.dishes, kitchen = kitchen.at, kitchen.dishes, resumed
+    # Something the detector does not know stands over the plate.
+    kitchen.put('bag', 'bag', 'counter', dx=.02, dy=.05, size=(.1, .14))()
+    kitchen.hidden |= {'plate', 'bag'}
+    for _ in range(13):
+        kitchen.step(seconds=60)
+    assert kitchen.inventory.listing() == []
+    kitchen.take('bag')()
+    kitchen.wait(10)
+    kitchen.hidden.clear()  # The detector is slow to see it again.
+    kitchen.wait(65)
+    assert [(i['id'], i['lifecycle']) for i in kitchen.items()] == [(record['id'], 'open')]
+    [item] = kitchen.inventory.listing()
+    assert item['obligation_id'] == record['id']
+
+
+def test_a_different_dish_at_the_same_spot_gets_its_own_record(kitchen):
+    kitchen.put('plate', 'plate', 'counter')()
+    kitchen.wait(80)
+    [record] = kitchen.items()
+    kitchen.take('plate')()
+    for _ in range(13):
+        kitchen.step(seconds=60)
+    kitchen.rims = False
+    kitchen.put('pot', 'pot', 'counter')()
+    kitchen.hidden.add('pot')
+    kitchen.wait(10)
+    kitchen.hidden.clear()
+    kitchen.wait(65)
+    assert len(kitchen.items()) == 2
+    assert kitchen.inventory.listing()[0]['obligation_id'] != record['id']
+
+
 def test_lights_turning_on_are_not_dishes(kitchen):
     kitchen.visit("counter", change=kitchen.put("plate", "plate", "counter"))
     kitchen.wait(40)

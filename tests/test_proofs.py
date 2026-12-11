@@ -6,7 +6,7 @@ import pytest
 from test_sequences import jpeg
 
 from wash_dishes.proofs import Proofs
-from wash_dishes.store import stamp, utcnow
+from wash_dishes.store import parse_stamp, stamp, utcnow
 
 LATE = "Matching dish still visible after the deadline; dirty status requires review"
 BOX = [.3, .5, .1, .1]
@@ -62,6 +62,24 @@ def test_dishes_first_seen_already_out_are_searched_too_and_progress_is_counted(
     assert proofs.run_once(found) == item["id"]
     review_passes(store)
     assert proofs.progress()["checking"] == 0 and len(proofs.items()) == 1
+
+
+@pytest.mark.parametrize("outcome,known", [({}, True), ({"moved_arrival": True}, False), ("dish already there in the before picture", False)])
+def test_a_dish_first_seen_already_out_gets_the_put_down_time_the_footage_shows(store, media, outcome, known):
+    proofs = Proofs(store.root, store, media, check=lambda *_: outcome)
+    item = late_dish(store, media, timing_known=False)
+    first_seen = parse_stamp(item["created_at"])
+    assert proofs.run_once(found) == item["id"]
+    after = store.obligation(item["id"])
+    assert after["timing_known"] is known
+    if known:
+        put_down = first_seen - timedelta(seconds=50)
+        assert parse_stamp(after["created_at"]) == put_down
+        assert parse_stamp(after["due_at"]) == put_down + timedelta(minutes=90)
+        [event] = [e for e in after["events"] if e["event"] == "putdown_found"]
+        assert event["data"] == {"first_seen_at": item["created_at"]}
+    else:
+        assert after["created_at"] == item["created_at"] and after["due_at"] is None
 
 
 def test_short_deadline_can_retry_with_new_recording_but_stops_after_the_sample_window(store, media):

@@ -379,6 +379,9 @@ class Proofs:
                 **{f"{k}_at": found[k]["at"] for k in ("before", "putting", "left")}, "late_at": late_at, **trace}
         if moved:
             data["moved_arrival"] = True
+        else:
+            # Carrying a dish to a new spot is not when it was left out, so only a real arrival counts.
+            self.store.found_putdown(oid, datetime.fromtimestamp(found["putting"]["at"], utc.utc))
         if waiting:
             data.update(reason=checked["reason"], retry_at=stamp(now + RETRY))
         self._save(oid, "waiting" if waiting else "review", data)
