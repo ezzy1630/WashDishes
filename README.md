@@ -245,9 +245,8 @@ service, load identity models, or rewrite the league.
 ## Check the build
 
 ```sh
-.venv/bin/pytest -q
-.venv/bin/ruff check wash_dishes tests
-for f in wash_dishes/static/app.js wash_dishes/static/js/*.js wash_dishes/static/js/pages/*.js; do node --check "$f" || exit 1; done
+npm ci --prefix house-site/dev   # once
+scripts/check.sh
 WASHDISHES_DATA_DIR="$PWD/.data" .venv/bin/python -m wash_dishes check
 ```
 

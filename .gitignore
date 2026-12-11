@@ -40,3 +40,4 @@ access.json
 *.onnx
 *.engine
 *.safetensors
+node_modules/

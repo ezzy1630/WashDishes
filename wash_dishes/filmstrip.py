@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from . import collage, putdown
 from .media import atomic_write
+from .recordings import SEGMENT_SECONDS, recordings
 from .store import parse_stamp, stamp, utcnow
 
 KEEP = timedelta(days=7)
@@ -261,19 +262,11 @@ def plan(journal, buffer: Path, item: dict, *, deadline: float | None = None) ->
 
 
 def footage_segments(buffer: Path):
-    found=[(max(start,end-10) if path.name.endswith('-000000.ts') else start,end,path)
+    found=[(max(start,end-SEGMENT_SECONDS) if path.name.endswith('-000000.ts') else start,end,path)
            for start,end,path in putdown.segments(buffer)]
     indexed={s[2] for s in found}
-    for path in buffer.glob('*.ts'):
-        if path in indexed or path.is_symlink():
-            continue
-        try:
-            info=path.stat()
-        except FileNotFoundError:
-            continue
-        if info.st_mtime>time.time()-30:
-            continue
-        found.append((info.st_mtime-10,info.st_mtime,path))
+    found += [(r.end-SEGMENT_SECONDS,r.end,r.path) for r in recordings(buffer)
+              if r.path not in indexed and r.end<=time.time()-30]
     return _Footage(sorted(found))
 
 

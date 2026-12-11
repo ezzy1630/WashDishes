@@ -208,6 +208,62 @@ def test_reconnect_requires_three_fresh_identity_matches_after_discarded_inferen
     assert not worker.is_alive()
 
 
+def test_every_look_in_a_second_reaches_the_detector_log(store, media, monkeypatch):
+    """Frame times cut to the whole second once left one look a second of the four the camera gave."""
+    import io
+    from types import SimpleNamespace
+
+    from wash_dishes import camera as camera_module
+    from wash_dishes.store import parse_stamp
+
+    start = utcnow().replace(microsecond=0)
+    times = [start + timedelta(milliseconds=ms) for ms in (40, 310, 520, 790)]
+    clock = iter(times)
+    runtime = Runtime(Config(store.root, workers=False), store, media)
+    store.set_settings({"camera_enabled": True, "vision_enabled": True})
+    frames = []
+    feed = runtime.camera
+    feed.callback = lambda *frame: frames.append(frame)
+    feed.process = SimpleNamespace(stdout=io.BytesIO(b"\xff\xd8frame\xff\xd9" * 4), poll=lambda: None)
+    with monkeypatch.context() as patch:
+        patch.setattr(camera_module, "utcnow", lambda: next(clock))
+        feed._read_frames(feed.process, feed.stream_generation)
+    assert [parse_stamp(at) for _, _, at in frames] == times
+
+    class Engine:
+        last_image = None
+
+        def reset_observations(self):
+            pass
+
+        def status(self):
+            return {"ready": True, "message": "Ready"}
+
+        def occupancy(self, areas, people):
+            return {}
+
+        def analyze(self, jpeg):
+            return {"detections": []}
+
+    monkeypatch.setattr(runtime, "local_vision", lambda: engine)
+    engine = Engine()
+    recorded = []
+    monkeypatch.setattr(runtime.inventory, "process", lambda *args, **kwargs: recorded.append(args[5]))
+    worker = threading.Thread(target=runtime._run)
+    worker.start()
+    try:
+        for count, frame in enumerate(frames, 1):
+            runtime.offer_frame(*frame)
+            deadline = time.monotonic() + 3
+            while (runtime.journal.last_at or 0) < times[count - 1].timestamp() and time.monotonic() < deadline:
+                time.sleep(.01)
+    finally:
+        runtime.stop_event.set()
+        worker.join(timeout=3)
+    assert [f["at"] for f in runtime.journal.frames(0, times[-1].timestamp())] == [at.timestamp() for at in times]
+    assert not any(at.microsecond for at in recorded)  # Saved records keep whole seconds.
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg integration requires the local binary")
 def test_real_ffmpeg_segment_export_is_playable(store, media):
     command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10", "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "10", "-f", "segment", "-segment_time", "1", "-reset_timestamps", "1", "-y", str(media.buffer / "fixture-%03d.ts")]

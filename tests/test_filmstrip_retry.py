@@ -166,7 +166,7 @@ def test_batched_decoder_keeps_requested_pts_and_omits_unneeded_jpegs(tmp_path):
     if not shutil.which('ffmpeg'):
         pytest.skip('ffmpeg unavailable')
     video = tmp_path/'synthetic.ts'
-    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=96x64:rate=15',
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','testsrc2=size=384x256:rate=15',
                     '-t','4','-c:v','libx264','-f','mpegts',str(video)], check=True, capture_output=True)
     result = putdown.decoded_photos((100,104,video), fps=2, t0=100, t1=104,
                                    sample_times=[100.5,103], deadline=time.monotonic()+10)
@@ -174,6 +174,16 @@ def test_batched_decoder_keeps_requested_pts_and_omits_unneeded_jpegs(tmp_path):
     originals = dict(putdown.decoded_photos((100,104,video)))
     assert all(originals[at] == data for at, data in result)
     assert all(data.startswith(b'\xff\xd8') for _,data in result)
+    # The fast look at one spot sees the same frames, and a chosen one can be fetched whole.
+    box = [.2, .2, .5, .5]
+    patches = putdown.decoded_patches((100,104,video), box, t0=101, t1=102)
+    window = [at for at in originals if 101 <= at < 102]
+    assert [at for at,_ in patches] == pytest.approx(window, abs=1e-5) and len(window) >= 15
+    assert all(putdown._distance(patch, putdown._jpeg_patch(originals[min(originals, key=lambda t: abs(t-at))], box)) < .12
+               for at, patch in patches)
+    [(at, data)] = putdown.decoded_photos((100,104,video), t0=window[5]-.1, t1=window[5]+.1,
+                                          sample_times=[window[5]], exact=True)
+    assert at == pytest.approx(window[5], abs=1e-5) and originals[window[5]] == data
 
 
 def test_plan_expiry_cannot_fall_through_to_already_present(store, media, monkeypatch):

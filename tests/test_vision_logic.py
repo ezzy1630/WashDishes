@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from wash_dishes.model_setup import _download
 from wash_dishes.vision import (
     MAX_ENROLLMENT_SAMPLES,
@@ -153,6 +155,7 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(calls, [(0.5, False)])
 
     def test_detected_multiple_people_and_external_faces_cannot_assign_resident(self):
+        pytest.importorskip("ultralytics")
         with tempfile.TemporaryDirectory() as directory:
             vision = LocalVision(Path(directory))
             vector = [1.0] + [0.0] * 127
@@ -195,6 +198,7 @@ class AdapterTests(unittest.TestCase):
             self.assertIsNone(vision.analyze(b"fake JPEG")["resident_id"])
 
     def test_a_kitchen_model_only_looks_at_areas(self):
+        pytest.importorskip("ultralytics")
         import numpy
 
         class Values(list):

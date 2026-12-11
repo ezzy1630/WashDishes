@@ -1,10 +1,12 @@
 import { createRequire } from "node:module";
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-const scratch =
-  process.env.DISHWATCH_SCRATCH ||
-  "/Volumes/Neural/dishwatch-scratch/houseleague/laneC";
-const require = createRequire(`${scratch}/tooling/package.json`),
+const tooling = fileURLToPath(new URL("./", import.meta.url));
+if (!existsSync(`${tooling}node_modules/typescript`)) {
+  console.error("Site type check needs its pinned tools. Run: npm ci --prefix house-site/dev");
+  process.exit(1);
+}
+const require = createRequire(`${tooling}package.json`),
   ts = require("typescript");
 const root = fileURLToPath(new URL("../", import.meta.url));
 const files = readdirSync(`${root}/js`)

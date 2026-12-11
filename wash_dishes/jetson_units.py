@@ -38,7 +38,6 @@ ProtectSystem=full'''
         ('analysis', 'Camera analysis and evidence workers', 'analyze', 'on-failure', 'dish-watch.service dish-watch-recorder.service'),
     ):
         unit = 'dish-watch' + (f'-{suffix}' if suffix else '')
-        analysis = 'Environment=WASHDISHES_PROOF_REVIEW=1\n' if suffix == 'analysis' else ''
         units[f'{unit}.service'] = f'''[Unit]
 Description=Dish Watch: {name}
 After={dependencies}
@@ -47,7 +46,7 @@ Wants={dependencies}
 [Service]
 Type=exec
 {common}
-{analysis}ExecStart=:{python} {command}
+ExecStart=:{python} {command}
 Restart={restart}
 RestartSec=5
 TimeoutStopSec=75

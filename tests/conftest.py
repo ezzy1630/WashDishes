@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -6,6 +8,8 @@ from wash_dishes.config import Config
 from wash_dishes.media import Media
 from wash_dishes.store import Store
 from wash_dishes.video_frames import passthrough_option
+
+os.environ.setdefault("WASHDISHES_MAC_JOBS", "1")  # tests load fakes; see vision.refuse_on_mac
 
 
 @pytest.fixture

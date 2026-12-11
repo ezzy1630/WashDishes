@@ -45,13 +45,16 @@ def test_seven_day_retention_can_be_saved_through_settings_and_survives_reopen(a
         reopened.close()
 
 
-def test_search_accepts_the_full_four_day_window(authenticated):
+def test_search_and_the_settings_form_cover_the_longest_footage_window(authenticated):
     from test_live_tools import AREA, JPEG, PAN
 
+    longest = authenticated.get('/api/dashboard').json()['setting_limits']['buffer_hours'][1]
+    assert authenticated.patch('/api/settings', json={'buffer_hours': longest}).status_code == 200
+    assert authenticated.patch('/api/settings', json={'buffer_hours': longest + 1}).status_code == 400
     data = authenticated.app.state.runtime.dataset
     frame_id = data.save(JPEG, {'detections': [PAN]}, 'Anchor')
     frame = data.item(frame_id)
     frame['capture'] = {'areas': [AREA], 'detections': []}
     data._write(frame_id, frame)
-    result = authenticated.post('/api/traces', json={'frame_id': frame_id, 'area_id': 'counter', 'hours': 96})
+    result = authenticated.post('/api/traces', json={'frame_id': frame_id, 'area_id': 'counter', 'hours': longest})
     assert result.status_code == 201

@@ -35,8 +35,8 @@ def sighting_provenance(conn, root: Path, oid: int, as_of: str) -> dict:
 
 
 def copy_sightings(source: Path, destination: Path, oid: int) -> dict:
+    from wash_dishes.recordings import retained_segments
     from wash_dishes.store import parse_stamp
-    from wash_dishes.tracing import retained_segments
 
     source = source.resolve(strict=True)
     replay = json.loads((source.parent / 'replay.json').read_text())
@@ -157,8 +157,8 @@ def resident_fixture(app, proof: dict) -> dict:
 
 
 def copy_transfer(source: Path, destination: Path) -> dict | None:
+    from wash_dishes.recordings import retained_segments
     from wash_dishes.store import parse_stamp
-    from wash_dishes.tracing import retained_segments
 
     root = source / 'transfer-reviews'
     if not root.is_dir() or root.is_symlink():

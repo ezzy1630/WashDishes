@@ -15,9 +15,9 @@ from .inventory import APPEARANCE_DISTANCE, area_for
 from .media import atomic_write
 from .process_lock import process_lock
 from .putdown import decoded_photos, samples
+from .recordings import retained_segments
 from .store import parse_stamp, stamp
-from .tracing import retained_segments
-from .vision import box_iou
+from .vision import box_iou, refuse_on_mac
 
 MAX_WINDOW = 20 * 60
 TRACK_SECONDS = 30
@@ -97,6 +97,7 @@ def forward_pictures(segments, start, deadline):
 
 class MaskTracker:
     def __init__(self, model_dir, device):
+        refuse_on_mac()
         import torch
         from transformers import Sam2VideoModel, Sam2VideoProcessor
 
@@ -209,33 +210,34 @@ def review_transfers(store, model_dir, device=None, *, limit=4, require_exclusiv
             last = parse_stamp(info['last_seen_at']).timestamp()
             deadline = time.monotonic() + 120
             missing = parse_stamp(info['first_missing_at']).timestamp()
-            window = departure_window(segments, box, last, missing, checked, deadline)
-            if time.monotonic() >= deadline:
-                raise TimeoutError('Departure search timed out')
             data, jpeg = {'status': 'unresolved', 'frames': []}, None
             seed = None
-            if window is not None:
-                seed, present, absent = window
-                if tracker is None:
-                    if require_exclusive is not None and device != 'cpu':
-                        require_exclusive()
-                    tracker = MaskTracker(model_dir, device)
-                def track(at):
-                    pictures = forward_pictures(segments, at, time.monotonic() + 120)
-                    return follow(tracker.observe(pictures, box), box, areas, info['area_id'])
+            try:
+                window = departure_window(segments, box, last, missing, checked, deadline)
+                if window is not None:
+                    seed, present, absent = window
+                    if tracker is None:
+                        if require_exclusive is not None and device != 'cpu':
+                            require_exclusive()
+                        tracker = MaskTracker(model_dir, device)
+                    def track(at):
+                        pictures = forward_pictures(segments, at, time.monotonic() + 120)
+                        return follow(tracker.observe(pictures, box), box, areas, info['area_id'])
 
-                data, jpeg = track(seed)
-                if (not jpeg and 6 <= absent - present <= TRACK_SECONDS
-                        and all(frame['area'] == info['area_id'] for frame in data['frames'])):
-                    resume = (present + absent) / 2
-                    possible, candidate = track(resume)
-                    if candidate:
-                        data.update(status='possible_sink_transfer', possible=possible, resumed_at=resume)
-                        jpeg = candidate
-                starts = {path.name: begin for begin, _, path in segments}
-                for frame in [*data['frames'], *data.get('possible', {}).get('frames', [])]:
-                    frame['offset'] = frame['at'] - starts[frame['segment']]
-                data.update(last_matching_at=present, first_changed_at=absent)
+                    data, jpeg = track(seed)
+                    if (not jpeg and 6 <= absent - present <= TRACK_SECONDS
+                            and all(frame['area'] == info['area_id'] for frame in data['frames'])):
+                        resume = (present + absent) / 2
+                        possible, candidate = track(resume)
+                        if candidate:
+                            data.update(status='possible_sink_transfer', possible=possible, resumed_at=resume)
+                            jpeg = candidate
+                    starts = {path.name: begin for begin, _, path in segments}
+                    for frame in [*data['frames'], *data.get('possible', {}).get('frames', [])]:
+                        frame['offset'] = frame['at'] - starts[frame['segment']]
+                    data.update(last_matching_at=present, first_changed_at=absent)
+            except TimeoutError as error:
+                data, jpeg = {'status': 'unresolved', 'frames': [], 'reason': str(error)}, None
             data.update(obligation_id=event['obligation_id'], event_id=event['id'], checked_at=checked,
                         origin=info['area_id'], seed_at=seed)
             with TemporaryDirectory(dir=parent) as stage:

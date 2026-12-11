@@ -55,6 +55,8 @@ class Embedder:
     def _load(self) -> None:
         if self._model is not None:
             return
+        from .vision import refuse_on_mac
+        refuse_on_mac()
         import open_clip
         import torch
         self._device = "cuda" if torch.cuda.is_available() else "cpu"

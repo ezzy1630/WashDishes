@@ -112,8 +112,8 @@ def proof_pending(root, *, motion=False):
 
 def observation_queue(store):
     from .proof_transfer import pending_transfers
+    from .recordings import retained_segments
     from .store import utcnow
-    from .tracing import retained_segments
 
     segments = retained_segments(store.root / 'buffer')
     activity = []

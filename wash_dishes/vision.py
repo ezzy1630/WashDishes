@@ -5,6 +5,7 @@ import importlib.util
 import json
 import math
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -32,6 +33,13 @@ _MAX_ENROLLMENT_BYTES = 2 * 1024 * 1024
 
 class VisionError(RuntimeError):
     """A user-correctable local model, dependency, image, or enrollment error."""
+
+
+def refuse_on_mac() -> None:
+    """Call before loading model weights. Training and replays have made Ezzy's Mac unusable while he was on it."""
+    if sys.platform == "darwin" and not os.environ.get("WASHDISHES_MAC_JOBS"):
+        raise VisionError("Models don't run on Ezzy's Mac. Run this on the Jetson, or on a machine Ezzy named. "
+                          "If Ezzy named this Mac for this job, set WASHDISHES_MAC_JOBS=1 and run it under nice.")
 
 
 def detector_kind(label: str) -> str:
@@ -350,6 +358,7 @@ class LocalVision:
         if not status["ready"]:
             raise VisionError(status["message"])
         try:
+            refuse_on_mac()
             YOLO = _import_yolo_offline(self.root / "vision-settings")
             import torch
             available = torch.cuda.is_available()
@@ -404,45 +413,6 @@ class LocalVision:
     def clip_face(self, path: Path) -> list[float] | None:
         return None
 
-    def putdown_face(self, buffer: Path, at: float, jpeg: bytes, person_box: Sequence[float],
-                     outfit: list[float]) -> list[float] | None:
-        from .putdown import photos, segments
-
-        frames = [frame for segment in segments(buffer) if segment[0] <= at + 6 and segment[1] >= at - 6
-                  for frame in photos(segment) if 0.5 < abs(frame[0] - at) <= 6]
-        chosen = {}
-        for offset in (-6, -4, -2, 2, 4, 6):
-            frame = min(frames, key=lambda f: abs(f[0] - at - offset), default=None)
-            if frame and abs(frame[0] - at - offset) <= 1.2:
-                chosen[frame[0]] = frame[1]
-        faces = []
-        anchor = self._person_crop(self._image(jpeg), person_box)
-        face = self.sighting_face(anchor)
-        if face is not None:
-            faces.append(face)
-        for frame in chosen.values():
-            people = self.people(frame)
-            candidates = []
-            for person in people:
-                if box_iou(person_box, person["box"]) < 0.35:
-                    continue
-                if any(other is not person and box_iou(other["box"], person["box"]) > 0.15 for other in people):
-                    continue
-                crop = self._person_crop(self._image(frame), person["box"])
-                vector = self._appearance(crop, ((0.12, 0.55), (0.55, 1.0)), 256)
-                if len(vector) == len(outfit):
-                    candidates.append((sum(a * b for a, b in zip(vector, outfit)), crop))
-            candidates.sort(key=lambda c: c[0], reverse=True)
-            if not candidates or candidates[0][0] < 0.94 or (len(candidates) > 1 and candidates[0][0] - candidates[1][0] < 0.055):
-                continue
-            face = self.sighting_face(candidates[0][1])
-            if face is not None:
-                if any(sum(a * b for a, b in zip(face, previous)) < 0.55 for previous in faces):
-                    return None
-                faces.append(face)
-        return _unit_vector([sum(values) for values in zip(*faces)]) if faces else None
-
-    @staticmethod
     def _person_crop(image: Any, box: Sequence[float]) -> Any:
         height, width = image.shape[:2]
         if len(box) != 4 or not all(math.isfinite(v) for v in box):

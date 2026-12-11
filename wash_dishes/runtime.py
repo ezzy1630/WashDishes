@@ -7,7 +7,7 @@ from collections import Counter, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import checks
+from . import checks, gemini
 from .alignment import ViewAlignment, shift_areas
 from .camera import Camera
 from .config import Config, monitoring_areas
@@ -47,7 +47,7 @@ class Runtime:
         self.sequences = SequenceCollection(store, media)
         self.recovery = EvidenceRecovery(store, media, self.dataset)
         self.incidents = Incidents(store, media, self.sequences)
-        self.proofs = Proofs(config.root, store, media, review=os.getenv("WASHDISHES_PROOF_REVIEW") == "1")
+        self.proofs = Proofs(config.root, store, media)
         self.journal = Journal(config.root / "journal.db")
         self.filmstrips = Filmstrips(store, media, self.journal, identify=self._identify_arrival)
         self.stories = Stories(store, media, self.journal)
@@ -124,8 +124,8 @@ class Runtime:
             if self.dish_verifier is None:
                 self.dish_verifier = DishVerifier(self.config.root)
             self.inventory.verify = store_hook(self.dish_verifier, self.store)
-            self.proofs.check = make_check(self.vision, self.dish_verifier, self.store, lock=self.lock,
-                                           follow_moves=self.proofs.finished == "review")
+            self.proofs.check = make_check(self.vision, self.dish_verifier, self.store, lock=self.lock, follow_moves=True,
+                                           already_there=gemini.checker(self.config.root))
         return self.vision
 
     def _clip_saved(self, obligation_id: int, label: str, evidence_id: str, path: Path) -> None:
@@ -215,7 +215,7 @@ class Runtime:
                 with self.lock:
                     seeing = self.store.settings()["vision_enabled"] and self.local_vision().status()["ready"]
                 if seeing:
-                    self.proofs.run_once(self._find_putdown, check=self.proofs.check, identify_selected=self._identify_putdown)
+                    self.proofs.run_once(self._find_putdown, check=self.proofs.check)
             except Exception:
                 pass
 
@@ -275,47 +275,6 @@ class Runtime:
         self.store.set_suggestion(obligation_id, resident, evidence, seen)
         return evidence_id
 
-    def _identify_putdown(self, obligation_id: int, jpeg: bytes, dish_box: list[float], at, *, person_box=None) -> list[float] | None:
-        x, y, w, h = dish_box
-        cx, cy = x + w / 2, y + h / 2
-        def reach(person: dict) -> float:
-            px, py, pw, ph = person["box"]
-            return max(px - cx, 0, cx - px - pw) + max(py - cy, 0, cy - py - ph)
-        with self.lock:
-            engine = self.local_vision()
-            supplied = {"box": person_box} if person_box is not None else None
-            if supplied and (len(person_box) != 4 or any(not 0 <= v <= 1 for v in person_box)
-                             or person_box[2] <= 0 or person_box[3] <= 0):
-                supplied = None
-            person = supplied if supplied and reach(supplied) <= 0.1 else min(engine.people(jpeg), key=reach, default=None)
-            if person is None or reach(person) > 0.1:
-                self.store.replace_putdown_samples(obligation_id, {}, "", at=at)
-                self.store.set_suggestion(obligation_id, None, None)
-                return None
-            try:
-                cues, crop = engine.describe_person(jpeg, person["box"])
-                faces = engine.enrolled_faces()
-            except Exception:
-                self.store.replace_putdown_samples(obligation_id, {}, "", at=at)
-                self.store.set_suggestion(obligation_id, None, None)
-                return person["box"]
-            try:
-                face = engine.putdown_face(self.media.buffer, at.timestamp(), jpeg, person["box"], cues["outfit"])
-                if face is not None:
-                    cues["face"] = face
-            except Exception:
-                pass
-        settings = self.store.settings()
-        location = self.store.obligation(obligation_id)["location"]
-        context = next((a["id"] for a in monitoring_areas(settings) if a.get("name") == location), None)
-        evidence_id = self.media.save_snapshot(obligation_id, crop, "Who put it down (from footage)", at=at,
-                                               capture={"person_box": person["box"], "identity_source": "putdown"})
-        self.store.replace_putdown_samples(obligation_id, cues, evidence_id, at=at, context=context)
-        resident, evidence, _, seen = self.store.suggest_identity(cues, at=at, context=context, enrolled_faces=faces,
-                                                                exclude_obligation=obligation_id)
-        self.store.set_suggestion(obligation_id, resident, evidence, seen)
-        return person["box"]
-
     def _notify_worker(self) -> None:
         while not self.stop_event.wait(30):
             try:
@@ -360,7 +319,8 @@ class Runtime:
                     analysis = None
             if analysis and frame:
                 current = self.store.settings()
-                observed_at = parse_stamp(frame[2])
+                captured_at = parse_stamp(frame[2])
+                observed_at = captured_at.replace(microsecond=0)  # Records are kept to the second.
                 if not current["camera_enabled"] or not current["vision_enabled"] or frame[1] != self.camera.stream_generation or (utcnow() - observed_at).total_seconds() > 15:
                     self.reset_observations()
                     continue
@@ -395,21 +355,21 @@ class Runtime:
                         self.vision_message = "An observation could not be saved. Check data storage; manual review remains available."
                         continue
                     finally:
-                        self._remember_frame(observed_at, analysis["detections"], looked, areas)
+                        self._remember_frame(captured_at, analysis["detections"], looked, areas)
                     analysis["latency_ms"] = round((time.monotonic() - analyzed) * 1000)
-                    self.publish_live(frame[0], frame[1], frame[2], analysis, areas, inventory)
+                    self.publish_live(frame[0], frame[1], stamp(observed_at), analysis, areas, inventory)
                 try:
                     by_area = self.live["by_area"] if self.live else {}
                     self.dataset.consider(frame[0], analysis, by_area, notable=self.inventory.notable, observed_at=observed_at)
                 except OSError:
                     pass
 
-    def _remember_frame(self, observed_at, detections: list[dict], looked: list[dict], areas: list[dict]) -> None:
+    def _remember_frame(self, captured_at, detections: list[dict], looked: list[dict], areas: list[dict]) -> None:
         looked = merge_detections([d for d in looked if not d.get("detail_area")
                                    or d["detail_area"] == (area_for(d["box"], areas) or {}).get("id")])
         extra = [d for d in looked if not any(d["kind"] == seen["kind"] and box_iou(d["box"], seen["box"]) >= .5 for seen in detections)]
         try:
-            self.journal.record(observed_at.timestamp(), [*detections, *extra])
+            self.journal.record(captured_at.timestamp(), [*detections, *extra])
         except Exception:
             pass
 

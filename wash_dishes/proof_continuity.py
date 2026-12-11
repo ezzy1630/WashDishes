@@ -14,7 +14,8 @@ from PIL import Image, ImageDraw
 
 from .proof_checks import _box, _crop, _image, colour_similarity, crop_change
 from .putdown import decoded_photos
-from .tracing import recording_gaps, retained_segments
+from .recordings import retained_segments
+from .tracing import recording_gaps
 
 FPS = 2
 WINDOW_SECONDS = 2

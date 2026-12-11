@@ -56,7 +56,7 @@ def main() -> None:
     parser.add_argument("--areas", type=Path, default=ROOT / "jetson-bootstrap/kitchen-areas.json")
     parser.add_argument("--port", type=int, default=8790)
     args = parser.parse_args()
-    footage = sorted(p.resolve() for path in args.footage for p in ([*path.glob("*.ts"), *path.glob("*.mp4")] if path.is_dir() else [path]))
+    footage = sorted(p.resolve() for path in args.footage for p in ((p for p in path.iterdir() if p.suffix in (".ts", ".mp4")) if path.is_dir() else [path]))
     if not footage:
         parser.error("No footage found.")
     config = Config(ROOT / ".data/replay", password="replay", port=args.port)

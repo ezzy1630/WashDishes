@@ -8,7 +8,8 @@ from .evidence_claims import valid_camera_box
 from .inventory import area_for
 from .proof_checks import STOVE_WORDS, _coverage, _crop, _image, crop_change
 from .proof_motion import preceding
-from .tracing import recorded_photos, recording_gaps, retained_segments
+from .recordings import retained_segments
+from .tracing import recorded_photos, recording_gaps
 from .vision import box_iou
 
 REST_SECONDS = 1.5

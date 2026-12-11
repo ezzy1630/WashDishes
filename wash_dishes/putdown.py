@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .journal import Journal
-from .tracing import retained_segments
+from .recordings import retained_segments
 from .video_frames import passthrough_option, source_frame_filter, timestamped_jpegs
 from .vision import box_iou
 
@@ -25,6 +25,11 @@ STEADY_RUN = 3
 MAX_GAP = 120
 SIDE = 32
 SEARCH_SECONDS = 480
+SWITCH_BIN = 30           # seconds of detector log counted together
+SWITCH_RECENT = 20        # bins that show how reliably the detector sees this dish while it is there
+SWITCH_COST = 10          # evidence needed to believe the spot changed: about two one-sided minutes
+SWITCH_LEAD = 120         # seconds of pictures looked at before the log's switch: recognition lags
+LATE_RECOGNITION = 15 * 60
 SEARCH_TIMEOUT = "the put-down search reached its time budget"
 RECORDING_REWIND_GAP = "the recording has a gap while tracing the dish backwards"
 
@@ -60,17 +65,23 @@ def _ffmpeg(path: Path, output: list[str], first_only: bool, *, deadline: float 
     return [float(t) for t in re.findall(rb"pts_time:\s*([0-9.]+)", run.stderr)], run.stdout
 
 
-def samples(segment: tuple[float, float, Path], box: list[float], first_only: bool = False, *, deadline: float | None = None) -> list[Sample]:
-    import numpy as np
-    start, end, path = segment
+def _crop_filter(box: list[float]) -> str:
     x, y, w, h = box
-    crop = f"crop=iw*{w:.5f}:ih*{h:.5f}:iw*{x:.5f}:ih*{y:.5f},scale={SIDE}:{SIDE}:flags=area,format=gray,showinfo"
+    return f"crop=iw*{w:.5f}:ih*{h:.5f}:iw*{x:.5f}:ih*{y:.5f},scale={SIDE}:{SIDE}:flags=area,format=gray,showinfo"
+
+
+def samples(segment: tuple[float, float, Path], box: list[float], first_only: bool = False, *, deadline: float | None = None) -> list[Sample]:
+    start, end, path = segment
+    crop = _crop_filter(box)
     times, data = _ffmpeg(path, ["-vf", crop, "-f", "rawvideo"], first_only, deadline=deadline)
-    out = []
-    for k in range(min(len(times), len(data) // SIDE ** 2)):
+    return [Sample(min(end, start + at), patch) for at, patch in zip(times, _patches(data))]
+
+
+def _patches(data: bytes):
+    import numpy as np
+    for k in range(len(data) // SIDE ** 2):
         q = np.frombuffer(data, np.uint8, SIDE ** 2, k * SIDE ** 2).reshape(SIDE, SIDE).astype(np.float32)
-        out.append(Sample(min(end, start + times[k]), (q - q.mean()) / (q.std() + 1e-3)))
-    return out
+        yield (q - q.mean()) / (q.std() + 1e-3)
 
 
 def photos(segment: tuple[float, float, Path]) -> list[tuple[float, bytes]]:
@@ -85,7 +96,8 @@ def photos(segment: tuple[float, float, Path]) -> list[tuple[float, bytes]]:
 
 def decoded_photos(segment: tuple[float, float, Path], *, fps: float | None = None,
                    t0: float | None = None, t1: float | None = None,
-                   deadline: float | None = None, sample_times: list[float] | None = None) -> list[tuple[float, bytes]]:
+                   deadline: float | None = None, sample_times: list[float] | None = None,
+                   exact: bool = False) -> list[tuple[float, bytes]]:
     start, end, path = segment
     offset = max(0.0, (t0 if t0 is not None else start) - start)
     duration = min(end, t1 if t1 is not None else end) - start - offset
@@ -98,7 +110,8 @@ def decoded_photos(segment: tuple[float, float, Path], *, fps: float | None = No
         filters.append(source_frame_filter(fps))
     if sample_times:
         choices = '+'.join(f'between(t,{at-start-tolerance:.6f},{at-start+tolerance:.6f})'
-                           for at in sample_times for tolerance in [.55 if at < start+.5 or at > end-.5 else .3])
+                           for at in sample_times
+                           for tolerance in [.02 if exact else .55 if at < start+.5 or at > end-.5 else .3])
         filters.append(f"select='{choices}'")
     filters += ["showinfo", "setpts=PTS-STARTPTS"]
     command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-threads", "1",
@@ -115,6 +128,26 @@ def decoded_photos(segment: tuple[float, float, Path], *, fps: float | None = No
         return [(start + at, picture) for at, picture in timestamped_jpegs(run)]
     except ValueError:
         return []
+
+
+def decoded_patches(segment: tuple[float, float, Path], box: list[float], *, t0: float, t1: float,
+                    deadline: float | None = None) -> list[tuple[float, object]]:
+    """The spot's look in every frame of a window. Making a JPEG of each whole frame takes ten times longer."""
+    start, end, path = segment
+    offset, stop = max(0.0, t0 - start), min(end, t1) - start
+    if stop <= offset:
+        return []
+    command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-threads", "1",
+               "-t", f"{stop:.6f}", "-i", str(path), "-an", "-filter_threads", "1",
+               "-vf", f"trim=start={offset}:end={stop},{_crop_filter(box)}", passthrough_option(), "passthrough", "-f", "rawvideo", "-"]
+    try:
+        run = subprocess.run(command, capture_output=True, timeout=max(.01, min(60, deadline-time.monotonic())) if deadline is not None else 60)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if run.returncode:
+        return []
+    times = [float(at) for at in re.findall(rb"\bpts_time:\s*([-+.\deE]+)", run.stderr)]
+    return [(start + at, patch) for at, patch in zip(times, _patches(run.stdout))]
 
 
 def _distance(a, b) -> float:
@@ -215,13 +248,18 @@ def _find_putdown(buffer: Path, box: list[float], logged: float, present_until: 
     return result
 
 
+ALREADY_PRESENT = "the dish was already present at the start of the available footage"
 JOURNAL_TOO_NEW = "the dish was already present when the detection journal began"
 JOURNAL_ARRIVAL_GAP = "the recording or detector journal has a gap before the dish appears"
 NO_CLEAR_BEFORE = "the footage has no clear view of the spot before the arrival"
 NO_ARRIVAL_VIEWS = "the footage has no clear empty-before and visible-after frames at the journal arrival"
+NO_CLEAR_AFTER = "the footage has no clear view after the handling finished"
+NO_JOURNAL_FRAMES = "no journal frames around the arrival"
 REPLAYABLE_VIEWS = (NO_CLEAR_BEFORE, NO_ARRIVAL_VIEWS)
 JOURNAL_SAMPLE_GAP = 8
 SETTLED_VIEW_DELAY = 3
+UNCOVERED_WITHIN = 60      # seconds to wait for someone standing over the dish to move
+ALONE_WITHIN = 30          # seconds: the dish came this fast, with one person in the kitchen
 SEGMENT_SEAM_TOLERANCE = .6
 FAMILIES = {"pan": "vessel", "pot": "vessel", "plate": "vessel", "bowl": "vessel",
             "griddle": "vessel", "strainer": "vessel", "baking tray": "vessel",
@@ -358,6 +396,56 @@ def journal_arrival(frames: Iterable[dict], box: list[float], anchor: float, *, 
     return Arrival(episode_before, first, clear, hidden > MAX_GAP, family, hidden)
 
 
+
+@dataclass
+class Switch:
+    """The detector's log of one spot turned from empty to holding the dish between these times."""
+    empty: float
+    dish: float
+
+
+def detector_switches(frames: Iterable[dict], box: list[float], *, family: str | None = None) -> list[Switch]:
+    """Every time the log of a spot switched from empty to holding the dish, newest first.
+
+    One look says little: the detector misses a dish that is there and sometimes sees one that is not.
+    So looks are counted in half-minute bins, leaving out any with a person over the spot, and the
+    whole history is split at once into the on and off stretches that explain it best. A missing
+    stretch of the log is simply no evidence, where a frame-by-frame walk has to stop.
+    """
+    bins: dict[int, list[int]] = {}
+    for frame in frames:
+        detections = frame["detections"]
+        if any(d["kind"] == "person" and _overlap(box, d["box"]) > .05 for d in detections):
+            continue
+        hits = bins.setdefault(int(frame["at"] // SWITCH_BIN), [0, 0])
+        hits[0] += any(_matches(d, box, family) for d in detections)
+        hits[1] += 1
+    looks = sorted(bins.items())
+    recent = [hits for _, hits in looks[-SWITCH_RECENT:]]
+    seen = sum(hits for hits, _ in recent)
+    if not seen:
+        return []
+    # How often the detector reports this dish while it is there, and while it is not.
+    there = min(.97, max(.03, seen / sum(total for _, total in recent)))
+    quiet = sorted(hits / total for _, (hits, total) in looks)[len(looks) // 10]
+    gone = min(there / 3, max(.004, quiet + .004))
+    hit, miss = math.log(there / gone), math.log((1 - there) / (1 - gone))
+    cost, steps = [0.0, 0.0], []
+    for _, (hits, total) in looks:
+        # Looks a fraction of a second apart are one look: count a bin's as at most one a second.
+        evidence = max(-5, min(5, (hits * hit + (total - hits) * miss) * min(1, SWITCH_BIN / total) / 3))
+        came_from = [int(cost[1] + SWITCH_COST < cost[0]), int(cost[1] <= cost[0] + SWITCH_COST)]
+        cost = [min(cost[0], cost[1] + SWITCH_COST) + evidence / 2, min(cost[1], cost[0] + SWITCH_COST) - evidence / 2]
+        steps.append(came_from)
+    state, switches = int(cost[1] <= cost[0]), []
+    for i in range(len(looks) - 1, 0, -1):
+        previous = steps[i][state]
+        if state and not previous:
+            switches.append(Switch(looks[i - 1][0] * SWITCH_BIN, (looks[i][0] + 1) * SWITCH_BIN))
+        state = previous
+    return switches
+
+
 def _body_cover(box: list[float], person: list[float]) -> float:
     px, py, pw, ph = person
     head = [px + .2 * pw, py, .6 * pw, .3 * ph]
@@ -438,7 +526,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
     import numpy as np
     ends = [s[1] for s in segs]
 
-    @lru_cache(maxsize=12)
+    @lru_cache(maxsize=64)
     def segment_patches(index):
         _check_deadline(deadline)
         result = samples(segs[index], box)
@@ -512,11 +600,13 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
     missed_arrival = arrival == JOURNAL_ARRIVAL_GAP
     rewind_checks = 0
 
+    oldest = max(segs[0][0], logged - SEARCH_HOURS * 3600) if segs else logged
+
     def rewind(start):
         nonlocal rewind_checks
         same = start
         at = start - 4
-        lower = max(segs[0][0], logged - SEARCH_HOURS * 3600) if segs else start
+        lower = max(oldest, start - LATE_RECOGNITION)
         while at >= lower:
             _check_deadline(deadline)
             if rewind_checks >= 800:
@@ -538,13 +628,52 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
                              and _distance(p.patch, continuity_patch) <= continuity_threshold]
                     appeared = min((p.at for p in dense), default=same)
                     return Arrival(at, appeared, same, False, family)
-            at -= 30 if start - at < DENSE_MINUTES * 60 else 120
-        return "the dish was already present at the start of the available footage"
+            at -= 30
+        return ALREADY_PRESENT
+
+    @lru_cache(maxsize=1)
+    def switches():
+        _check_deadline(deadline)
+        return detector_switches(journal.frames(max(bounds[0], oldest), min(present_until, logged + 600)), box, family=family)
+
+    def pinpoint(switch):
+        """The second the pictures changed across a switch, or None if they show the dish on both sides."""
+        lo, hi = max(oldest, switch.empty - SWITCH_LEAD), min(search_end, switch.dish + SWITCH_BIN)
+        people_at = [f["at"] for f in journal.frames(lo - 2, hi + 2) for d in f["detections"]
+                     if d["kind"] == "person" and d["score"] >= .2 and _overlap(box, d["box"]) > .15]
+        views = [view for i, seg in enumerate(segs) if seg[1] > lo and seg[0] < hi for view in segment_patches(i)
+                 if lo <= view.at <= hi and not any(abs(view.at - at) <= 1.5 for at in people_at)]
+        if len(views) < 6:
+            return None
+        empty = np.median(np.stack([view.patch for view in views[:5]]), axis=0)
+        dish = np.median(np.stack([view.patch for view in views[-5:]]), axis=0)
+        if _distance(empty, dish) <= max(.25, 1.5 * continuity_threshold):
+            return None
+        last = max((i for i, view in enumerate(views[:-1]) if _distance(view.patch, empty) < _distance(view.patch, dish)), default=None)
+        if last is None:
+            return None
+        return Arrival(views[last].at, views[last + 1].at, views[last + 1].at, False, family)
+
+    def earlier(start):
+        """The newest arrival before `start`: the detector's log finds the minute, pictures the second."""
+        seen = start
+        for switch in switches():
+            if switch.empty >= start:
+                continue
+            arrival = pinpoint(switch)
+            if arrival is None:
+                # The dish was already there: the detector was slow to recognize it.
+                seen = max(oldest, switch.empty - SWITCH_LEAD)
+                arrival = rewind(seen)
+            if isinstance(arrival, Arrival):
+                # Pictures that just turned this very moment down would only do it again.
+                return arrival if arrival.clear <= start else UNSTABLE_ARRIVAL
+        return rewind(start) if seen == start else ALREADY_PRESENT
 
     if isinstance(arrival, str):
-        arrival = rewind(anchor)
+        arrival = earlier(anchor)
     elif (before_patch := patch_at(arrival.before)) is not None and _distance(before_patch, continuity_patch) <= max(.25, 1.5 * continuity_threshold):
-        arrival = rewind(arrival.clear)
+        arrival = earlier(arrival.clear)
     if isinstance(arrival, str):
         return JOURNAL_ARRIVAL_GAP if missed_arrival else arrival
     def refine(arrival):
@@ -562,10 +691,18 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
                 break
         if covered_until < arrival.clear:
             return "the recording has a gap across the possible arrival"
-        placement_end = arrival.clear + 10
+        log = list(journal.frames(arrival.before - MAX_GAP - 2, arrival.clear + UNCOVERED_WITHIN + 2))
+        over = [f["at"] for f in log for d in f["detections"] if d["kind"] == "person" and _overlap(box, d["box"]) > .15]
+        open_at = [f["at"] for f in log if not any(abs(f["at"] - at) <= 1.5 for at in over)]
+        last_open = max((at for at in open_at if at <= arrival.before - 5), default=None)
+        first_open = min((at for at in open_at if at >= arrival.clear), default=arrival.clear)
+        settled_open = min((at for at in open_at if at >= first_open + SETTLED_VIEW_DELAY + 1), default=first_open)
+        placement_end = first_open + 10
         windows = [(arrival.before - 45, arrival.before - 42), (arrival.before - 8, arrival.before + 1.5),
                    (arrival.appeared - 12, arrival.appeared + 10),
-                   (arrival.clear - 8, placement_end + SETTLED_VIEW_DELAY)]
+                   (arrival.clear - 8, max(placement_end + SETTLED_VIEW_DELAY, settled_open + 2))]
+        if last_open is not None:
+            windows.append((last_open - 2, last_open + 1))
         merged = []
         for t0, t1 in sorted(windows):
             if merged and t0 <= merged[-1][1] + 3:
@@ -575,7 +712,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         around = [frame for t0, t1 in merged for frame in journal.frames(t0 - 1.5, t1 + 1.5)]
         around = sorted({frame["at"]: frame for frame in around}.values(), key=lambda frame: frame["at"])
         if not around:
-            return "no journal frames around the arrival"
+            return NO_JOURNAL_FRAMES
 
         def observation(at: float) -> dict | None:
             index = bisect_left(times, at)
@@ -583,22 +720,40 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
             return nearest if nearest and abs(nearest["at"] - at) <= 1.25 else None
 
         times = [f["at"] for f in around]
-        pictures = {}
+        looks, source = {}, {}
         for t0, t1 in merged:
             for seg in segs:
                 if seg[1] > t0 and seg[0] < t1:
                     _check_deadline(deadline)
-                    pictures.update(decoded_photos(seg, t0=t0, t1=t1, deadline=deadline))
+                    decoded = dict(decoded_patches(seg, box, t0=t0, t1=t1, deadline=deadline))
+                    looks.update(decoded)
+                    source.update(dict.fromkeys(decoded, seg))
                     _check_deadline(deadline)
+
+        def photographs(times):
+            """The whole pictures at these exact frame times."""
+            shots = {}
+            for seg in dict.fromkeys(source[at] for at in times):
+                wanted = [at for at in times if source[at] == seg]
+                _check_deadline(deadline)
+                found = decoded_photos(seg, t0=min(wanted) - .1, t1=max(wanted) + .1, deadline=deadline,
+                                       sample_times=wanted, exact=True)
+                for at in wanted:
+                    near_at, jpeg = min(found, key=lambda shot: abs(shot[0] - at), default=(None, None))
+                    if jpeg is not None and abs(near_at - at) <= .02:
+                        shots[at] = jpeg
+            _check_deadline(deadline)
+            return shots
+
         states = []
-        for at, jpeg in sorted(pictures.items()):
+        for at, patch in sorted(looks.items()):
             frame = observation(at)
             if frame is not None:
                 present, nearby = _spot(frame, box, None)
                 neighbors = around[bisect_left(times, at - 1.25):bisect_right(times, at + 1.25)]
                 covered = any(_overlap(box, d["box"]) > .15 for f in neighbors for d in f["detections"] if d["kind"] == "person")
-                states.append((at, jpeg, present, nearby, covered))
-        patches = {s[0]: _jpeg_patch(s[1], box) for s in states}
+                states.append((at, patch, present, nearby, covered))
+        patches = {s[0]: s[1] for s in states}
         reference_states = [s for s in states if arrival.clear <= s[0] < placement_end and not s[4]]
         reference = [patches[s[0]] for s in reference_states]
         if len(reference) < 3:
@@ -625,11 +780,11 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
         left = next((s for s in states if s[0] >= settled_at + SETTLED_VIEW_DELAY and not s[4]
                      and distances[s[0]] <= threshold), None)
         if left is None:
-            return "the footage has no clear view after the handling finished"
-        if left[0] >= placement_end:
-            times_between = [at for at in sorted(pictures) if settled_at <= at <= left[0]]
+            return NO_CLEAR_AFTER
+        if left[0] >= arrival.clear + 10:
+            times_between = [at for at in sorted(looks) if settled_at <= at <= left[0]]
             if any(b - a > .5 for a, b in zip(times_between, times_between[1:])):
-                return "the footage has no clear view after the handling finished"
+                return NO_CLEAR_AFTER
         clear_before = [s for s in states if s[0] <= settled_at - 5 and not s[2] and not s[4]]
         if not clear_before:
             return NO_CLEAR_BEFORE
@@ -654,14 +809,11 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
                 return _EarlierPatch(at, [before[0]])
             if len(checked_times) >= 3:
                 break
-        if people is not None and any(_body_cover(box, p["box"]) > .6 for state in (before, left)
-                                      for p in people(state[1]) if p["kind"] == "person"):
-            return "a person covers the dish spot in the proposed before or left frame"
         change = _distance(empty_patch, dish_patch)
         if change < MIN_CHANGE:
             return "the dish spot looked the same before and after the journal detection"
         ranked = []
-        for at, jpeg, _, nearby, _ in states:
+        for at, _, _, nearby, _ in states:
             if earlier_than is not None and at >= earlier_than:
                 continue
             earliest = arrival.clear - 8 if arrival.left_behind else min(settled_at - 3, arrival.appeared - 3)
@@ -681,27 +833,42 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
                 continue
             patch = patches[at]
             rank = .25 * _distance(patch, dish_patch) + 2 * _body_cover(box, person) + _reach(box, person) + .35 * abs(settled_at - at)
-            ranked.append((rank, at, jpeg, person))
-        prefer_recent = any(at > left[0] - 5 and _overlap(box, person) >= .5 for _, at, _, person in ranked)
-        candidates, attempted = [], []
-        for _, at, jpeg, person in sorted(ranked, key=lambda c: (_overlap(box, c[3]) < .5, c[0])):
-            _check_deadline(deadline)
+            ranked.append((rank, at, person))
+        prefer_recent = any(at > left[0] - 5 and _overlap(box, person) >= .5 for _, at, person in ranked)
+        attempts: list[tuple[float, list[float]]] = []
+        for _, at, person in sorted(ranked, key=lambda c: (_overlap(box, c[2]) < .5, c[0])):
             spacing = .12 if abs(settled_at - at) <= 1 else .4
-            if any(abs(at - checked_at) < spacing for checked_at in attempted):
+            if any(abs(at - checked_at) < spacing for checked_at, _ in attempts):
                 continue
-            if len(attempted) >= 12:
+            attempts.append((at, person))
+            if len(attempts) >= 12:
                 break
-            attempted.append(at)
+        shots = photographs([before[0], left[0], *(at for at, _ in attempts)])
+        if before[0] not in shots or left[0] not in shots:
+            return NO_ARRIVAL_VIEWS
+        if people is not None and any(_body_cover(box, p["box"]) > .6 for state in (before, left)
+                                      for p in people(shots[state[0]]) if p["kind"] == "person"):
+            return "a person covers the dish spot in the proposed before or left frame"
+        candidates = []
+        for at, person in attempts:
+            _check_deadline(deadline)
+            if at not in shots:
+                continue
             if people is not None:
-                checked = [p for p in people(jpeg) if p["kind"] == "person" and _reach(box, p["box"]) <= .1]
+                checked = [p for p in people(shots[at]) if p["kind"] == "person" and _reach(box, p["box"]) <= .1]
                 if len(checked) != 1 or _body_cover(box, checked[0]["box"]) > .3:
                     continue
                 person = checked[0]["box"]
-            candidate = {"at": at, "jpeg": jpeg, "person_box": person}
+            candidate = {"at": at, "jpeg": shots[at], "person_box": person}
             candidates.append(candidate)
             if len(candidates) >= 8:
                 break
-        candidates = _contact_candidates(candidates, box)
+        not_yet = max((s[0] for s in states if s[0] < settled_at and not s[4]
+                       and distances[s[0]] > max(.25, threshold * 1.5)), default=before[0])
+        during = [f for f in around if min(not_yet, settled_at - 10) <= f["at"] <= settled_at + .5]
+        alone = (settled_at - not_yet <= ALONE_WITHIN
+                 and all(sum(d["kind"] == "person" for d in f["detections"]) <= 1 for f in during))
+        candidates = _contact_candidates(candidates, box) or (candidates if alone else [])
         if prefer_recent:
             recent = [c for c in candidates if c["at"] > left[0] - 5]
             if any(_overlap(box, c["person_box"]) >= .5 for c in recent):
@@ -712,8 +879,8 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
             return _EarlierPatch(before[0], [before[0]])
         if not arrival.left_behind and settled_at - before[0] > MAX_GAP:
             return "the put-down is hidden across too long a gap"
-        found = {"method": "journal", "before": {"at": before[0], "jpeg": before[1]}, "putting": candidates[0],
-                "left": {"at": left[0], "jpeg": left[1]}, "candidates": candidates,
+        found = {"method": "journal", "before": {"at": before[0], "jpeg": shots[before[0]]}, "putting": candidates[0],
+                "left": {"at": left[0], "jpeg": shots[left[0]]}, "candidates": candidates,
                 "arrival_anchor_at": arrival.appeared, "arrival_window": [before[0], left[0]], "settled_at": settled_at,
                 "putting_action": "left it behind" if arrival.left_behind else "putting it down",
                 "hidden_seconds": arrival.hidden_seconds, "patch_change": change, "continuity_patch_checks": patch_checks,
@@ -723,7 +890,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
     for _ in range(8):
         result = refine(arrival)
         if not isinstance(result, _EarlierPatch):
-            if result in REPLAYABLE_VIEWS and recover is not None and not replayed and recover(search_at, anchor, deadline):
+            if result in (*REPLAYABLE_VIEWS, NO_CLEAR_AFTER, NO_JOURNAL_FRAMES) and recover is not None and not replayed and recover(arrival.clear, arrival.clear + 15, deadline):
                 return _find_putdown_journal(journal, buffer, box, logged, present_until, kind=kind, people=people,
                                              earlier_than=earlier_than, deadline=deadline)
             return JOURNAL_ARRIVAL_GAP if missed_arrival and isinstance(result, str) else result
@@ -733,7 +900,7 @@ def _find_putdown_journal(journal: Journal, buffer: Path, box: list[float], logg
             return "the recording has a gap before the detected dish"
         continuity_patch = np.median(np.stack(prior), axis=0)
         continuity_threshold = min(.35, max(.2, 3 * float(np.median([_distance(p, continuity_patch) for p in prior]))))
-        arrival = rewind(result.before)
+        arrival = earlier(result.before)
         if isinstance(arrival, str):
             return JOURNAL_ARRIVAL_GAP if missed_arrival else arrival
     return JOURNAL_ARRIVAL_GAP if missed_arrival else UNSTABLE_ARRIVAL

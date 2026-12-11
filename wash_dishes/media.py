@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .activity import ActivityPhotos
 from .process_lock import process_lock
+from .recordings import SEGMENT_SECONDS, finished, recordings
 from .store import Store, parse_stamp, stamp, utcnow
 
 
@@ -120,20 +121,19 @@ class Media:
             return None
         with self.lock:
             anchor = (at or utcnow()).timestamp()
-            complete = sorted((p for p in self.buffer.glob("*.ts") if not p.is_symlink()), key=lambda p: p.stat().st_mtime)[:-1]
-            segments = [p for p in complete if anchor - seconds - 10 <= p.stat().st_mtime <= anchor + 10]
+            segments = [r for r in finished(self.buffer) if anchor - seconds - SEGMENT_SECONDS <= r.end <= anchor + SEGMENT_SECONDS]
             if not segments:
                 return None
             evidence_id = evidence_id or uuid.uuid4().hex
             path = self.safe_path(evidence_id + ".mp4")
             listing = self.media / (evidence_id + ".concat")
-            filenames = [str(segment.resolve()).replace("'", "'\\''") for segment in segments]
+            filenames = [str(segment.path.resolve()).replace("'", "'\\''") for segment in segments]
             listing.write_text("\n".join(f"file '{filename}'" for filename in filenames) + "\n")
             listing.chmod(0o600)
             try:
                 subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing), "-an", "-c:v", "copy", "-movflags", "+faststart", "-y", str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=True)
                 path.chmod(0o600)
-                times = [p.stat().st_mtime for p in segments]
+                times = [r.end for r in segments]
                 self.store.add_evidence(obligation_id, evidence_id, path.name, "clip", label, at=at,
                     capture={'requested_end': stamp(at), 'requested_seconds': seconds, 'timestamp_estimated': True,
                              'segments': len(segments), 'has_gaps': any(b-a > 15 for a, b in zip(times, times[1:])),
@@ -149,7 +149,7 @@ class Media:
         def total(folder: Path) -> int:
             return sum(p.stat().st_size for p in folder.iterdir() if p.is_file() and not p.is_symlink())
         with self.lock:
-            buffer_bytes, evidence_bytes = total(self.buffer), total(self.media)
+            buffer_bytes, evidence_bytes = sum(r.size for r in recordings(self.buffer)), total(self.media)
             return {"used_bytes": buffer_bytes + evidence_bytes, "limit_bytes": int(self.store.settings()["storage_limit_gb"] * 1_000_000_000), "buffer_bytes": buffer_bytes, "evidence_bytes": evidence_bytes, "free_bytes": shutil.disk_usage(self.root).free}
 
     def cleanup(self) -> dict:
@@ -159,32 +159,29 @@ class Media:
             self.activity.cleanup(now=now)
             cutoff = now - timedelta(hours=settings["buffer_hours"])
             removed = 0
-            for path in self.buffer.glob("*.ts"):
-                if path.is_symlink():
-                    continue
-                if path.stat().st_mtime < cutoff.timestamp() and path.stat().st_mtime < now.timestamp() - 30:
-                    path.unlink(missing_ok=True)
+            for recording in recordings(self.buffer):
+                if recording.end < min(cutoff.timestamp(), now.timestamp() - 30):
+                    recording.path.unlink(missing_ok=True)
                     removed += 1
-            for evidence in self.store.all_evidence(include_expired=True):
+            for evidence in self.store.all_evidence():
                 path = self.safe_path(evidence["filename"])
-                if evidence["expired"] or parse_stamp(evidence["expires_at"]) <= now or not path.exists():
+                if parse_stamp(evidence["expires_at"]) <= now or not path.exists():
                     existed = path.exists()
                     path.unlink(missing_ok=True)
                     self.store.expire_evidence(evidence["id"])
                     removed += int(existed)
             status = self.status()
             target = status["limit_bytes"]
-            candidates = sorted((p for p in self.buffer.glob("*.ts") if not p.is_symlink() and p.stat().st_mtime < now.timestamp() - 30), key=lambda p: p.stat().st_mtime)
+            candidates = [r for r in recordings(self.buffer) if r.end < now.timestamp() - 30]
             used = status["used_bytes"]
             free = status["free_bytes"]
             reserve = min(1_000_000_000, max(100_000_000, target // 10))
-            for path in candidates:
+            for recording in candidates:
                 if used <= target and free >= reserve:
                     break
-                size = path.stat().st_size
-                path.unlink(missing_ok=True)
-                used -= size
-                free += size
+                recording.path.unlink(missing_ok=True)
+                used -= recording.size
+                free += recording.size
                 removed += 1
             reclaimed = self.activity.cleanup(now=now, reclaim_bytes=max(0, used-target, reserve-free))
             used -= reclaimed

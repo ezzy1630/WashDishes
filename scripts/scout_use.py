@@ -20,7 +20,7 @@ from pathlib import Path
 from PIL import Image
 
 from wash_dishes.putdown import _reach, decoded_photos
-from wash_dishes.tracing import retained_segments
+from wash_dishes.recordings import retained_segments
 from wash_dishes.use_encoder import Scorer
 
 

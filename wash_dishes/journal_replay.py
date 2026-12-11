@@ -4,7 +4,8 @@ import re
 import time
 
 from .putdown import JOURNAL_SAMPLE_GAP, decoded_photos
-from .tracing import recording_gaps, retained_segments
+from .recordings import retained_segments
+from .tracing import recording_gaps
 
 LOOKBACK = 15 * 60
 FRAME_GAP = 2

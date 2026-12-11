@@ -70,11 +70,6 @@ class Frames:
         self.segments = segments(buffer)
         if not self.segments:
             raise ValueError(f'No recording segments in {buffer}')
-        first = min(buffer.glob('*.ts'), key=lambda p: p.stat().st_mtime)
-        times = frame_times(first)
-        if len(times) > 1:
-            end = first.stat().st_mtime
-            self.segments.insert(0, (end - (times[-1] - times[0]) - (times[1] - times[0]), end, first))
 
     def get(self, at: float) -> tuple[Image.Image, dict]:
         if not math.isfinite(at):

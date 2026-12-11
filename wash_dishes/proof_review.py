@@ -11,8 +11,9 @@ from pathlib import Path
 
 from . import evidence_claims
 from .media import atomic_write
+from .recordings import retained_segments
 from .store import Store, stamp, utcnow
-from .tracing import recorded_photos, recording_gaps, retained_segments
+from .tracing import recorded_photos, recording_gaps
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ class Judge:
         self.require_exclusive = require_exclusive
 
     def _load(self):
+        from .vision import refuse_on_mac
+        refuse_on_mac()
         if self.require_exclusive is not None:
             self.require_exclusive()
         import torch

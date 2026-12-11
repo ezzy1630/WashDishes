@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from PIL import Image, ImageDraw, ImageOps
 
 from wash_dishes.putdown import decoded_photos
-from wash_dishes.tracing import retained_segments
+from wash_dishes.recordings import retained_segments
 
 FPS = 4
 LOOKBACK = 30
@@ -65,12 +65,12 @@ def preceding(buffer, anchor):
 
 def trace(replay: Path, oid: int, data: dict, model_dir: Path, output: Path, device: str, *, sources=None,
           anchor_picture=None, require_exclusive=None):
+    from wash_dishes.vision import box_iou, refuse_on_mac
+    refuse_on_mac()
     import cv2
     import numpy as np
     import torch
     from transformers import Sam2VideoModel, Sam2VideoProcessor
-
-    from wash_dishes.vision import box_iou
 
     folder = replay / "proofs" / str(oid)
     jpeg = anchor_picture if anchor_picture is not None else (folder / "left.jpg").read_bytes()

@@ -215,6 +215,7 @@ def offer(house, visit, actor):
             return None
     claims = {(c['dish_id'], c.get('panel'), c['at']): c for c in visit['claims'] if c['image_url']}
     from fastapi import HTTPException
+
     from . import house_presence
 
     evidence = []

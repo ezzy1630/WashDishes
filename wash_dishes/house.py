@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.routing import APIRoute
@@ -42,8 +42,8 @@ from . import (
 from .coverage import coverage
 from .house_auth import HouseConfig, JWTVerifier, SupabaseAdmin
 from .house_images import Thumbnails
-from .house_suggestions import reviewed_use as _reviewed_use
 from .house_schema import slug_for
+from .house_suggestions import reviewed_use as _reviewed_use
 from .store import parse_stamp, stamp, utcnow
 
 
@@ -1372,7 +1372,7 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
 
     @router.get('/media/{evidence_id}')
     def media(evidence_id: str, exp: int, sig: str, request: Request,
-              w: int | None = Query(default=None, ge=640, le=640)):
+              w: str | None = None):  # Any value gets the one preview size, so a client cannot ask for a wrong one.
         with house.media_budget.admit('ip:' + client_identity(request)):
             return house.media_file(evidence_id, exp, sig, thumbnail=w is not None)
 

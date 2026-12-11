@@ -11,8 +11,9 @@ from .journal import Journal
 from .media import atomic_write
 from .process_lock import process_lock
 from .putdown import _distance, _jpeg_patch, _reach, samples
+from .recordings import retained_segments
 from .store import parse_stamp, utcnow
-from .tracing import recorded_photos, retained_segments
+from .tracing import recorded_photos
 from .use_encoder import Scorer
 
 

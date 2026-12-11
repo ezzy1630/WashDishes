@@ -27,6 +27,7 @@ LATE_LABEL = "Matching dish still visible after the deadline%"
 STILL_OUT = timedelta(minutes=30)
 KEEP = evidence_claims.PROOF_KEEP
 RETRY = timedelta(minutes=5)
+UNREVIEWED = "Only proof_review.review() makes a proof ready, after it sees someone using the dish."
 ALREADY_THERE = "dish already there in the before picture"
 TRACE_SECONDS = 1200
 ALTERNATE_SECONDS = 45
@@ -53,15 +54,19 @@ class Finder(Protocol):
 
 
 class Proofs:
-    def __init__(self, root: Path, store: Store, media, check: Callable | None = None, *, review: bool = False):
+    def __init__(self, root: Path, store: Store, media, check: Callable | None = None):
         self.dir = Path(root) / "proofs"
         self.store, self.media = store, media
         self.lock = process_lock(Path(root), "proofs")
         self.check = check
-        self.finished = "review" if review else "ready"
         with store.lock, store.conn:
             store.conn.execute("""CREATE TABLE IF NOT EXISTS proofs(obligation_id INTEGER PRIMARY KEY REFERENCES obligations(id),
                 status TEXT NOT NULL, created_at TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}')""")
+            for name, when in (("insert", "INSERT ON proofs WHEN NEW.status='ready'"),
+                               ("update", "UPDATE OF status ON proofs WHEN NEW.status='ready' AND OLD.status<>'ready'")):
+                store.conn.execute(f"""CREATE TRIGGER IF NOT EXISTS proof_ready_{name} BEFORE {when}
+                    AND json_type(NEW.data,'$.review.passed') IS NOT 'true'
+                    BEGIN SELECT RAISE(ABORT, '{UNREVIEWED}'); END""")
             store.conn.execute("""CREATE TABLE IF NOT EXISTS proof_rejections(obligation_id INTEGER PRIMARY KEY,
                 reason TEXT NOT NULL, created_at TEXT NOT NULL, location TEXT, box TEXT NOT NULL, embedding TEXT NOT NULL)""")
 
@@ -69,7 +74,7 @@ class Proofs:
         WHERE o.archived_at IS NULL AND o.lifecycle='open' AND o.box IS NOT NULL AND o.due_at<=?
           AND o.created_at>=? AND coalesce(o.last_seen_at,o.created_at)>=?
           AND NOT EXISTS (SELECT 1 FROM proofs p WHERE p.obligation_id=o.id
-              AND NOT (p.status='untraced' AND ? AND (
+              AND NOT (p.status='untraced' AND (
                   (json_extract(p.data,'$.gap_search_checked') IS NULL AND coalesce(json_extract(p.data,'$.reason'),'') IN (?,?,?))
                   OR (json_extract(p.data,'$.journal_replay_checked') IS NULL AND json_extract(p.data,'$.reason') IN (?,?,?))
                   OR (json_extract(p.data,'$.reason')=? AND json_extract(p.data,'$.adjacent_file_checked') IS NULL)
@@ -82,7 +87,7 @@ class Proofs:
 
     def _waiting_args(self, now: datetime) -> tuple:
         footage = timedelta(hours=self.store.settings()["buffer_hours"])
-        return (LATE_LABEL, stamp(now), stamp(now - footage), stamp(now - STILL_OUT), self.finished == 'review',
+        return (LATE_LABEL, stamp(now), stamp(now - footage), stamp(now - STILL_OUT),
                 *RECHECK_LEGACY, *RECHECK_REPLAY, RECORDING_REWIND_GAP, *RECHECK_LEGACY, UNSTABLE_ARRIVAL, stamp(now))
 
     def candidate(self, now: datetime | None = None) -> dict | None:
@@ -126,7 +131,7 @@ class Proofs:
         return captured
 
     def _save(self, obligation_id: int, status: str, data: dict) -> None:
-        if status == "untraced" and self.finished == "review" and data.get("reason") in (*RECHECK_LEGACY, UNSTABLE_ARRIVAL):
+        if status == "untraced" and data.get("reason") in (*RECHECK_LEGACY, UNSTABLE_ARRIVAL):
             data = data | {"stored_checked": True}
         if status == "untraced" and data.get("reason") in RECHECK_LEGACY:
             data = data | {"gap_search_checked": True}
@@ -178,7 +183,8 @@ class Proofs:
         return None
 
     def _alternative(self, oid, box, late_jpeg, late_box, search, deadline):
-        from .tracing import alternate_arrival, recorded_detections, retained_segments
+        from .recordings import retained_segments
+        from .tracing import alternate_arrival, recorded_detections
 
         journal = self.store.root / 'journal.db'
         if not journal.is_file():
@@ -217,8 +223,7 @@ class Proofs:
         next_search = search | {'cursor': first} if first > max(floor, segments[0][0]) else None
         return None, search['reason'], next_search
 
-    def run_once(self, find: Finder, identify: Callable | None = None, now: datetime | None = None,
-                 *, check: Callable | None = None, identify_selected: Callable | None = None) -> int | None:
+    def run_once(self, find: Finder, now: datetime | None = None, *, check: Callable | None = None) -> int | None:
         now = now or utcnow()
         if check is not None:
             self.check = check
@@ -234,7 +239,7 @@ class Proofs:
         found, trace = None, {}
         saved = json.loads(previous["data"]) if previous else {}
         search = saved if previous and previous["status"] == "searching" else None
-        if (self.finished == "review" and search and search["reason"] in RECHECK_REPLAY
+        if (search and search["reason"] in RECHECK_REPLAY
                 and not search.get("journal_replay_checked")):
             search = None
         if search:
@@ -279,7 +284,7 @@ class Proofs:
                     break
                 earlier_than = found["before"]["at"]
                 found = None
-            if (self.finished == "review" and self.check and isinstance(checked, str)
+            if (self.check and isinstance(checked, str)
                     and (checked in RECOVERABLE_ARRIVAL or checked == UNSTABLE_ARRIVAL or search)
                     and not (search or {}).get("stored_checked")):
                 if search:
@@ -318,15 +323,7 @@ class Proofs:
         found = found | {k: checked[k] for k in ("before", "putting", "left") if k in checked}
         waiting = checked.get("status") == "waiting"
         person_box = found["putting"].get("person_box")
-        args = (oid, found["putting"]["jpeg"], box, datetime.fromtimestamp(found["putting"]["at"], utc.utc))
         moved = checked.get("moved_arrival", False) or saved.get("moved_arrival", False)
-        finished = "review" if moved else self.finished
-        if identify is not None and identify_selected is None and not waiting and finished == 'ready':
-            identified = identify(*args)
-            if identified is None:
-                self._save(oid, "untraced", {"reason": "nobody near the dish in the put-down picture"})
-                return oid
-            person_box = person_box or identified
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         for key in ("before", "putting", "left"):
             (folder / f"{key}.jpg").write_bytes(found[key]["jpeg"])
@@ -335,17 +332,12 @@ class Proofs:
                 **{f"{k}_at": found[k]["at"] for k in ("before", "putting", "left")}, "late_at": late_at, **trace}
         if moved:
             data["moved_arrival"] = True
+        else:
+            # Carrying a dish to a new spot is not when it was left out, so only a real arrival counts.
+            self.store.found_putdown(oid, datetime.fromtimestamp(found["putting"]["at"], utc.utc))
         if waiting:
             data.update(reason=checked["reason"], retry_at=stamp(now + RETRY))
-        self._save(oid, "waiting" if waiting else finished, data)
-        if identify_selected is not None and not waiting and finished == 'ready':
-            identified = identify_selected(*args, person_box=person_box)
-            if identified is None:
-                self._save(oid, "untraced", {"reason": "nobody near the dish in the put-down picture"})
-                shutil.rmtree(folder, ignore_errors=True)
-            elif person_box is None:
-                data["person_box"] = identified
-                self._save(oid, finished, data)
+        self._save(oid, "waiting" if waiting else "review", data)
         return oid
 
     STILL_THERE = """o.archived_at IS NULL AND o.lifecycle='open' AND coalesce(o.last_seen_at,o.created_at)>=?

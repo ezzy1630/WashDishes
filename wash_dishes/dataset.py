@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .process_lock import process_lock
+from .recordings import recordings
 from .store import Store, parse_stamp, stamp, utcnow
 from .vision import KINDS, box_iou
 
@@ -166,8 +167,8 @@ class Dataset:
 
     def sample_footage(self, folder: Path, *, every: float = 60, skip: list[tuple[datetime, datetime]] = ()) -> int:
         added, last = 0, None
-        for segment in sorted(Path(folder).glob("*.ts"), key=lambda p: p.stat().st_mtime):
-            ended = datetime.fromtimestamp(segment.stat().st_mtime).astimezone()
+        for recording in recordings(folder):
+            segment, ended = recording.path, datetime.fromtimestamp(recording.end).astimezone()
             if any(start <= ended <= end for start, end in skip) or (last and (ended - last).total_seconds() < every):
                 continue
             with tempfile.TemporaryDirectory() as directory:
