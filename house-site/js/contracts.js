@@ -133,6 +133,7 @@ function cleanupItem(value) {
     cleanup_status: string(c.cleanup_status),
     visibility: nullable(c.visibility, string), evidence_id: nullable(c.evidence_id, string),
     evidence_at: nullable(c.evidence_at, timestamp),
+    put_down_at: nullable(c.put_down_at, timestamp),
     handling_at: nullable(c.handling_at, number), resident_name: nullable(c.resident_name, personName),
     reported_at: nullable(c.reported_at, timestamp), reported_by: nullable(c.reported_by, id),
     sightings: c.sightings == null ? [] : array(c.sightings, (v) => {
@@ -160,6 +161,7 @@ export function dish(value) {
     photo_url: nullable(d.photo_url, string),
     claims: claims(d.claims),
     verified_proof: d.verified_proof === true,
+    put_down_at: nullable(d.put_down_at, timestamp),
     ...mediaSize(d),
     can_name: boolean(d.can_name),
     can_dispute: boolean(d.can_dispute),

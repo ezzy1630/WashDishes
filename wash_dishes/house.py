@@ -73,6 +73,23 @@ def _sightings_jpeg(location: str, frames: tuple, resident_name: str | None = No
     return evidence_image.render(collage.place(location), subtitle, panels)
 
 
+@lru_cache(maxsize=12)
+def _put_down_jpeg(title: str, data: str, frames: tuple) -> bytes:
+    data = json.loads(data)
+    panels = []
+    for (key, path, *_), label in zip(frames, ('Moved here' if data.get('moved_arrival') else 'Put down here', 'Still there later'), strict=True):
+        picture = path.read_bytes()
+        box = data.get(f'{key}_box') or data['box']
+        context = [box]
+        if key == 'putting':
+            x, y, w, h = data['person_box']
+            context.append([x, y, w, min(h, w * 1.4)])
+        at = datetime.fromtimestamp(data[f'{key}_at'], collage.timezone())
+        panels.append({'jpeg': picture, 'label': label, 'time': at.strftime('%a, %b %-d · %-I:%M:%S %p'), 'boxes': [box],
+                       'region': evidence_image.region(context, picture)})
+    return evidence_image.render(title, 'Who set it down may not be who used it.', panels)
+
+
 class Write(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
@@ -470,6 +487,7 @@ class House:
                 (json.dumps(list(raw)),)) if _reviewed_use(self.store, oid, json.loads(proof_data), raw[oid]['due_at'])} if live_proofs else set()
             proofs = proofs | {str(oid): live_proofs[str(oid)] for oid in reviewed}
             cleanup = house_cleanup.items(self.store, utcnow()) if data['week']['start'] == league.week_bounds()['start'] else []
+            putdowns = evidence_claims.putdowns(self.store, [*raw, *(item['id'] for item in cleanup)])
             samples = {r['obligation_id']: dict(r) for r in self.store.conn.execute(
                 'SELECT obligation_id,embedding,tight_embedding FROM dish_samples WHERE id IN (SELECT max(id) FROM dish_samples WHERE obligation_id IN (SELECT value FROM json_each(?)) GROUP BY obligation_id)',
                 (json.dumps(list(raw)),))}
@@ -509,6 +527,9 @@ class House:
                             proof=proofs.get(str(d['id'])), live_proof=live_proofs.get(str(d['id'])), claim_ids=claim_ids,
                             reviewed=d['id'] in reviewed, dimensions=dimensions)
                   for d in data['dishes']]
+        for shown in [*dishes, *cleanup]:
+            if down := putdowns.get(shown['id']):
+                shown['put_down_at'] = evidence_claims.at_iso(down['putting_at'])
         skipped_items = {d['id'] for d in dishes if raw[d['id']].get('house_split') and not d['resident']
                          and f"dish-{d['id']}" in hidden and not closed}
         for dish in dishes:
@@ -1115,6 +1136,33 @@ class House:
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             raise unavailable from None
 
+    def put_down_photo(self, oid: int, actor: dict) -> bytes:
+        store, now = self.store, utcnow()
+        missing = HTTPException(404, 'This put-down photo is no longer available.')
+        with store.lock:
+            data = evidence_claims.putdowns(store, [oid], now).get(oid)
+            if not data:
+                raise missing
+            item = store.obligation(oid)
+            if not any(row['id'] == oid for row in house_cleanup.items(store, now)):
+                if not item['due_at']:
+                    raise missing
+                week = league.week_bounds(now=parse_stamp(item['due_at']))
+                league.close_weeks(store, now=now)
+                if week['start'] < league.start_week(store) or not self.proof_visible(oid, week, actor):
+                    raise missing
+        try:
+            frames = []
+            for key in ('putting', 'late'):
+                path = evidence_claims.proof_path(store.root, oid, key)
+                if path is None:
+                    raise missing
+                info = path.stat()
+                frames.append((key, path, info.st_mtime_ns, info.st_size))
+            return _put_down_jpeg(store.dish_description(item['dishes']), json.dumps(data, sort_keys=True), tuple(frames))
+        except (OSError, ValueError):
+            raise missing from None
+
     def media_file(self, evidence_id: str, exp: int, sig: str, *, thumbnail: bool = False):
         now = utcnow()
         expected = hmac.new(self.media_key, f'{evidence_id}:{exp}'.encode(), hashlib.sha256).hexdigest()
@@ -1206,6 +1254,12 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
             'Content-Disposition': f'inline; filename="dish-{oid}-proof.jpg"',
             'X-Content-Type-Options': 'nosniff',
         })
+
+    @router.get('/api/dishes/{oid}/put-down.jpg')
+    def put_down_jpeg(oid: int, resident=Depends(house.resident)):
+        with house.media_budget.admit(f"cleanup:{resident['id']}"):
+            jpeg = house.put_down_photo(oid, resident)
+        return Response(jpeg, media_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
 
     @router.get('/api/visits/{visit_id}/guess')
     def visit_guess(visit_id: str, start: str | None = None, resident=Depends(house.resident)):

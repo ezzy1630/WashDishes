@@ -1453,6 +1453,7 @@ try {
           await capture(page, "person-past", size, theme);
 
           await page.goto(`${origin}/dish?id=121&mock=1`);
+          await page.getByRole("button", { name: "Enlarge: 2 bowls being put down, then still there later" }).locator("img:not([hidden])").waitFor();
           await page.getByText("No one’s named yet", { exact: true }).waitFor();
           await capture(page, "dish-unnamed", size, theme);
           const named = page.waitForResponse((r) => r.url().endsWith("/name"));

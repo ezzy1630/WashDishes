@@ -598,6 +598,7 @@ origin aligned with public configuration.
 | Name a visit | `POST /visits/{id}/name` | Send `resident_id` and `basis` of `firsthand` or `evidence`, with `suggestion_id` if a suggestion was shown. |
 | Split a visit | `POST /visits/{id}/split` | Send `items` with `dish_id`, nullable `resident_id`, and `basis`. An unknown dish stays open. Individual names, disputes and settlements then use `/dishes/{id}/name`, `/dispute`, and `/settle`. A personal skip uses `/dishes/{id}/verdict` with `{"verdict":"cant_tell"}`. |
 | Open a cleanup photo | `GET /dishes/{id}/cleanup-photos/{evidence_id}` | A signed-in resident can open the retained observation referenced by the current cleanup list. The photo has its own capture time in `evidence_at`. |
+| See who set a dish down | `GET /dishes/{id}/put-down.jpg` | Available while a dish or cleanup item has `put_down_at`. The JPEG shows the person setting the marked dish down and the same dish after the deadline. The person may not be who used it, so it adds no name or points. |
 | Compare two sightings | `GET /dishes/{id}/sightings.jpg` | An open cleanup card can include two `sightings` at the same location. The JPEG marks the observed dish in both original snapshots and labels their capture times. The later capture meets the recorded follow-up time. A case with unknown deposit time keeps a null cleanup deadline. These observations carry no attribution or points. |
 | Share the sightings | Same authenticated JPEG | The resident can attach the two photos through the device share sheet or download the JPEG. The image itself says that use and washing are unconfirmed. |
 | Flag an incorrect sighting | `POST /dishes/{id}/sightings/feedback` | Send the later photo’s `evidence_id`. If the photo changed, reopen the sightings. An independent resident’s flag records one answer about the marked object. Someone involved in the case can request independent review. Repeated flags from one resident count once. |
@@ -609,7 +610,9 @@ origin aligned with public configuration.
 A settled view of the spot empty plus at least an hour since the last sighting
 can move a dish to Recently cleared as `verified_removed` (Put away). A visibility
 gap alone supplies no removal evidence. Sink and basin items stay open when their
-last seen spot is empty. A resident can still report washing them.
+last seen spot is empty. A resident can still report washing them. Any dish the
+camera has not seen for a day leaves the list but still scores, and returns if it
+is seen again.
 
 The operator Learning page reports feedback offers, displays, answers, consensus and scheduled job results. Its 30-day medians measure completed dish disputes and reported washes with a known arrival time. Confirmed removal has its own count and median. A closed week's decisions and scores stay frozen.
 

@@ -33,7 +33,7 @@ signed in. See the unit-specific journal for startup errors.
 | --- | --- | --- | --- |
 | Person matching | Daily at 4:30 AM | Enabled | Fits cues using human-confirmed visits |
 | Resident feedback | Daily at 4:45 AM | Enabled | Checks kitchen activity and trains from independent, held-out answers when there is enough evidence |
-| Held proof review | Five minutes past each hour | Enabled | Checks held proofs against retained footage. Analysis pauses only when a review needs to load an exclusive model. |
+| Held proof review | Five minutes past each hour | Enabled | Checks held proofs against retained footage. Analysis pauses only when a review needs to load an exclusive model. Earlier handling, sink transfers and withheld cases are checked only from 2 to 6 AM, because they pause analysis for longer. |
 | Legacy dish check trainer | Daily at 4:45 AM | Disabled | Resident feedback owns the scheduled dish check fit |
 | Weekly detector retrain | Sunday at 2 AM | Disabled | Can be enabled with approved truth and footage pairs passed to the installer |
 

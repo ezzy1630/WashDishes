@@ -143,6 +143,12 @@ export async function getCleanupPhoto(dish, evidence, signal) {
   if (!(blob instanceof Blob) || !blob.size) throw new HouseError("The cleanup photo couldn’t be loaded.", 502);
   return blob;
 }
+/** @param {string|number} dish @param {AbortSignal} signal */
+export async function getPutDownPhoto(dish, signal) {
+  const blob = await request(`/dishes/${encodeURIComponent(dish)}/put-down.jpg`, { jpeg: true, signal });
+  if (!(blob instanceof Blob) || !blob.size) throw new HouseError("The put-down photo couldn’t be loaded.", 502);
+  return blob;
+}
 /** @param {string|number} dish @param {AbortSignal} signal @param {'sightings'|'activity'|'sequence'} [view] */
 export async function getSightings(dish, signal, view = "sightings") {
   const blob = await request(`/dishes/${encodeURIComponent(dish)}/sightings.jpg` + (view === "sightings" ? "" : `?view=${view}`), { jpeg: true, signal });

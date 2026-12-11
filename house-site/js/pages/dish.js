@@ -2,7 +2,7 @@ import { capsule, empty, group, h, heading, icon, avatar, imageURL, mediaSize, p
 import { caseOf, dishOf, dishState, isOut, ownerOf, shortTime, since, stakes } from "../dishes.js";
 import { casePath, claimPanels, claimsFor, disclosure, write } from "./claims.js";
 import { liveButton, notDish, notMeButton, washButton } from "./dish-actions.js";
-import { enlarge, flagWrong, layouts, proofsFor, send } from "./dish-proof.js";
+import { enlarge, flagWrong, layouts, proofsFor, putDownProofs, send } from "./dish-proof.js";
 import { openNamingSuggestion, priorPresence } from "./attribution.js";
 import { personPath, pointWords } from "./person.js";
 import { pointNumber } from "./league-copy.js";
@@ -118,11 +118,11 @@ export function dishPage(context) {
   const state = item ? dishState(item) : null;
   const status = h("p", { class: "dish-status-note", role: "status" });
   const shareText = `${title} · ${place}\n${location.origin}${context.href(`/dish?id=${encodeURIComponent(id)}`)}`;
-  const [proof, ...others] = item ? proofsFor(item, dish) : [];
+  const [proof, ...others] = item ? proofsFor(item, dish) : dish && !dish.verified_proof ? putDownProofs(dish) : [];
 
   /** @type {HTMLElement|null} */
   let media = null;
-  if (item && proof) {
+  if (proof) {
     const image = h("img", { alt: proof.label, hidden: true });
     const wait = h("div", { class: "media-wait" }, "Loading photos…");
     const frame = h("button", {
@@ -138,7 +138,7 @@ export function dishPage(context) {
     }).catch(() => { wait.textContent = "Photos unavailable right now."; });
     media = h("div", { class: "dish-hero" },
       proof.views ? segmented("Number of photos", proof.views.map(([value, label]) => ({ value, label })), proof.view || "", (value) => {
-        layouts.set(item.id, value);
+        layouts.set(item?.id ?? id, value);
         context.render();
       }) : null,
       frame);

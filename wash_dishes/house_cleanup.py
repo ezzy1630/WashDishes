@@ -12,6 +12,7 @@ from .vision import box_iou
 
 VISIBLE_FOR = timedelta(minutes=30)
 EMPTY_FOR = timedelta(hours=1)
+LISTED_FOR = timedelta(days=1)
 
 
 def report_refuted(reported_at: datetime | None, last_seen_at: datetime) -> bool:
@@ -134,6 +135,9 @@ def items(store, now, oid=None):
             status = 'reported_washed'
         elif (oid is None and not sink and not context and not refuted and last_seen < now - EMPTY_FOR
               and row['latest_movement'] in ('dish_picked_up', 'dish_not_seen', 'dish_continuity_uncertain')):
+            continue
+        elif oid is None and last_seen < now - LISTED_FOR:
+            # Mostly sink dishes, whose spot never counts as seen empty. They still score.
             continue
         elif (active and (not context or context['role'] in ('dirty', 'sink'))
               or clear_at and clear_at > now or oid is not None and row['last_seen_at'] and row['last_seen_at'] >= recent):

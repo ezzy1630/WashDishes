@@ -73,7 +73,8 @@ def test_occluded_sink_transfer_keeps_one_case_at_its_original_deadline(kitchen)
     assert all(any(e['id'] == original['id'] for e in item['evidence']) for original in first['evidence'])
     assert item['left_out_at'] is None and not item['overdue_verified'] and not item['resolved_at']
     assert not any(e['capture'].get('stage') == 'later' for e in item['evidence'])
-    [cleanup] = house_cleanup.items(kitchen.store, after)
+    assert house_cleanup.items(kitchen.store, after) == []
+    [cleanup] = house_cleanup.items(kitchen.store, after, first['id'])
     assert (cleanup['id'], cleanup['location'], cleanup['visibility']) == (first['id'], 'Sink', 'last_seen')
     assert cleanup['last_seen_at'] == stamp(into_sink_at)
     assert kitchen.store.evidence(cleanup['evidence_id'])['created_at'] == stamp(into_sink_at)
@@ -107,7 +108,8 @@ def test_unnamed_baseline_survives_store_restart_zone_rename_and_carry_timeout(k
         renamed = [a | {"name": "Main basin"} if a["id"] == "sink" else a for a in AREAS]
         restarted.frame(areas=renamed, generation="camera-restart")
         restarted.frame(areas=renamed, seconds=660, generation="camera-restart")
-        [case] = house_cleanup.items(restarted_store, restarted.at)
+        assert house_cleanup.items(restarted_store, restarted.at) == []
+        [case] = house_cleanup.items(restarted_store, restarted.at, first['id'])
         assert (case['visibility'], case['location'], case['due_at']) == ('last_seen', 'Main basin', None)
         assert case['last_seen_at'] == stamp(into_sink_at)
 
@@ -169,7 +171,8 @@ def test_upgrade_retains_a_legacy_sink_location_without_creating_a_move_receipt(
         restarted.at = kitchen.at + timedelta(days=2)
         restarted.frame()
         upgraded.scan_deadlines(now=restarted.at)
-        [case] = house_cleanup.items(upgraded, restarted.at)
+        assert house_cleanup.items(upgraded, restarted.at) == []
+        [case] = house_cleanup.items(upgraded, restarted.at, original['id'])
         assert (case['location'], case['visibility']) == ('Sink', 'last_seen')
         assert 'evidence_id' not in case
         assert upgraded.obligation(original['id'])['lifecycle'] == 'open'

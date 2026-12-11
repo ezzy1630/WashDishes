@@ -56,6 +56,7 @@ def test_withheld_motion_retries_then_stays_private_and_expires(store, media, mo
     assert run_command(["review-proofs"]) == []
     args = ["review-proofs", "--motion-model-dir", str(tmp_path / "model"), "--device", "cpu"]
     target = store.root / "proofs" / str(oid) / "motion"
+    assert run_command([*args, "--held-only"]) == []
     assert "model unavailable" in run_command(args)[0]["error"]
     assert not target.exists()
     assert run_command(args) == [{"id": oid, "motion_packet": str(target), "frames": 2, "scored": 1}]

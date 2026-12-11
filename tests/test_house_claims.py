@@ -256,6 +256,12 @@ def test_cleanup_requires_an_empty_spot_and_preserves_sink_items(store):
     assert status(after) == {plate['id']: 'verified_removed', bowl['id']: 'out'}
     assert cup['id'] in {i['id'] for i in house_cleanup.items(store, after, cup['id'])}
     assert store.obligation(bowl['id'])['lifecycle'] == 'open'
+    assert status(seen + timedelta(hours=23))[bowl['id']] == 'out'
+    unseen = seen + timedelta(hours=25)
+    assert bowl['id'] not in status(unseen)
+    assert [i['cleanup_status'] for i in house_cleanup.items(store, unseen, bowl['id'])] == ['out']
+    store.record_seen(bowl['id'], unseen)
+    assert status(unseen)[bowl['id']] == 'out'
 
 
 def test_wash_report_half_points_survive_week_close(house_client):  # noqa: F811
@@ -275,6 +281,49 @@ def test_wash_report_half_points_survive_week_close(house_client):  # noqa: F811
     store.record_seen(oid, now + timedelta(hours=4))
     frozen = league.result(store, live['week']['start'], now=closes)
     assert frozen['standings'][0]['points'] == frozen['dishes'][0]['graded_points'] == .5
+
+
+def handed(*args, **kwargs):
+    stages = found(*args, **kwargs)
+    stages['putting']['person_box'] = [.2, .2, .15, .6]
+    return stages
+
+
+def test_a_dish_shows_who_set_it_down_until_its_photos_are_gone(house_client):  # noqa: F811
+    c, store = house_client, house_client.app.state.store
+    item = late_dish(store, c.app.state.media)
+    oid = item['id']
+    url = f'/house/api/dishes/{oid}/put-down.jpg'
+    assert c.get(url).status_code == 404
+    assert c.app.state.runtime.proofs.run_once(handed) == oid
+
+    def shown():
+        week = c.get('/house/api/week').json()
+        return [entry.get('put_down_at') for rows in (week['cleanup_items'], week['dishes']) for entry in rows if entry['id'] == oid]
+
+    data = json.loads(store.conn.execute('SELECT data FROM proofs WHERE obligation_id=?', (oid,)).fetchone()[0])
+    assert shown() and set(shown()) == {evidence_claims.at_iso(data['putting_at'])}
+    assert c.get(url, headers={'Authorization': ''}).status_code == 401
+    photo = c.get(url)
+    assert photo.headers['cache-control'] == 'private, no-store'
+    with Image.open(io.BytesIO(photo.content)) as image:
+        assert image.format == 'JPEG'
+    with store.conn:
+        store.conn.execute("UPDATE proofs SET status='vetoed' WHERE obligation_id=?", (oid,))
+    assert c.get(url).is_success
+
+    (store.root / 'proofs' / str(oid) / 'putting.jpg').unlink()
+    assert c.get(url).status_code == 404 and set(shown()) == {None}
+
+
+def test_a_dish_marked_not_a_dish_stops_showing_who_set_it_down(house_client):  # noqa: F811
+    c, store = house_client, house_client.app.state.store
+    item = late_dish(store, c.app.state.media)
+    assert c.app.state.runtime.proofs.run_once(handed) == item['id']
+    url = f"/house/api/dishes/{item['id']}/put-down.jpg"
+    assert c.get(url).is_success
+    assert c.post(f"/house/api/dishes/{item['id']}/verdict", json={'verdict': 'not_dish'}).is_success
+    assert c.get(url).status_code == 404
 
 
 def test_claims_match_operator_frames_and_prioritize_a_use_and_late_pair(house_client):  # noqa: F811

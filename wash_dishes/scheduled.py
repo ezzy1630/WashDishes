@@ -14,6 +14,7 @@ from .store import Store, stamp
 
 ANALYSIS = 'dish-watch-analysis.service'
 TIMEZONE = 'America/Los_Angeles'
+OVERNIGHT = range(2, 6)
 JOBS = {
     'identity': ('fit-identity', 'Daily person matching', '*-*-* 04:30', True),
     'learning': ('learn-nightly', 'Resident feedback learning', '*-*-* 04:45', True),
@@ -152,9 +153,13 @@ def _run_scheduled(config, job, database, command_args, execute, now):
             if not motion and (installed / 'model.safetensors').is_file():
                 args.extend(['--motion-model-dir', str(installed)])
                 motion = True
-            pending = proof_pending(config.root, motion=motion)
+            # Detection stops while these follow-ups run, so they wait until the kitchen is quiet.
+            overnight = now.hour in OVERNIGHT
+            if motion and not overnight:
+                args.append('--held-only')
+            pending = proof_pending(config.root, motion=motion and overnight)
             observations = False
-            if motion:
+            if motion and overnight:
                 store = Store(config.root)
                 try:
                     observations = any(observation_queue(store))

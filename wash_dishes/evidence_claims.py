@@ -65,6 +65,22 @@ def proof_records(store, ids):
     return result
 
 
+def putdowns(store, ids, now=None):
+    """Saved photos of someone setting a dish down. They never establish who used it."""
+    if not ids or not store.conn.execute("SELECT 1 FROM sqlite_master WHERE name='proofs'").fetchone():
+        return {}
+    result = {}
+    for row in store.conn.execute("""
+        SELECT obligation_id,data FROM proofs WHERE status IN ('review','vetoed')
+            AND julianday(created_at)>julianday(?) AND obligation_id IN (SELECT value FROM json_each(?))
+    """, (((now or utcnow()) - PROOF_KEEP).isoformat(), json.dumps(ids))):
+        oid, data = row['obligation_id'], json.loads(row['data'])
+        if (all(valid_camera_box(data.get(k)) for k in ('box', 'person_box'))
+                and all(data.get(f'{k}_at') and proof_path(store.root, oid, k) for k in ('putting', 'late'))):
+            result[oid] = data
+    return result
+
+
 def proof_path(root: Path, oid: int, key: str) -> Path | None:
     if key not in PROOF_LABELS:
         return None

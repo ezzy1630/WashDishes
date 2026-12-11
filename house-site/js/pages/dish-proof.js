@@ -1,4 +1,4 @@
-import { flagSighting, getCleanupPhoto, getProofJPEG, getSightings } from "../api.js";
+import { flagSighting, getCleanupPhoto, getProofJPEG, getPutDownPhoto, getSightings } from "../api.js";
 import { button, h, icon, openSheet } from "../ui.js";
 
 /** @typedef {import("../dishes.js").Item} Item */
@@ -18,7 +18,7 @@ export function clearProofs() {
 /** @param {Item} item @param {Dish|undefined} dish */
 function version(item, dish) {
   return JSON.stringify([item.resident_name || "", item.evidence_id || "", dish?.verified_proof || null,
-    item.handling_at || "", item.sightings.map((s) => s.id)]);
+    item.handling_at || "", item.put_down_at || "", item.sightings.map((s) => s.id)]);
 }
 
 /** @param {string} key @param {() => Promise<Blob>} load @param {string} name */
@@ -30,6 +30,15 @@ function cached(key, load, name) {
     files.set(key, file);
   }
   return file;
+}
+
+/** @param {{id:string|number, title:string, put_down_at:string|null}} dish @returns {Proof[]} */
+export function putDownProofs({ id, title, put_down_at }) {
+  if (!put_down_at) return [];
+  const name = `dish-${id}-put-down.jpg`;
+  const key = `putdown-${id}-${put_down_at}`;
+  return [{ key, name, label: `${title} being put down, then still there later`,
+    load: () => cached(key, () => getPutDownPhoto(id, new AbortController().signal), name) }];
 }
 
 /** @param {Item} item @param {Dish|undefined} dish @returns {Proof[]} */
@@ -46,6 +55,7 @@ export function proofsFor(item, dish) {
       views: [["pair", "2 Photos", "Two photos"], ["collage", "4 Photos", "Four photos"]],
       load: () => cached(key, () => getProofJPEG(item.id, view), name) });
   }
+  proofs.push(...putDownProofs(item));
   if (item.handling_at) {
     const view = layout === "sequence" ? "sequence" : "activity";
     const name = `kitchen-${item.id}-${view}.jpg`;

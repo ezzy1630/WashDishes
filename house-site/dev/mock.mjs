@@ -211,7 +211,7 @@ function busyCleanup() {
   });
   return [
     row(120, "1 pan", "Island sink", 190, { evidence_id: "busy-120" }),
-    row(121, "2 bowls", "Counter by the stove", 150, {}),
+    row(121, "2 bowls", "Counter by the stove", 150, { put_down_at: minutesAgo(150) }),
     row(122, "1 plate", "Dining table", 430, { visibility: "last_seen", last_seen_at: minutesAgo(75) }),
     row(123, "1 cup", "Counter by the stove", 80, {}),
     row(124, "1 pot", "Island sink", 300, { cleanup_status: "reported_washed", reported_at: minutesAgo(18), reported_by: 4 }),
@@ -824,7 +824,7 @@ const server = http.createServer(async (req, res) => {
         );
         return;
       }
-      if (busy && route === "/dishes/120/cleanup-photos/busy-120") {
+      if (busy && ["/dishes/120/cleanup-photos/busy-120", "/dishes/121/put-down.jpg"].includes(route)) {
         res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "no-store" });
         res.end(await readFile(path.join(fixtureRoot, fixtureInfo["104"].photo)));
         return;

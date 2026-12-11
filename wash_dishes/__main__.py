@@ -68,6 +68,7 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
     review.add_argument("--motion-model-dir", type=Path, help="Local SAM 2 video model for private follow-up on withheld cases")
     review.add_argument("--device", help="cuda or cpu (default: cuda when available)")
     review.add_argument("--pending", action="store_true", help="Only check: exit 0 when a proof is held for review, 1 otherwise (for systemd ExecCondition)")
+    review.add_argument("--held-only", action="store_true", help="Judge held proofs and leave every other follow-up for later")
     transfer = sub.add_parser("review-transfers", help="Trace unseen departures across retained footage for private operator review")
     transfer.add_argument("--model-dir", required=True, type=Path, help="Local SAM 2 video model directory")
     transfer.add_argument("--device", choices=("cuda", "cpu"))
@@ -297,8 +298,9 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
         try:
             exists = store.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proofs'").fetchone()
             pending = exists and store.conn.execute("SELECT count(*) FROM proofs WHERE status='review'").fetchone()[0]
-            motion_count = len(pending_motion(store)) if exists and args.motion_model_dir else 0
-            transfers, activity = observation_queue(store) if args.motion_model_dir else ([], [])
+            follow_up = args.motion_model_dir and not args.held_only
+            motion_count = len(pending_motion(store)) if exists and follow_up else 0
+            transfers, activity = observation_queue(store) if follow_up else ([], [])
             encoder, activity_head = (config.root/'models'/name for name in ('encoder6-fp32.onnx', 'three-head.npz'))
             if args.pending:
                 if args.motion_model_dir:

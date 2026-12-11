@@ -63,16 +63,30 @@ def test_hourly_job_can_deliver_handling_when_no_personal_case_is_pending(store,
     monkeypatch.setattr(scheduled, 'observation_queue', lambda store: ([], [1]))
     monkeypatch.setattr(scheduled, 'systemctl', lambda *args: pytest.fail('Observation-only work stopped analysis'))
     calls = []
+    night = datetime(2026, 12, 11, 3, 5, tzinfo=ZoneInfo(scheduled.TIMEZONE))
 
     def review(args, *, require_exclusive):
         calls.append(args)
         return [{'dish': 1, 'observations': 2}]
 
     receipt = scheduled.run_scheduled(config, 'proof-review', expected=config.existing_database(),
-                                      command_args=[], execute=review)
+                                      command_args=[], execute=review, now=night)
     assert calls == [['review-proofs', '--motion-model-dir', str(motion)]]
     assert receipt['status'] == 'completed'
     assert receipt['proofs']['handling_reports'] == 1 and receipt['proofs']['ready'] == 0
+
+    calls.clear()
+    day = night.replace(hour=18)
+
+    def by_day():
+        return scheduled.run_scheduled(config, 'proof-review', expected=config.existing_database(),
+                                       command_args=[], execute=review, now=day)
+
+    assert by_day()['status'] == 'skipped' and not calls
+    monkeypatch.setattr(scheduled, 'proof_pending', lambda _, *, motion: 1)
+    monkeypatch.setattr('wash_dishes.proof_review.load_head', lambda _: {})
+    assert by_day()['status'] == 'completed'
+    assert calls == [['review-proofs', '--motion-model-dir', str(motion), '--held-only']]
 
 
 def test_proof_maintenance_stops_and_resumes_only_previously_active_analysis(store, monkeypatch):
