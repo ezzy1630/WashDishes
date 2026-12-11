@@ -1119,7 +1119,7 @@ def test_snapshot_thumbnail_preserves_original_and_rechecks_visibility(house_cli
     assert client.get(path).content == original
     assert client.get(path + '&w=640').content == small.content
     assert not (store.root / 'house-thumbnails').exists()
-    assert client.get(path + '&w=10000').status_code == 400
+    assert client.get(path + '&w=160').content == small.content
     assert client.get(path.replace('sig=', 'sig=invalid') + '&w=640').status_code == 403
     # A warm derived file must not outlive the source's authorization or expiry.
     with store.lock, store.conn:

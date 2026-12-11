@@ -1,5 +1,5 @@
 import { flagSighting, getCleanupPhoto, getProofJPEG, getSightings, reportNotDish, reportWashed } from "../api.js";
-import { button, empty, group, h, heading, icon, imageURL, openSheet, row, segmented, when } from "../ui.js";
+import { button, empty, group, h, heading, icon, imageURL, openSheet, previewURL, row, segmented, when } from "../ui.js";
 import { caseDishes, casePath, reviewCases } from "./claims.js";
 import { verifiedProof } from "./proof.js";
 import { openNamingSuggestion, priorPresence } from "./attribution.js";
@@ -159,7 +159,7 @@ function dishRow(context, data, item) {
   const out = isOut(item);
   const src = imageURL(dish?.photo_url || null);
   const thumb = src
-    ? h("img", { class: "dish-thumb", src: thumbnail(src), alt: "", width: 56, height: 56, loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" })
+    ? h("img", { class: "dish-thumb", src: previewURL(src), alt: "", width: 56, height: 56, loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" })
     : h("span", { class: "dish-thumb dish-thumb-empty", "aria-hidden": "true" }, icon("dish"));
   const hidden = out && item.visibility === "last_seen";
   const where = !out ? item.location : `${item.location} · ${hidden ? "last seen " : ""}${since(item, data)}`;
@@ -175,14 +175,6 @@ function dishRow(context, data, item) {
     h("span", { class: `dish-due tone-${now.tone}` }, now.short),
     h("span", { class: "row-chevron", "aria-hidden": "true" }, icon("chevron")),
   );
-}
-
-/** @param {string} src */
-function thumbnail(src) {
-  const url = new URL(src, location.origin);
-  // The media route serves one thumbnail size and rejects any other width (house.py media()).
-  if (url.pathname.startsWith("/house/media/")) url.searchParams.set("w", "640");
-  return url.href;
 }
 
 /** Dishes still waiting for a name. Clear ones lead; hard-to-see ones stay reachable once nothing clear is left. @param {ScreenContext} context @param {Week} data */

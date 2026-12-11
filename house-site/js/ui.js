@@ -175,6 +175,12 @@ export function imageURL(value) {
     return null;
   }
 }
+/** The small version of a kitchen photo; other links come back unchanged. @param {string} src */
+export function previewURL(src) {
+  const url = new URL(src);
+  if (url.pathname.startsWith("/house/media/")) url.searchParams.set("w", "640");
+  return url.href;
+}
 import { HOUSE_API_ORIGIN, SUPABASE_URL } from "../config.js";
 /** @param {string|null} url @param {string} label @param {boolean} [wide] @param {boolean} [lazy] @param {{width:number|null,height:number|null}} [size] */
 export function photo(url, label, wide = false, lazy = false, size) {
@@ -186,13 +192,10 @@ export function photo(url, label, wide = false, lazy = false, size) {
   }
   if (size?.width && size.height)
     box.style.aspectRatio = `${size.width} / ${size.height}`;
-  const preview = new URL(src, location.origin);
-  if (!wide && preview.pathname.startsWith('/house/media/'))
-    preview.searchParams.set('w', '640');
   const img = h("img", {
     width: size?.width,
     height: size?.height,
-    src: preview.href,
+    src: wide ? src : previewURL(src),
     alt: label,
     loading: lazy ? "lazy" : "eager",
     decoding: "async",
