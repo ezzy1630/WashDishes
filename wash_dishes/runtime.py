@@ -7,7 +7,7 @@ from collections import Counter, deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import checks
+from . import checks, gemini
 from .alignment import ViewAlignment, shift_areas
 from .camera import Camera
 from .config import Config, monitoring_areas
@@ -135,7 +135,8 @@ class Runtime:
             if self.dish_verifier is None:
                 self.dish_verifier = DishVerifier(self.config.root)
             self.inventory.verify = store_hook(self.dish_verifier, self.store)
-            self.proofs.check = make_check(self.vision, self.dish_verifier, self.store, lock=self.lock, follow_moves=True)
+            self.proofs.check = make_check(self.vision, self.dish_verifier, self.store, lock=self.lock, follow_moves=True,
+                                           already_there=gemini.checker(self.config.root))
         return self.vision
 
     def _clip_saved(self, obligation_id: int, label: str, evidence_id: str, path: Path) -> None:

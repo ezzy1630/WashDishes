@@ -371,3 +371,23 @@ def test_already_present_takes_precedence_for_bounded_rewind_without_passing_bad
 def test_matching_colour_and_clip_cannot_validate_a_grown_stack_or_shrunken_different_item(checker, late_box):
     check, _, _ = checker
     assert 'changed size too much' in run(check, late_box=late_box)
+
+
+@pytest.mark.parametrize("chance, passes", [(.97, False), (.04, True), (None, True)])
+def test_gemini_can_turn_down_a_before_picture_that_already_has_the_dish(checker, chance, passes):
+    check, _, _ = checker
+    asked = []
+    check.already_there = lambda *pictures: asked.append(pictures) or chance
+    result = run(check)
+    assert asked == [(BEFORE, LEFT, BOX)]
+    if passes:
+        assert result["checks"]["already_there"] == chance
+    else:
+        assert result == "dish already there in the before picture"
+
+
+def test_gemini_is_not_asked_about_a_proof_that_already_failed(checker):
+    check, _, verifier = checker
+    verifier.scored = (.2, False)
+    check.already_there = lambda *_: pytest.fail("asked")
+    assert isinstance(run(check), str)

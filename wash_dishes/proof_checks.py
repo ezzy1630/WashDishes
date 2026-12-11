@@ -74,6 +74,8 @@ class Thresholds:
     # cookware cannot establish the same individual dish from colour/CLIP alone.
     minimum_area_ratio: float = 0.30
     maximum_area_ratio: float = 3.30
+    # Gemini's answer to "was this dish already there?".
+    already_there: float = 0.50
 
 
 def _image(jpeg: bytes) -> np.ndarray:
@@ -153,7 +155,9 @@ def _body(person: list) -> list:
 class ProofChecker:
     def __init__(self, detect: Callable, verifier: DishVerifier, negatives: Callable,
                  store: Store | None = None, *, thresholds: Thresholds = Thresholds(),
-                 drying_areas: Callable | None = None, follow_moves: bool = False):
+                 drying_areas: Callable | None = None, follow_moves: bool = False,
+                 already_there: Callable | None = None):
+        self.already_there = already_there
         self.detect, self.verifier, self.negatives = detect, verifier, negatives
         self.store, self.thresholds = store, thresholds
         self.drying_areas = drying_areas
@@ -208,7 +212,14 @@ class ProofChecker:
 
     def __call__(self, obligation_id: int, found: dict, late_jpeg: bytes, box: list, late_box: list | None) -> dict | str:
         result = self.evaluate(obligation_id, found, late_jpeg, box, late_box)
-        return result["reason"] if result.get("status") == "rejected" else result
+        if result.get("status") == "rejected":
+            return result["reason"]
+        if self.already_there:
+            before, left = (result.get(key, found[key])["jpeg"] for key in ("before", "left"))
+            chance = result["checks"]["already_there"] = self.already_there(before, left, box)
+            if chance is not None and chance >= self.thresholds.already_there:
+                return "dish already there in the before picture"
+        return result
 
     def evaluate(self, obligation_id: int, found: dict, late_jpeg: bytes, box: list, late_box: list | None) -> dict:
         """The full measurements, including failed gates, for private replay evaluation."""
@@ -346,7 +357,8 @@ class ProofChecker:
 
 
 def make_check(engine, verifier: DishVerifier, store: Store, *, lock, thresholds: Thresholds = Thresholds(),
-               drying_areas: Callable | None = None, follow_moves: bool = False) -> ProofChecker:
+               drying_areas: Callable | None = None, follow_moves: bool = False,
+               already_there: Callable | None = None) -> ProofChecker:
     """Use runtime.lock for detector serialization; CLIP's existing embedder owns its own lock.
 
     No analyze(), face models, tracker updates, or second CLIP instance. A focused detector pass
@@ -391,4 +403,4 @@ def make_check(engine, verifier: DishVerifier, store: Store, *, lock, thresholds
         return [*monitoring_areas(store.settings()), *(drying_areas() if drying_areas else [])]
 
     return ProofChecker(detect, verifier, negatives, store, thresholds=thresholds, drying_areas=areas,
-                        follow_moves=follow_moves)
+                        follow_moves=follow_moves, already_there=already_there)
