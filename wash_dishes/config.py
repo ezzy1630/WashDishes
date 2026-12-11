@@ -29,6 +29,10 @@ DEFAULT_SETTINGS = {
     "dashboard_url": "",
 }
 
+# The only copy: the API, the settings form and footage search all read these.
+SETTING_LIMITS = {"deadline_minutes": (1, 1440), "buffer_hours": (0.1, 168), "evidence_days": (1, 90), "review_days": (1, 365), "storage_limit_gb": (0.1, 2000),
+                  "photo_days": (1, 730), "analysis_fps": (1, 10), "dataset_limit_gb": (0, 100)}
+
 
 def monitoring_areas(settings: dict) -> list[dict]:
     """Keep older three-rectangle installations readable without rewriting their data."""
@@ -118,9 +122,7 @@ def validate_settings(patch: dict) -> dict:
     unknown = set(patch) - set(DEFAULT_SETTINGS)
     if unknown:
         raise ValueError(f"Unknown setting: {sorted(unknown)[0]}")
-    bounds = {"deadline_minutes": (1, 1440), "buffer_hours": (0.1, 168), "evidence_days": (1, 90), "review_days": (1, 365), "storage_limit_gb": (0.1, 2000),
-              "photo_days": (1, 730), "analysis_fps": (1, 10), "dataset_limit_gb": (0, 100)}
-    for key, (low, high) in bounds.items():
+    for key, (low, high) in SETTING_LIMITS.items():
         if key in patch:
             value = patch[key]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:

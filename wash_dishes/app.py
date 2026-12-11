@@ -17,7 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import checks, demo, ledger
 from . import house as house_api
-from .config import Config, camera_url
+from .config import SETTING_LIMITS, Config, camera_url
 from .coverage import coverage
 from .house_auth import HouseConfig
 from .incidents import ReviewConflict
@@ -104,7 +104,7 @@ class TraceRequest(BaseModel):
     frame_id: str = Field(max_length=20)
     area_id: str = Field(max_length=80)
     obligation_id: int | None = Field(default=None, ge=1)
-    hours: float = Field(default=12, ge=.1, le=96, allow_inf_nan=False)
+    hours: float = Field(default=12, ge=SETTING_LIMITS["buffer_hours"][0], le=SETTING_LIMITS["buffer_hours"][1], allow_inf_nan=False)
 
 
 class TraceKeep(BaseModel):
@@ -273,7 +273,7 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
     @app.get("/api/dashboard", dependencies=[Depends(authenticated)])
     def dashboard():
         obligations = store.obligations()
-        return {"mode": "snapshot" if config.snapshot else "demo" if config.demo else "live", "server_time": stamp(), "summary": {"pending": sum(o["status"] == "pending" for o in obligations), "overdue": sum(o["lifecycle"] == "open" and o["timing_known"] and parse_stamp(o["due_at"]) <= utcnow() for o in obligations), "needs_review": sum(o["status"] in ("review", "disputed") for o in obligations), "cleaned_today": store.cleaned_today()}, "obligations": obligations, "residents": runtime.residents(), "activity": store.activity(), "statistics": store.statistics(), "camera": runtime.camera_status(), "storage": media.status(), "settings": store.settings(), "learning": store.learning(), "dataset": runtime.dataset.summary(), "checks": checks.summary(store), "sequences": runtime.sequences.summary(), "capture_jobs": media.capture_status(), "incident_counts": runtime.incidents.page(limit=0)["counts"]}
+        return {"mode": "snapshot" if config.snapshot else "demo" if config.demo else "live", "server_time": stamp(), "summary": {"pending": sum(o["status"] == "pending" for o in obligations), "overdue": sum(o["lifecycle"] == "open" and o["timing_known"] and parse_stamp(o["due_at"]) <= utcnow() for o in obligations), "needs_review": sum(o["status"] in ("review", "disputed") for o in obligations), "cleaned_today": store.cleaned_today()}, "obligations": obligations, "residents": runtime.residents(), "activity": store.activity(), "statistics": store.statistics(), "camera": runtime.camera_status(), "storage": media.status(), "settings": store.settings(), "setting_limits": SETTING_LIMITS, "learning": store.learning(), "dataset": runtime.dataset.summary(), "checks": checks.summary(store), "sequences": runtime.sequences.summary(), "capture_jobs": media.capture_status(), "incident_counts": runtime.incidents.page(limit=0)["counts"]}
 
     @app.get("/api/history", dependencies=[Depends(authenticated)])
     def history(status: str | None = None, resident_id: int | None = None, date: str | None = None):

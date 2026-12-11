@@ -97,9 +97,9 @@ export function setupPage(main) {
       const body = {}; for (const k of ["deadline_minutes", "buffer_hours", "evidence_days", "review_days", "photo_days", "storage_limit_gb"]) body[k] = Number(fd.get(k));
       await api("/api/settings", { method: "PATCH", body }); toast("Rules saved."); emit("changed");
     }, { submit: "Save rules" });
-    const num = (label, key, min, max, help, step = "1") => field(label, h("input", { type: "number", name: key, value: s[key], min, max, step, required: true }), help);
-    f.append(h("div", { class: "form-grid" }, num("Grace period (minutes)", "deadline_minutes", 1, 1440, "How long a dish can sit before it counts as late. Applies to new dishes."), num("Storage limit (GB)", "storage_limit_gb", 0.1, 2000, "Cap for camera footage and evidence.", "0.1")),
-      h("div", { class: "form-grid four" }, num("Rolling footage (hours)", "buffer_hours", 0.1, 168, "", "0.1"), num("Keep clips (days)", "evidence_days", 1, 90), num("Keep photos (days)", "photo_days", 1, 730), num("Keep disputed (days)", "review_days", 1, 365)));
+    const num = (label, key, help, step = "1") => { const [min, max] = state.data.setting_limits[key]; return field(label, h("input", { type: "number", name: key, value: s[key], min, max, step, required: true }), help); };
+    f.append(h("div", { class: "form-grid" }, num("Grace period (minutes)", "deadline_minutes", "How long a dish can sit before it counts as late. Applies to new dishes."), num("Storage limit (GB)", "storage_limit_gb", "Cap for camera footage and evidence.", "0.1")),
+      h("div", { class: "form-grid four" }, num("Rolling footage (hours)", "buffer_hours", "", "0.1"), num("Keep clips (days)", "evidence_days"), num("Keep photos (days)", "photo_days"), num("Keep disputed (days)", "review_days")));
     f.finish(); return f;
   }
 
