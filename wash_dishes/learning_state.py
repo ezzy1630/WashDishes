@@ -1,4 +1,3 @@
-"""Small camera occupancy heartbeat; no images or model objects cross this boundary."""
 import json
 import os
 from datetime import timedelta
@@ -29,8 +28,6 @@ def note(root, frame_at, people, *, loaded, zones_settled=None):
         temporary.write_text(json.dumps(payload))
         os.replace(temporary, path)
     except OSError:
-        # Losing the learning heartbeat must not stop recording/analysis. Remove
-        # stale permission to train; an unreadable/missing heartbeat fails closed.
         try:
             path.unlink(missing_ok=True)
         except OSError:

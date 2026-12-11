@@ -1,5 +1,3 @@
-// One person: every time they left dishes out, with the photos to check it, and the camera's
-// guesses about them waiting apart until someone confirms or corrects them.
 import { fill, h, icon, act, state, emit, now, person, avatar, dishText, when, toast, busy, empty, placeholder, segmented } from "../core.js";
 import { openIncident, outcomePill, rankEvidence } from "../incident.js";
 import { ledger, wentLate, RANGES } from "../metrics.js";

@@ -1,4 +1,3 @@
-// Now: the camera, what's out right now and whose it is, and who has been leaving dishes lately.
 import { fill, h, icon, state, emit, now, person, avatar, dishText, duration, remaining, decision, needsYou, empty, placeholder, head, segmented, ago, when } from "../core.js";
 import { LiveView } from "../live.js";
 import { allIncidents, counted, kitchenNow, ledger, rangeStart, RANGES } from "../metrics.js";
@@ -33,7 +32,6 @@ export function kitchenPage(main) {
         h("section", { class: "card" }, head("Recent"), recentBody)))));
   live.start();
 
-  // ---- Camera
   function onLive(next) {
     state.live = next ? { ...next, video: live.video.ok, mode: live.mode } : null; emit("live");
     renderCam(next);
@@ -46,7 +44,6 @@ export function kitchenPage(main) {
     const picture = Boolean(live.video.ok || live.imageURL);
     const sig = JSON.stringify([live.mode, (lv?.detections || []).filter(d => d.counted).map(d => [d.kind, d.role]), lv ? Math.round(lv.fps || 0) : 0, moved, picture]);
     if (sig === camSig) return; camSig = sig;
-    // Without a picture the placeholder explains itself; a full-height black box would only waste space.
     camCard.classList.toggle("no-picture", !picture);
     layers.hidden = caption.hidden = !picture;
     const [text, tone] = {
@@ -58,7 +55,6 @@ export function kitchenPage(main) {
     caption.textContent = describe(lv);
   }
 
-  // What the camera sees, as one sentence.
   function describe(lv) {
     if (!lv) return {
       demo: "This is a simulated household, so there's no picture. Everything else on this page is generated.",
@@ -66,7 +62,6 @@ export function kitchenPage(main) {
       offline: state.data?.camera?.configured ? "The camera isn't responding." : "No camera connected yet. Add it in Settings.",
       noVision: "Detection is off, so nothing is being counted.",
     }[live.mode] || "";
-    // Describe what is outlined on this frame; the server's settled counts lag behind the boxes.
     const c = { dirty: 0, sink: 0, clean: 0, people: 0 };
     for (const d of lv.detections || []) if (d.counted) { if (d.kind === "person") c.people++; else if (d.role in c) c[d.role]++; }
     const spots = [[c.dirty, "on counters or stove"], [c.sink, "in the sink"], [c.clean, "on the rack"]].filter(([n]) => n);
@@ -74,7 +69,6 @@ export function kitchenPage(main) {
     return `${dishes}${c.people ? ` · ${c.people} ${c.people === 1 ? "person" : "people"} in view` : ""}.`;
   }
 
-  // ---- What's out right now: the answer this page exists for.
   let nowSig = "";
   function renderNow() {
     const current = kitchenNow(state.live, state.data?.obligations);
@@ -94,7 +88,6 @@ export function kitchenPage(main) {
       current.unresolved ? h("a", { class: "ask-row", href: "#/incidents?status=open" }, h("span", { class: "ask-n" }, String(current.unresolved)),
         h("span", {}, "unresolved incidents outside the current view"), h("span", { class: "go" }, "History", icon("arrowRight", 14))) : null,
       check ? h("a", { class: "ask-row", href: "#/review" }, h("span", { class: "ask-n" }, String(check.out)),
-        // Untracked: still out at the check but with no record, which is what tracking missed.
         h("span", {}, `${check.out === 1 ? "dish" : "dishes"} out at the ${check.label} check${check.unlinked ? ` · ${check.unlinked} untracked` : ""}`),
         h("span", { class: "go" }, check.status === "pending" ? "Confirm" : "See", icon("arrowRight", 14))) : null,
       asks ? h("a", { class: "ask-row", href: "#/review" }, h("span", { class: "ask-n" }, String(asks)), h("span", {}, asks === 1 ? "dish needs a quick decision" : "dishes need a quick decision"), h("span", { class: "go" }, "Review", icon("arrowRight", 14))) : null,
@@ -116,8 +109,6 @@ export function kitchenPage(main) {
       frac !== null && frac < 1 ? h("span", { class: "out-bar", "aria-hidden": "true" }, h("i", { style: { width: `${frac * 100}%` } })) : null);
   }
 
-  // ---- Who's leaving dishes: confirmed dishes per person, late ones first. The camera's guesses
-  // are shown beside each name but never added in until someone confirms them.
   let whoSig = "";
   function renderWho() {
     if (!state.history) { fill(whoBody, placeholder(4)); return; }
@@ -143,7 +134,6 @@ export function kitchenPage(main) {
         asks && nobody.length ? " · " : null, nobody.length ? `${nobody.length} ${period} the camera couldn't place` : null));
   }
 
-  // ---- Late, with proof: dishes the camera saw still out after the grace period, each exportable.
   let lateSig = "";
   function renderLate() {
     if (!state.history) { fill(lateBody, placeholder(2)); return; }
@@ -164,7 +154,6 @@ export function kitchenPage(main) {
       : h("p", { class: "quiet-note" }, `No confirmed after-deadline records ${period}.`));
   }
 
-  // ---- Recent: the household's own log, in its own words.
   let recentSig = "";
   function renderRecent() {
     const list = (state.data?.activity || []).filter(a => a.obligation_id || /^camera_(moved|restored)$/.test(a.event)).slice(0, 7);

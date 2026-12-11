@@ -1,6 +1,3 @@
-// A housemate's own page, opened from their personal link: the dishes put down to them, the
-// photos behind each one, and a way to dispute it. The token stays after '#', so it is sent only
-// as a header and never appears in a request path.
 import { fill, h, icon, dishText, when, toast, field, form } from "./core.js";
 import { outcomePill, rankEvidence, evidenceLabel } from "./incident.js";
 import { scoreboard } from "./scoreboard.js";
@@ -12,13 +9,12 @@ async function call(path, options = {}) {
   const response = await fetch(path, { ...options, headers: { "X-Personal-Token": token, ...(options.body ? { "Content-Type": "application/json" } : {}) }, cache: "no-store", credentials: "omit" });
   if (!response.ok) {
     let detail = `The server answered ${response.status}.`;
-    try { detail = (await response.json()).detail || detail; } catch { /* not JSON */ }
+    try { detail = (await response.json()).detail || detail; } catch {  }
     throw new Error(detail);
   }
   return response;
 }
 
-// Photos and clips need the header too, so they load as blobs.
 function media(e) {
   const holder = h("div", { class: "me-media" }, h("div", { class: "media-missing" }, "Loading…"));
   call(`/api/me/evidence/${encodeURIComponent(e.id)}`).then(r => r.blob()).then(blob => {

@@ -1,9 +1,3 @@
-"""Event-time originals, retained independently of the rolling video and tracker RAM.
-
-These are handling candidates, not ownership decisions. Only the inventory's
-same-dish checks may attach them to a record. Unlinked candidates are bounded;
-attached copies follow the normal evidence retention policy.
-"""
 from __future__ import annotations
 
 import json
@@ -31,7 +25,6 @@ class ActivityPhotos:
             self.store.conn.execute('CREATE INDEX IF NOT EXISTS activity_area_time ON activity_photos(area_id,at)')
 
     def save(self, area: dict, generation: str, visitor: dict) -> None:
-        """Commit originals before returning to the camera loop, even without a record."""
         metadata = {k: visitor[k] for k in ('box', 'track', 'dishes')}
         metadata.update(area_box=area['box'], generation=generation)
         for key in ('at', 'before_at', 'visit_started'):
@@ -49,7 +42,6 @@ class ActivityPhotos:
                     name = 'activity-' + uuid.uuid4().hex + '.jpg'
                     filenames.append(name)
                     path = self.media.safe_path(name)
-                    # A committed row always refers to a completely written original.
                     with path.open('xb') as output:
                         os.chmod(path, 0o600)
                         output.write(jpeg)
@@ -67,8 +59,6 @@ class ActivityPhotos:
             self.cleanup(now=visitor['at'])
 
     def recent(self, area: dict, at) -> list[dict]:
-        # A long recording gap cannot establish that an earlier dish is the same
-        # one. Keep the originals, but only restore the existing 30-minute window.
         with self.media.lock, self.store.lock:
             rows = self.store.conn.execute('''SELECT * FROM activity_photos
                 WHERE area_id=? AND at>=? AND at<=? ORDER BY at DESC LIMIT 48''',
@@ -85,7 +75,6 @@ class ActivityPhotos:
                     continue
                 for key in ('at', 'before_at', 'visit_started'):
                     data[key] = parse_stamp(data[key]) if data.get(key) else None
-                # Tracker IDs are local to a camera run, never identities across restarts.
                 data['track'] = f"saved:{data['generation']}:{data['track']}"
                 data['recovered'] = True
                 visitors.append(data)
@@ -109,7 +98,6 @@ class ActivityPhotos:
                 total -= sizes[row['id']]
                 removed += sizes[row['id']]
                 count -= 1
-            # Interrupted writes have no committed row; don't let them leak space.
             referenced = {n for row in self.store.conn.execute('SELECT frame,before_frame FROM activity_photos') for n in row if n}
             for path in self.media.media.glob('activity-*.jpg'):
                 if path.name not in referenced and path.stat().st_mtime < now.timestamp()-60:

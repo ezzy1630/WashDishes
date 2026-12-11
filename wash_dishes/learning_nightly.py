@@ -1,4 +1,3 @@
-"""Nightly CLI entry point. Never stops/restarts camera services to fit a model."""
 import os
 import subprocess
 import sys
@@ -9,7 +8,6 @@ from .learning_jobs import run
 
 
 def camera_active():
-    # Fail closed on unknown service state. Training cannot fit alongside loaded live models.
     if sys.platform != 'linux':
         return False
     from .scheduled import ANALYSIS

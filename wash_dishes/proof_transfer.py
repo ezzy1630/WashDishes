@@ -1,4 +1,3 @@
-"""Follow an unseen departure in retained video. A last sighting never establishes washing or use."""
 from __future__ import annotations
 
 import io
@@ -26,13 +25,10 @@ SEQUENCE = re.compile(r'(\d+)-(\d+)\.ts')
 
 
 def departure_window(segments, box, last_seen, first_missing, checked, deadline):
-    """Locate the change on native keyframes before decoding full images for tracking."""
     import numpy as np
 
     if not last_seen <= first_missing <= checked or not 0 < first_missing - last_seen <= MAX_WINDOW:
         return None
-    # Missing is confirmed after a grace period. Scanning that entire period can
-    # cost minutes and can mistake a subsequent occupant for the original move.
     start = last_seen - 4
     end = min(checked, first_missing + 5)
     observations = {}
@@ -48,7 +44,6 @@ def departure_window(segments, box, last_seen, first_missing, checked, deadline)
     if (len(captured) < 6 or captured[0][0] > last_seen + 1
             or captured[-1][0] < first_missing - 1):
         return None
-    # The majority of the first/last three matching captures must represent two different views.
     start = np.median([item[1] for item in captured[:3]], axis=0)
     end = np.median([item[1] for item in captured[-3:]], axis=0)
     if float(np.abs(start - end).mean()) < APPEARANCE_DISTANCE:
@@ -65,15 +60,12 @@ def departure_window(segments, box, last_seen, first_missing, checked, deadline)
             absent.append(at)
     if last_present is None or len(absent) < 2 or absent[0] - last_present > TRACK_SECONDS:
         return None
-    # At a coarse sampling boundary a person can already be holding the item.
-    # Start one earlier sample on the same appearance, preserving real camera time.
     prior = [at for at, patch in captured if 0 < last_present - at <= 4
              and float(np.abs(patch - start).mean()) < APPEARANCE_DISTANCE]
     return max(prior, default=last_present), last_present, absent[0]
 
 
 def forward_pictures(segments, start, deadline):
-    """Stop at missing files, recording restarts, missing frames, or a changed clock."""
     last_at = None
     last_file = None
     for segment in segments:
@@ -146,7 +138,6 @@ class MaskTracker:
 
 
 def follow(observations, box, areas, origin):
-    """Return only the uninterrupted prefix; a later reacquisition is a different hypothesis."""
     seen = []
     latest = {}
     for at, current, jpeg, name in observations:
@@ -168,7 +159,6 @@ def follow(observations, box, areas, origin):
         seen.append(row)
         if area:
             latest[area_id] = jpeg
-    # A path across another zone is not a set-down. Report exactly the last observed position.
     tail = seen[-1] if seen else None
     sink = next((a for a in areas if tail and a['id'] == tail['area'] and a['role'] == 'sink'), None)
     if (sink is None or sink['id'] == origin or len(seen) < 4 or seen[-2]['area'] != sink['id']
@@ -194,14 +184,12 @@ def pending_transfers(store, segments=None):
 
 
 def review_transfers(store, model_dir, device=None, *, limit=4, require_exclusive=None):
-    """Evaluate bounded disappearance windows from the recorder, using its original calibration."""
     segments = retained_segments(store.root/'buffer')
     parent = store.root/'transfer-reviews'
     parent.mkdir(exist_ok=True, mode=0o700)
     tracker = None
     result = []
     with process_lock(store.root, 'transfer-reviews'):
-        # Packets are useful for as long as their source footage is retained.
         for path in parent.iterdir():
             receipt = path/'review.json'
             if path.name.isdecimal() and not path.is_symlink() and receipt.is_file():
@@ -239,8 +227,6 @@ def review_transfers(store, model_dir, device=None, *, limit=4, require_exclusiv
                 data, jpeg = track(seed)
                 if (not jpeg and 6 <= absent - present <= TRACK_SECONDS
                         and all(frame['area'] == info['area_id'] for frame in data['frames'])):
-                    # A second object can emerge from an occlusion. Keep that
-                    # observation apart from the uninterrupted track of the original item.
                     resume = (present + absent) / 2
                     possible, candidate = track(resume)
                     if candidate:

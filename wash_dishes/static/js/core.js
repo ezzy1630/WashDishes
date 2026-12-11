@@ -1,4 +1,3 @@
-// Shared plumbing: DOM helpers, API client, app state, formatting, people, icons, toasts, sheet.
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -15,7 +14,6 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-// replaceChildren for h()-style children: arrays flatten, null/false/"" are skipped.
 export function fill(el, ...children) { el.replaceChildren(); return append(el, children); }
 
 export function append(el, children) {
@@ -33,7 +31,6 @@ export function s(tag, attrs = {}, ...children) {
   return el;
 }
 
-// One authored icon set: 24px grid, 1.75 stroke, round joins.
 const ICONS = {
   kitchen: ["M3 10.5 12 4l9 6.5", "M5 9.5V20h14V9.5", "M10 20v-5h4v5"],
   review: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18", "M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7", "M12 16.5h.01"],
@@ -65,7 +62,6 @@ export function icon(name, size = 16) {
   return svg;
 }
 
-// ---- App state. Pages read from `state`; `emit` tells mounted views something changed.
 export const state = {
   session: null, csrf: "", data: null, history: null, historyAt: 0, live: null,
   serverOffset: 0, lastSync: 0, error: "", route: { page: "kitchen", id: null, query: {} },
@@ -86,7 +82,7 @@ export async function api(path, options = {}) {
   try { response = await fetch(path, { method, headers, body, credentials: "same-origin", cache: "no-store", signal: options.signal, keepalive: options.keepalive }); }
   catch (e) { if (e.name === "AbortError") throw e; throw new ApiError("The household server is not responding. Check that the Jetson is on and reachable.", 0); }
   let data = null;
-  if (response.status !== 204) { try { data = await response.json(); } catch { /* proxies can answer with HTML */ } }
+  if (response.status !== 204) { try { data = await response.json(); } catch {  } }
   if (!response.ok) {
     if (response.status === 401 && path !== "/api/login") emit("unauthorized");
     throw new ApiError(typeof data?.detail === "string" ? data.detail : `The server answered ${response.status}. Try again.`, response.status);
@@ -95,7 +91,6 @@ export async function api(path, options = {}) {
 }
 export const act = (id, body) => api(`/api/obligations/${id}/action`, { method: "POST", body });
 
-// ---- Formatting
 const plural = (n, word) => `${n} ${word}${Number(n) === 1 || ["cutlery", "other"].includes(word) ? "" : word.endsWith("sh") || word.endsWith("ss") ? "es" : "s"}`;
 export function dishText(o, { short = false } = {}) {
   const list = (o.dishes || []).map(d => Number(d.quantity) === 1 ? (short ? cap(d.kind) : d.kind) : plural(d.quantity, d.kind));
@@ -128,31 +123,24 @@ export function duration(ms, { compact = false } = {}) {
 }
 export const bytes = n => { n = Number(n || 0); return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.round(n / 1e3)} KB`; };
 
-// Time left before the grace period ends; negative when late.
 export function remaining(o) {
   if (!o.timing_known || !valid(o.due_at)) return null;
   return Date.parse(o.due_at) - now();
 }
 export const isOpen = o => ["pending", "overdue", "review", "disputed"].includes(o.status);
 export const isLate = o => o.lifecycle === "open" && o.timing_known && remaining(o) <= 0;
-// What, if anything, a person needs to decide about this incident.
 export function decision(o) {
   if (!isOpen(o)) return null;
   const reason = o.reason || "";
   if (o.status === "disputed") return { kind: "disputed", label: "Disputed" };
   if (/^Movement through the sink/.test(reason)) return { kind: "washed", label: "Washed?" };
-  // Already there when watching began: no clip shows who left it, so nobody is asked. It closes
-  // itself once it's gone; the full record can still start its timer.
   if (!o.timing_known) return null;
-  // Which of two similar dishes this is only matters once someone answers for it.
   if (/^Dish reappeared/.test(reason) && o.confidence === "confirmed") return { kind: "same", label: "Same dish?" };
   if (o.confidence !== "confirmed" || o.status === "review") return { kind: "owner", label: "Whose dish?" };
   return null;
 }
 export const needsYou = () => (state.data?.obligations || []).filter(o => decision(o));
 
-// ---- People. Each housemate keeps one quiet tint so a name is recognisable at a glance; the hues
-// stay clear of amber, red and green, which only ever mean waiting, late and washed.
 export function person(id) { return (state.data?.residents || []).find(r => r.id === id) || null; }
 export function initials(name) {
   const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
@@ -169,9 +157,7 @@ export function who(id, { fallback = "Unknown" } = {}) {
   return h("span", { class: "who" }, avatar(r?.id, r?.name, "sm"), r ? r.name : h("span", { class: "tx3" }, fallback));
 }
 
-// ---- Small visual primitives
 export const pill = (text, tone = "") => h("span", { class: `pill ${tone}` }, text);
-// Card header: a title, an optional one-line description, then right-aligned tools.
 export function head(title, sub = null, ...right) {
   const r = right.flat().filter(Boolean);
   return h("header", { class: "card-head" },
@@ -185,7 +171,6 @@ export function quantile(list, q) {
   return v[lo] + (v[Math.min(v.length - 1, lo + 1)] - v[lo]) * (i - lo);
 }
 export const pct = v => Number.isFinite(v) ? `${Math.round(v * 100)}%` : "—";
-// "just now", "12 min ago", "3 h ago", then the day and time.
 export function ago(v) {
   const t = typeof v === "number" ? v : Date.parse(v);
   if (!Number.isFinite(t)) return "—";
@@ -196,7 +181,6 @@ export function ago(v) {
   return when(new Date(t).toISOString());
 }
 
-// ---- Feedback
 export function toast(message, { error = false, action = null, timeout = 6000 } = {}) {
   const root = document.querySelector("#toasts");
   const item = h("div", { class: `toast ${error ? "error" : ""}`, role: error ? "alert" : "status" }, icon(error ? "alert" : "check", 15), h("p", {}, message),
@@ -211,7 +195,6 @@ export function button(label, onclick, { kind = "", iconName = null, type = "but
   return h("button", { type, class: `btn ${kind}`, onclick, title }, iconName && icon(iconName, 15), label && h("span", {}, label));
 }
 
-// Run an async action from a button: disables it while pending and reports errors.
 export async function busy(el, fn) {
   if (el) el.disabled = true;
   try { return await fn(); }
@@ -240,7 +223,6 @@ export function form(onSubmit, { submit = "Save", kind = "primary" } = {}) {
   return node;
 }
 
-// ---- Side sheet (one at a time). Used for incident files and short forms.
 let sheetReturn = null;
 export function openSheet(title, body, { wide = false, onClose = null } = {}) {
   const sheet = document.querySelector("#sheet");

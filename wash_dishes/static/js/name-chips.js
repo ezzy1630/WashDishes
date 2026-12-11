@@ -1,4 +1,3 @@
-// Send and league review keep every housemate in the same alphabetical position.
 import { h } from './core.js';
 
 export function guessSentence(name, basis = '') {

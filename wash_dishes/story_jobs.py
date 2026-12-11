@@ -1,4 +1,3 @@
-"""Bounded, resumable story jobs. Never rewrite naming units or human decisions."""
 from __future__ import annotations
 
 import fcntl
@@ -50,7 +49,6 @@ class Stories:
                 if prior and (prior['status'] != 'retry' or parse_stamp(prior['attempted_at'])+RETRY > now):
                     return dict(prior)
                 item = self.store.obligation(oid)
-                # Untimed startup inventory still has an observation-based followup.
                 item = item | {'due_at': item.get('followup_at') or item.get('due_at')}
             if not item.get('due_at') or parse_stamp(item['due_at']) > now:
                 return {'obligation_id': oid, 'status': 'pending', 'reason': 'Deadline has not passed.'}
@@ -61,7 +59,6 @@ class Stories:
                                       deadline=started+budget-1, pose=self.pose)
             eid = None
             reason = found if isinstance(found, str) else None
-            # A just-passed deadline may not have a usable clear frame yet.
             transient = reason == dish_story.TIMEOUT or (reason and now < parse_stamp(item['due_at'])+timedelta(minutes=30))
             status = 'retry' if transient else 'unavailable' if reason else 'saved'
             if not reason:
@@ -81,8 +78,6 @@ class Stories:
                                 (id,obligation_id,filename,kind,created_at,expires_at,label,capture)
                                 VALUES(?,?,?,'filmstrip',?,?,'dish story',?)''',
                                 (eid, oid, filename, stamp(now), stamp(now+KEEP), json.dumps(dish_story.metadata(found))))
-                        # Evidence and its terminal job are one transaction, including
-                        # after a crash. Recovery cannot collide with an orphan row.
                         self._record(oid, status, now, reason, eid)
                     if not eid:
                         self.media.safe_path(filename).unlink(missing_ok=True)

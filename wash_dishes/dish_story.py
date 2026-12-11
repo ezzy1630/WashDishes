@@ -1,8 +1,3 @@
-"""Fixed-camera spot stories for human review; never identity or scoring evidence.
-
-No cross-spot identity search. Pixel comparisons nominate a local appearance change,
-not cooking, ownership, emptiness of the whole surface, or continuous presence.
-"""
 from __future__ import annotations
 
 import time
@@ -64,12 +59,6 @@ def patch(jpeg, box):
 
 
 def comparison(a, b):
-    """Brightness-normalized Lab plus spatial correlation, tolerant of tiny shifts.
-
-    Colour alone matches empty burners; correlation alone matches different white
-    plates. Require both for the later view. An ambiguous result is neither a match
-    nor an arrival. This is appearance at one spot, not physical-instance identity.
-    """
     import cv2
     import numpy as np
     la, lb = [cv2.cvtColor(p.astype(np.float32)/255, cv2.COLOR_BGR2LAB) for p in (a, b)]
@@ -77,11 +66,7 @@ def comparison(a, b):
     difference = float(np.abs(la-lb).mean()/20)
     ga, gb = [cv2.cvtColor(p, cv2.COLOR_BGR2GRAY).astype(np.float32) for p in (a, b)]
     corr = float(cv2.matchTemplate(ga, gb[2:-2, 2:-2], cv2.TM_CCOEFF_NORMED).max())
-    # Flat crops cannot establish a dish shape, even if both are equally dark.
     texture = min(float(ga.std()), float(gb.std()))
-    # White balance changes shift a/b as well as brightness. Keep the original
-    # appearance gate, plus a stricter shape gate for an affine light change.
-    # A changed mean colour alone must never establish a new arrival.
     ca, cb = [v-v.mean(axis=(0,1)) for v in (la,lb)]
     ca[...,0] *= float(np.clip(cb[...,0].std()/max(ca[...,0].std(),1e-3),.5,2))
     light_difference = float(np.abs(ca-cb).mean()/20)
@@ -93,24 +78,14 @@ def comparison(a, b):
 
 
 def partly_visible(before, reference):
-    """An occluded dish is still present if distinctive parts remain in place.
-
-    Whole-crop comparison can change when a pot blocks half a glass. Three
-    textured matching tiles veto absence; this is not an identity score.
-    """
     import cv2
     import numpy as np
     a,b = [cv2.cvtColor(p,cv2.COLOR_BGR2GRAY).astype(np.float32) for p in (before,reference)]
-    # Solid-colour objects have too little texture for NCC tiles. A substantial
-    # part of the same saturated colour already in the box vetoes an empty
-    # BEFORE, even when a cup shifted slightly or is partly hidden.
     hsv_before,hsv_reference = [cv2.cvtColor(p,cv2.COLOR_BGR2HSV) for p in (before,reference)]
     lab_before,lab_reference = [cv2.cvtColor(p.astype(np.float32)/255,cv2.COLOR_BGR2LAB) for p in (before,reference)]
     for hue in range(0,180,15):
         def colour_fraction(hsv,lab):
             distance = np.minimum(np.abs(hsv[...,0].astype(float)-hue),180-np.abs(hsv[...,0].astype(float)-hue))
-            # Exclude the warm wood/granite background; it cannot be a
-            # foreground-presence cue for a grey knife or white plate.
             distinctive = (np.abs(lab[...,1])>25)|(lab[...,2]<-20)
             return float(((distance<=10)&(hsv[...,1]>=100)&(hsv[...,2]>=40)&distinctive).mean())
         if colour_fraction(hsv_reference,lab_reference)>=.2 and colour_fraction(hsv_before,lab_before)>=.08:
@@ -123,15 +98,12 @@ def partly_visible(before, reference):
                 continue
             search = a[max(0,y-4):min(64,y+20),max(0,x-4):min(64,x+20)]
             score = float(cv2.matchTemplate(search,tile,cv2.TM_CCOEFF_NORMED).max())
-            # NCC is insensitive to brightness; reject low-contrast background
-            # texture matching a strongly outlined rim merely by spatial shape.
             if score>=.8 and search.std() >= tile.std()*.6:
                 matches += 1
     return matches >= 3
 
 
 def select(journal, buffer: Path, item: dict, *, now=None, deadline=None, decode=None, pose=None):
-    """Return four decoded observations + comparisons, or a plain refusal reason."""
     deadline = deadline if deadline is not None else time.monotonic()+BUDGET
     try:
         return _select(journal, buffer, item, now=now, deadline=deadline, decode=decode, pose=pose)
@@ -162,8 +134,6 @@ def _select(journal, buffer, item, *, now, deadline, decode, pose):
             yield frame
 
     frames = list(observations(max(bounds[0], anchor-LOOKBACK), min(end, anchor+600)))
-    # Clear JOURNAL instants locate candidates, including sparse journal periods.
-    # Exact decoded photos are checked again; gaps never imply absence.
     clear = [f for f in frames if not people(f, box, covering=True)]
     reference_views = [f for f in clear if anchor <= f['at'] <= anchor+600]
     if not reference_views:
@@ -184,8 +154,6 @@ def _select(journal, buffer, item, *, now, deadline, decode, pose):
                 nearest = min(neighbors, key=lambda f: abs(f['at']-at), default=None)
                 if nearest is None and 'jpeg' in frame:
                     nearest = frame
-                # Any observed covering person around this approximate decode time
-                # vetoes a supposedly clear comparison, including people below reach.
                 cache[frame['at']] = {'at': at, 'jpeg': jpeg,
                     'person_boxes': people(nearest, box) if nearest else [],
                     'covered': not nearest or abs(nearest['at']-at) > .75 or
@@ -203,8 +171,6 @@ def _select(journal, buffer, item, *, now, deadline, decode, pose):
             dense = (len(support)>=4 and support[0]['at']<=result['at']-2.5
                      and support[-1]['at']>=result['at']+2.5
                      and all(b['at']-a['at']<=3 for a,b in zip(support,support[1:])))
-            # Without exact-frame person boxes, a sparse non-person reading is
-            # insufficient to call a comparison clear. DURING remains context.
             result['covered'] |= not dense
         return result
     reference_frame = reference_views[0]
@@ -214,10 +180,7 @@ def _select(journal, buffer, item, *, now, deadline, decode, pose):
     reference = photo(reference_frame)
     if not reference or reference['covered']:
         return 'The reference dish view is unavailable or covered.'
-    # Verify AFTER first. Searching an arrival is wasted work if the spot is gone.
     later = [f for f in observations(due, min(end, due+6*3600)) if not people(f, box, covering=True)]
-    # Search across lighting changes and short occlusions, rather than only four
-    # instants in the first half hour. The same wall-clock budget bounds decoding.
     early = [f for f in later if f['at'] <= due+1800]
     targets = [early[round(q*(len(early)-1))] for q in (0,.33,.66,1)] if early else []
     for offset in (3600,7200,14400,21600):
@@ -228,8 +191,6 @@ def _select(journal, buffer, item, *, now, deadline, decode, pose):
         candidate = photo(frame)
         if candidate and candidate['at'] >= due and not candidate['covered']:
             score = comparison(reference['patch'], candidate['patch'])
-            # A later return to the same spot must not rescue a dish that was
-            # already measurably gone/changed at a clear deadline observation.
             if score['different']:
                 return 'No clear post-deadline view verifies the reference dish at this spot; an earlier clear view changed.'
             if score['same']:
@@ -255,20 +216,12 @@ def _select(journal, buffer, item, *, now, deadline, decode, pose):
         change = comparison(reference['patch'], before['patch'])
         if not change['different'] or partly_visible(before['patch'],reference['patch']):
             continue
-        # A rotated, shifted or partly covered existing dish is not an empty
-        # BEFORE. This veto searches one box-width around the final spot; it
-        # never supplies cross-spot identity or a positive arrival claim.
         if filmstrip._already_visible(before['jpeg'],reference['jpeg'],box):
             continue
-        # Scan tiny 2-fps crops across the visit, then decode bounded proposals.
         pool = during_candidates(segments, visit, journal, box, deadline=deadline) if decode is None else visit
         decoded = [p for f in pool if (p := photo(f)) and p['person_boxes']]
         for p in decoded:
-            # A person's rectangular box includes the space around an arm.
-            # In DURING only, an unchanged target crop can remain visible inside
-            # that rectangle. BEFORE/AFTER still require clear body-free views.
             p['dish_visible'] = comparison(reference['patch'], p['patch'])['same']
-        # Wrists and local changes rank views; neither is an assertion of use.
         for a,b in zip(decoded,decoded[1:]):
             b['spot_motion'] = comparison(a['patch'],b['patch'])['difference']
         decoded.sort(key=story_use.rank,reverse=True)
@@ -281,9 +234,6 @@ def _select(journal, buffer, item, *, now, deadline, decode, pose):
             continue
         during = sorted([first, second], key=lambda p: p['at'])
         if not any(p['dish_visible'] for p in decoded):
-            # No candidate in this visit verifies the target. Keep the nearby-
-            # person fallback. Handling itself may change the selected crop,
-            # so do not replace a contact nominee with a quiet walking frame.
             continue
         return {'version': VERSION, 'box': box, 'obligation_id': item['id'],
                 'reference_at': reference['at'], 'visit': {'start': start, 'end': finish},
@@ -294,10 +244,7 @@ def _select(journal, buffer, item, *, now, deadline, decode, pose):
 
 
 def during_candidates(segments, visit, journal, box, *, deadline):
-    """Cheap dense crop scan, then at most twelve full photos for exact checks."""
     start, end = visit[0]['at'], visit[-1]['at']
-    # Reserve most of the remaining worker budget for full photos and pose.
-    # An incomplete scan samples across the visit rather than only its start.
     scan_deadline = min(deadline-15,time.monotonic()+8)
     samples = []
     if scan_deadline > time.monotonic():
@@ -329,7 +276,6 @@ def metadata(found):
 def render(item, found):
     box = found['box']
     frames = found['frames']
-    # One shared crop across BEFORE/AFTER makes the comparison easy to inspect.
     region = evidence_image.region([box], frames[0]['jpeg'])
     panels = []
     for index, frame in enumerate(frames):

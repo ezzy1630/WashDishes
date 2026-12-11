@@ -1,4 +1,3 @@
-"""Arrival failures retry without inventing evidence or losing naming membership."""
 import fcntl
 import json
 from datetime import timedelta
@@ -123,7 +122,6 @@ def test_service_retry_is_selected_after_backoff(store, media, monkeypatch):
 
 
 def test_finished_filmstrip_does_not_block_the_dishes_behind_it(store, media, monkeypatch):
-    # A saved job has a NULL reason; it must count as finished, or the oldest one is reselected forever.
     now = utcnow()
     older, newer = make_item(store, now-timedelta(hours=3)), make_item(store, now-timedelta(hours=2))
     worker = Filmstrips(store, media, None)
@@ -172,7 +170,6 @@ def test_batched_decoder_keeps_requested_pts_and_omits_unneeded_jpegs(tmp_path):
                     '-t','4','-c:v','libx264','-f','mpegts',str(video)], check=True, capture_output=True)
     result = putdown.decoded_photos((100,104,video), fps=2, t0=100, t1=104,
                                    sample_times=[100.5,103], deadline=time.monotonic()+10)
-    # At 15 fps the first source frame in the half-second bucket is frame 8.
     assert [at for at,_ in result] == pytest.approx([100 + 8/15, 103], abs=1e-5)
     originals = dict(putdown.decoded_photos((100,104,video)))
     assert all(originals[at] == data for at, data in result)

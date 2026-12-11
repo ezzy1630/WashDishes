@@ -57,8 +57,6 @@ def run(root: Path, *, apply=False, limit=3, after_id=0, max_seconds=90, now=Non
         worker = Filmstrips(store, Media(root, store), ReadJournal(root / 'journal.db'))
         cursor = after_id
         for action in actions:
-            # Reserve a full worker budget. Never start a second search while
-            # the running worker owns the claim, or load duplicate vision models.
             if time.monotonic()-start > max_seconds-30:
                 result['next_after_id'] = cursor
                 break

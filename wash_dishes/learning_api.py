@@ -1,4 +1,3 @@
-"""Authenticated teaching endpoints; signed retained photos never expose filesystem paths."""
 from __future__ import annotations
 
 import hashlib
@@ -104,7 +103,6 @@ def install(app, house, authenticated):
     def correction(visit_id: str, body: Correct, resident=Depends(house.resident)):
         if body.task not in ('present', 'kind', 'missed'):
             raise HTTPException(400, 'Choose presence, kind or a missed dish.')
-        # Resolve through the existing house projection; clients cannot submit arbitrary private photos.
         visit = next((v for v in house.week(None, resident)['visits'] if v['id'] == visit_id), None)
         if not visit:
             raise HTTPException(404, 'That visit is no longer available.')
@@ -118,7 +116,6 @@ def install(app, house, authenticated):
                 evidence_id=evidence['id'], obligation_id=oid, box=(json.loads(item['box']) if isinstance(item.get('box'), str) else item.get('box')) if body.task != 'missed' else None,
                 priority=10, reason='A housemate flagged this box')
             store.conn.execute('UPDATE learning_questions SET priority=max(priority,10),reason=? WHERE id=?', ('A housemate flagged this box', qid))
-            # Interested people may flag an error, but cannot independently confirm it.
             return {'question_id': qid, 'independent_review': resident['id'] in learning.interested(store, learning.question(store, qid))}
         return safe(create)
 
@@ -190,7 +187,6 @@ def install(app, house, authenticated):
     @router.post('/api/learning/{qid}/resolve', dependencies=[Depends(authenticated)])
     def resolve(qid: int, body: Answer):
         def save():
-            # Replacement resolution remains auditable and undoable.
             old = store.conn.execute('SELECT id FROM learning_labels WHERE question_id=? AND actor_id IS NULL AND undone_at IS NULL', (qid,)).fetchall()
             for row in old:
                 learning.undo(store, row['id'], None)

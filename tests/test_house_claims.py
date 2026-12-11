@@ -243,8 +243,6 @@ def test_cleanup_requires_an_empty_spot_and_preserves_sink_items(store):
     store.scan_deadlines(now=after)
     status = lambda now: {i['id']: i['cleanup_status'] for i in house_cleanup.items(store, now)}
     assert status(before) == {i['id']: 'out' for i in (plate, cup, bowl)}
-    # The cup was only lost, never seen gone: it is not "Put away", but after an hour it leaves
-    # Left out instead of lingering as unconfirmed. The sink bowl stays open.
     assert status(after) == {plate['id']: 'verified_removed', bowl['id']: 'out'}
     assert cup['id'] in {i['id'] for i in house_cleanup.items(store, after, cup['id'])}
     assert store.obligation(bowl['id'])['lifecycle'] == 'open'

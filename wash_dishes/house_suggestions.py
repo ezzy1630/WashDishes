@@ -1,4 +1,3 @@
-"""One-tap house naming from reviewed use frames and local appearance cues."""
 from __future__ import annotations
 
 import json
@@ -46,7 +45,6 @@ def proof_rows(store, ids):
 
 
 def collect_use_cues(store):
-    """Describe the people selected by proof review in the existing identity job."""
     from .vision import LocalVision
 
     with store.lock:
@@ -83,7 +81,6 @@ def collect_use_cues(store):
 
 
 def candidate(store, ids, proofs, *, weights=None, before=None):
-    """Agree across both use photos of every dish. Arrival and proximity carry zero weight."""
     matches, scores, frames = set(), [], []
     for oid in ids:
         proof = proofs.get(oid)
@@ -108,7 +105,6 @@ def candidate(store, ids, proofs, *, weights=None, before=None):
 
 
 def historical_cases(store):
-    """Include named visits with missing use evidence in the coverage denominator."""
     rows = [dict(r) for r in store.conn.execute("""
         SELECT o.* FROM obligations o JOIN residents r ON r.id=o.resident_id
         WHERE o.named_at IS NOT NULL AND o.confidence='confirmed' AND r.active=1
@@ -131,7 +127,6 @@ def historical_cases(store):
 
 
 def replay_weights(store, oldest):
-    """Use the adopted appearance weights only if they predate the replay."""
     try:
         receipt = json.loads((store.root / IDENTITY_WEIGHTS_FILE).read_text())
         if oldest is not None and parse_stamp(receipt['at']) < oldest:
@@ -142,7 +137,6 @@ def replay_weights(store, oldest):
 
 
 def evaluate(store, *, now=None):
-    """Replay capture-time galleries, calibrating on earlier local days only."""
     now = now or utcnow()
     from .league import timezone as house_timezone
 
@@ -220,8 +214,6 @@ def offer(house, visit, actor):
         if not person:
             return None
     claims = {(c['dish_id'], c.get('panel'), c['at']): c for c in visit['claims'] if c['image_url']}
-    # Show the latest checked use photo per dish. Earlier activity can provide
-    # a playback shortcut to that same use. Its people never vote on a name.
     from fastapi import HTTPException
     from . import house_presence
 

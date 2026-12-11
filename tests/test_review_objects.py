@@ -1,4 +1,3 @@
-"""Missing or contradictory machine evidence must never hide an entire mixed visit."""
 import json
 
 import pytest
@@ -25,7 +24,7 @@ def test_tight_crop_is_scored_separately_and_missing_probe_abstains():
 def test_operator_replacement_and_invalid_model_abstention(tmp_path):
     path = tmp_path / 'models' / 'dish-review-probe.json'
     path.parent.mkdir()
-    assert probe(tmp_path) is None  # the bundled candidate must not auto-adopt
+    assert probe(tmp_path) is None
     path.write_text(json.dumps(model()))
     assert probe(tmp_path) == model()
     for value in [{}, model() | {'weights': []}, model() | {'bias': float('nan')},

@@ -1,4 +1,3 @@
-"""Supabase JWT verification and admin calls; secrets never enter dashboard payloads."""
 from __future__ import annotations
 
 import json
@@ -86,7 +85,6 @@ class JWTVerifier:
                     raise jwt.InvalidTokenError()
                 match = next((k for k in self.keys if k.get('kid') == kid), None)
                 elapsed = time.monotonic() - self.fetched_at
-                # Healthy cached keys do not contend with a rotation fetch or each other.
                 if not self.keys or elapsed >= 600 or (match is None and elapsed >= 30):
                     if not self.lock.acquire(blocking=False):
                         raise HTTPException(503, 'House sign-in is temporarily unavailable. Try again shortly.')
@@ -159,5 +157,4 @@ class SupabaseAdmin:
                 raise ValueError('Account mismatch.')
             return result['id']
         except (HTTPError, URLError, OSError, ValueError, KeyError):
-            # Do not reflect upstream bodies: they may contain credentials or personal information.
             raise HTTPException(503, 'Could not save your password. Your link still works; try again shortly.') from None

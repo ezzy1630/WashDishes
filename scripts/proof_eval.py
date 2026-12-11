@@ -17,8 +17,6 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-# A frozen copy of the data root (buffer/, history.db, media/, proofs/, models/), kept off-repo with the
-# household's footage; locations come from the environment so no machine's paths are baked in here.
 REPLAY = Path(os.environ.get('DISHWATCH_REPLAY', 'replay'))
 SCRATCH = Path(os.environ.get('DISHWATCH_EVAL_OUT', 'proof-eval'))
 TRUTH = Path(os.environ.get('DISHWATCH_TRUTH', REPLAY / 'truth.jsonl'))
@@ -72,7 +70,6 @@ class Frames:
         self.segments = segments(buffer)
         if not self.segments:
             raise ValueError(f'No recording segments in {buffer}')
-        # segments() deliberately omits the first file, whose preceding mtime is unavailable.
         first = min(buffer.glob('*.ts'), key=lambda p: p.stat().st_mtime)
         times = frame_times(first)
         if len(times) > 1:
@@ -111,7 +108,6 @@ def marked(image: Image.Image, box: list[float]) -> Image.Image:
 
 def context(image: Image.Image, box: list[float]) -> Image.Image:
     x, y, w, h = box
-    # Twice the box width and height, with a small minimum for tiny detections.
     cw, ch = max(w * 2, .08), max(h * 2, .08)
     left, top = max(0, x + w / 2 - cw / 2), max(0, y + h / 2 - ch / 2)
     right, bottom = min(1, x + w / 2 + cw / 2), min(1, y + h / 2 + ch / 2)

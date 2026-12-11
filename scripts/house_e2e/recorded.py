@@ -67,14 +67,10 @@ def replay(app, plan: dict, *, current_week=False, trace_proofs=False) -> dict:
     shift = timedelta()
     if current_week:
         delta = utcnow() - timedelta(minutes=1) - capture_time(windows[-1]["end"])
-        # Store timestamps have second precision. Preserve the original frame's
-        # alignment to a segment boundary instead of rounding it into a gap.
         shift = timedelta(seconds=delta // timedelta(seconds=1))
     if current_week and league.week_bounds(now=capture_time(windows[0]["start"]) + shift)["start"] != league.week_bounds()["start"]:
         raise ValueError("The complete acceptance sequence must fit in the current house week")
 
-    # Copy the buffered clips with capture-time mtimes, just as the recorder
-    # does. The real arrival, story, and media workers then decode those files.
     samples = []
     for window in windows:
         start, end = (capture_time(window[key]) for key in ("start", "end"))
@@ -101,8 +97,6 @@ def replay(app, plan: dict, *, current_week=False, trace_proofs=False) -> dict:
         print(f"Replaying {window['id']}", flush=True)
         areas = json.loads(Path(window["areas"]).read_text())
         store.set_settings({"areas": areas})
-        # A supplied reference is part of the camera calibration for this
-        # window. Otherwise the first recorded frame confirms the supplied map.
         reference = root / "view-reference.npy"
         reference.unlink(missing_ok=True)
         reference.with_name("view-reference-anchor.npz").unlink(missing_ok=True)
@@ -168,8 +162,6 @@ def replay(app, plan: dict, *, current_week=False, trace_proofs=False) -> dict:
             raise ValueError(f"No decoded frames inside {window['id']}")
         runtime.journal.flush()
         if trace_proofs:
-            # Drain the same eligible queue at the recording clock. Stop if a
-            # time-limited search defers with no new cursor or fresh late photo.
             seen = set()
             while (candidate := runtime.proofs.candidate(previous)) is not None:
                 prior = store.conn.execute("SELECT status,data FROM proofs WHERE obligation_id=?",
@@ -195,7 +187,6 @@ def replay(app, plan: dict, *, current_week=False, trace_proofs=False) -> dict:
     report["as_of"] = stamp(previous + timedelta(seconds=1))
     report["obligations"] = store.obligations(history=True, now=previous)
     report["review_ids"] = eligible_review_ids(store, report["obligations"])
-    # Fresh replays have no identity enrollment or prior household decisions.
     report["review_names"] = {}
     with store.lock:
         report["arrival_jobs"] = [dict(row) for row in store.conn.execute("SELECT * FROM filmstrip_jobs")]
@@ -204,7 +195,6 @@ def replay(app, plan: dict, *, current_week=False, trace_proofs=False) -> dict:
 
 
 def recorded_fixture(app, plan: dict, report: dict) -> dict:
-    """Register only pseudonymous test accounts and pass worker output to the browser."""
     store = app.state.runtime.store
     if not report["obligations"]:
         raise RuntimeError("The recorded workers produced no dish records")
@@ -315,8 +305,6 @@ def main() -> None:
     if args.auto_proof_model is None:
         record(args.plan, args.output, False)
         return
-    # Release the detector and CLIP process before loading the use model,
-    # matching the scheduled reviewer's memory budget on the Jetson.
     worker = get_context("spawn").Process(target=record, args=(args.plan, args.output, True))
     worker.start()
     worker.join()

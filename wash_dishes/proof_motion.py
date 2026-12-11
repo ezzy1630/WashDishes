@@ -1,4 +1,3 @@
-"""Trace a checked left photo backwards for local proof evaluation."""
 
 from __future__ import annotations
 
@@ -23,7 +22,6 @@ PRIVATE_PAIR_SPACING = 1.5
 
 
 def context_rect(size, dish, actor):
-    """Include the observed handler and the dish with room for a short move."""
     w, h = size
     x, y, dw, dh = dish
     a, b, aw, ah = actor or dish
@@ -36,7 +34,6 @@ def context_rect(size, dish, actor):
 
 
 def preceding(buffer, anchor):
-    """Read real frames backwards. Adjacent recorder files can have different write-clock lag."""
     last = anchor
     later = None
     for segment in reversed(retained_segments(buffer)):
@@ -68,7 +65,6 @@ def preceding(buffer, anchor):
 
 def trace(replay: Path, oid: int, data: dict, model_dir: Path, output: Path, device: str, *, sources=None,
           anchor_picture=None, require_exclusive=None):
-    """Save observed mask proposals for inspection outside the household database."""
     import cv2
     import numpy as np
     import torch
@@ -83,7 +79,6 @@ def trace(replay: Path, oid: int, data: dict, model_dir: Path, output: Path, dev
         from wash_dishes.proof_checks import _crop, _image
         from wash_dishes.proof_review import _same_view
 
-        # For a late settling photo, investigate the earlier localized encounter separately.
         nearby = (folder / "putting.jpg").read_bytes()
         if _same_view(_crop(_image(jpeg), data["box"]), _crop(_image(nearby), data["box"])):
             panel, anchor, jpeg = "putting", data["putting_at"], nearby
@@ -92,8 +87,6 @@ def trace(replay: Path, oid: int, data: dict, model_dir: Path, output: Path, dev
     box = data["box"]
     rect = context_rect((width, height), box, data.get("person_box"))
     if panel == "putting":
-        # The nearby person in a later snapshot can be a different visitor. Include the
-        # neighboring work surface so their position does not crop out the earlier cook.
         left, top, right, bottom = rect
         dx, dy = (right - left) // 2, (bottom - top) // 2
         rect = (max(0, left - dx), max(0, top - dy), min(width, right + dx), min(height, bottom + dy))
@@ -213,7 +206,6 @@ def _source_photos(replay, packet, rows):
     photos = {}
     for name, times in wanted.items():
         if name in segments:
-            # Repeat the trace's selection before encoding any nearby pictures.
             anchor = packet["anchor_at"]
             actual = decoded_photos(segments[name], fps=FPS, t0=anchor - LOOKBACK, t1=anchor,
                                     sample_times=times, deadline=time.monotonic() + 15)
@@ -222,7 +214,6 @@ def _source_photos(replay, packet, rows):
 
 
 def score_motion(replay, packet, model_dir, output, device, *, sources=None, temporal=None, require_exclusive=None):
-    """Score displaced masks with a lone nearby person as candidates. Preserve the camera proof decision."""
     from tempfile import TemporaryDirectory
 
     from wash_dishes.inventory import overlap
@@ -236,7 +227,6 @@ def score_motion(replay, packet, model_dir, output, device, *, sources=None, tem
     trace_rows = list(reversed(packet["frames"]))
     candidates = []
     for row in trace_rows:
-        # An occluder can shrink the visible part of a plate while it stays in place.
         box, rest = row["box"], packet["anchor_box"]
         if box_iou(box, rest) >= 0.25 or overlap(box, rest) >= 0.5:
             continue
@@ -257,8 +247,6 @@ def score_motion(replay, packet, model_dir, output, device, *, sources=None, tem
             detector = LocalVision(Path(work), device=device)
             previous = None
             actor_run = 0
-            # Keep intermediate observations when scoring is subsampled. A
-            # missing person between two scored frames breaks their association.
             for row in observations:
                 at = row["at"]
                 key = row["source_segment"], at
@@ -330,7 +318,6 @@ def score_motion(replay, packet, model_dir, output, device, *, sources=None, tem
 
 
 def write_private_review(replay, folder, packet, scored, output, *, sources=None):
-    """Save a review image and describe which observations support it."""
     from itertools import combinations
 
     from .evidence_image import region, render
@@ -385,7 +372,6 @@ def write_private_review(replay, folder, packet, scored, output, *, sources=None
 
 
 def pending_motion(store):
-    """Find retained, withheld use cases that still have a checked source photo."""
     from .evidence_claims import PROOF_KEEP
     from .proof_review import NOBODY, NOT_USED, UNLINKED
     from .store import stamp, utcnow
@@ -421,7 +407,6 @@ def _save_private(store, oid, encoded, output, target):
 
 
 def inspect_withheld(store, model_dir: Path, use_model: Path, device: str | None, *, require_exclusive=None):
-    """Build private candidate packets without changing a resident proof verdict."""
     from functools import cache
     from tempfile import TemporaryDirectory
 
@@ -461,8 +446,6 @@ def inspect_withheld(store, model_dir: Path, use_model: Path, device: str | None
                     device = "cuda" if torch.cuda.is_available() else "cpu"
                 with TemporaryDirectory(dir=folder) as work:
                     output = Path(work) / "packet"
-                    # Reuse the actual JPEGs from the bounded track. A second decode can
-                    # time out after the tracker already observed all the required pictures.
                     sources = {}
                     packet = trace(store.root, oid, data, model_dir, output, device, sources=sources,
                                    require_exclusive=require_exclusive)

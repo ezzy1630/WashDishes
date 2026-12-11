@@ -1,4 +1,3 @@
-"""One receipt and schedule per systemd job, with analysis-only maintenance stops."""
 from __future__ import annotations
 
 import json
@@ -84,7 +83,6 @@ def paused_analysis(root, job):
 
 
 def interrupted(root, job):
-    """systemd ExecStopPost covers timeouts and signals that bypass Python cleanup."""
     marker = _resume_marker(root, job)
     if marker.exists():
         _change_analysis('start')

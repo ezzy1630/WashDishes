@@ -87,7 +87,6 @@ def test_range_head_suffix_and_unsatisfiable(recordings):
 
 def test_all_retained_footage_without_dish_or_week_visibility(recordings):
     client, _, end, _ = recordings
-    # No dishes exist. Any authenticated housemate can navigate all retained segments.
     index = client.get('/house/api/footage').json()
     assert index['ranges'] == [{'start': end - 10, 'end': end + 20}]
     first = client.get('/house/api/footage/chunk', params={'at': end - 2}).json()
@@ -128,7 +127,6 @@ def test_rescan_reads_only_new_and_open_recordings(recordings, monkeypatch):
     read = []
     lstat = Path.lstat
     monkeypatch.setattr(Path, 'lstat', lambda self: read.append(self.name) or lstat(self))
-    # Writes to the newest file must still be seen; older ones are finished.
     newest = buffer / known[-1]
     newest.write_bytes(b'recorded-video-grown')
     added = buffer / '1793747900984577979-000004.ts'
@@ -185,7 +183,6 @@ def test_aborted_transfer_releases_shared_file_pin(tmp_path):
 
 
 def test_full_api_gate_never_refuses_footage():
-    """Ten viewers preparing clips must not be turned away by the page-read gate."""
     from wash_dishes.house import HouseBoundary
 
     async def app(scope, receive, send):

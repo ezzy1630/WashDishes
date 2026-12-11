@@ -45,11 +45,9 @@ def test_follows_a_confirmed_nudge_and_reports_a_large_move(tmp_path):
 def test_people_in_view_and_an_unreadable_view_never_move_or_pause_the_zones(tmp_path):
     view = ViewAlignment(tmp_path / "ref.npy")
     view.set_reference(scene())
-    # Someone standing still in front of the camera reads as a steady shift; it is not measured.
     for n in range(10):
         assert view.observe(scene(dx=25, dy=10), now=2 * n, people=1) is None
     assert view.offset == (0.0, 0.0) and view.settled
-    # Lights off: nothing readable for a long time. Tracking carries on, then re-anchors in place.
     blank = cv2.imencode(".jpg", np.zeros((400, 720), np.uint8))[1].tobytes()
     for now in range(100, 100 + REANCHOR_SECONDS + 10, 2):
         view.observe(blank, now=now)
@@ -61,7 +59,6 @@ def test_people_in_view_and_an_unreadable_view_never_move_or_pause_the_zones(tmp
 def test_one_stray_reading_as_the_lights_go_out_does_not_pause_tracking(tmp_path):
     view = ViewAlignment(tmp_path / "ref.npy")
     view.set_reference(scene())
-    # The camera switching to infrared gives one readable but wrong frame, then nothing readable.
     view.observe(scene(dx=25, dy=10), now=0)
     assert not view.settled
     blank = cv2.imencode(".jpg", np.zeros((400, 720), np.uint8))[1].tobytes()
@@ -70,7 +67,7 @@ def test_one_stray_reading_as_the_lights_go_out_does_not_pause_tracking(tmp_path
 
 def test_keeps_its_place_after_dark_when_the_daytime_reference_stops_matching(tmp_path):
     day = scene()
-    night = lambda dx=0, dy=0: scene(dx, dy, seed=7)  # noqa: E731 - same kitchen, different light
+    night = lambda dx=0, dy=0: scene(dx, dy, seed=7)  # noqa: E731
     dusk = cv2.imencode(".jpg", cv2.addWeighted(cv2.imdecode(np.frombuffer(day, np.uint8), 0), 0.5,
                                                 cv2.imdecode(np.frombuffer(night(), np.uint8), 0), 0.5, 0))[1].tobytes()
     view = ViewAlignment(tmp_path / "ref.npy")
@@ -79,12 +76,10 @@ def test_keeps_its_place_after_dark_when_the_daytime_reference_stops_matching(tm
         view.observe(dusk, now=2 * n)
     daytime_only = ViewAlignment(tmp_path / "day.npy")
     daytime_only.set_reference(day)
-    assert daytime_only.measure(night())[2] < 0.05  # the reference alone cannot read the night view
+    assert daytime_only.measure(night())[2] < 0.05
     for now in range(20, 400, 2):
         view.observe(night(), now=now)
     assert view.state == "aligned" and view.settled and view.reanchors == 0
-    # A restart at night picks up where it was. A shift only the anchor can read never moves the
-    # zones: that is how spurious anchor readings walked them 12% off on 2026-10-14.
     view = ViewAlignment(tmp_path / "ref.npy")
     assert view.settled
     assert not any(view.observe(night(12, -8), now=2 * n) for n in range(3 * STABLE_READINGS))
@@ -104,8 +99,6 @@ def test_a_wrong_saved_offset_is_corrected_by_the_reference(tmp_path):
 
 
 def test_a_re_aimed_camera_stops_counting_on_the_zones_and_a_restart_does_not_forget(tmp_path):
-    # 2026-11-22: the camera was pointed elsewhere. The reference could not read the new view, so
-    # every reading looked like the lights changing and the zones stayed on the window for six days.
     view = ViewAlignment(tmp_path / "ref.npy")
     view.set_reference(scene())
     elsewhere = scene(seed=11)
@@ -118,7 +111,6 @@ def test_a_re_aimed_camera_stops_counting_on_the_zones_and_a_restart_does_not_fo
         restarted.observe(elsewhere, now=now)
     assert restarted.state == "moved" and restarted.unmatched and not restarted.settled
     assert restarted.status()["unmatched"]
-    # Put back where the zones were drawn: one clear reading at the offset in use resumes tracking.
     restarted.observe(scene(), now=UNMATCHED_SECONDS + 1500)
     assert restarted.state == "aligned" and not restarted.unmatched and restarted.settled
 

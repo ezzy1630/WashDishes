@@ -90,7 +90,6 @@ def test_nearby_person_does_not_block_the_two_hour_photo(store, media):
                                   quiet_at=departure,quiet_jpeg=jpeg('green'),settled_since=departure-timedelta(seconds=30))}
     inventory.evidence = {'pan':{'continued_handling':{'at':departure-timedelta(minutes=1),'frame':jpeg('blue'),
                          'box':[.25,.4,.3,.5],'dishes':[{'kind':'pan','box':box}]}}}
-    # Legacy nearby-person metadata cannot be mistaken for a new use of the pan.
     inventory._record_seen(item,jpeg('yellow'),start+timedelta(hours=2))
     updated = store.obligation(record['id'])
     assert parse_stamp(updated['followup_at']) == start+timedelta(hours=2)

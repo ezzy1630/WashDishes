@@ -30,7 +30,6 @@ def test_new_activity_retries_an_unsuccessful_search_and_keeps_clock_and_identit
     media.activity.save(area,'camera',{'frame':jpeg((40,50,60)),'before':jpeg((10,20,30)),
         'before_at':at-timedelta(seconds=12),'at':at-timedelta(seconds=5),'box':[.2,.2,.4,.6],'track':7,
         'dishes':[{'kind':'pan','score':.9,'box':item['box']}]})
-    # Simulate the bounded retry interval without waiting in the test.
     version, _ = recovery.attempts[item['id']]
     recovery.attempts[item['id']] = (version, float('-inf'))
     assert recovery.refresh() == 1

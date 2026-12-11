@@ -41,8 +41,6 @@ SEGMENT = re.compile(r'[0-9]{10,20}-[0-9]{6,10}\.ts\Z')
 
 
 def listing(root: Path) -> set[str]:
-    """Segment names, from a child process because os.listdir gives up the GIL
-    per entry: 15,000 names took 10 s beside one busy thread, and 0.008 s idle."""
     with subprocess.Popen(['ls', '-f', str(root)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         try:
             output, _ = process.communicate(timeout=5)
@@ -70,7 +68,6 @@ class Playback(FileResponse):
         self.release = release
 
     async def __call__(self, scope, receive, send):
-        # Pin the shared file through byte ranges, HEAD, 416 and disconnects.
         try:
             await super().__call__(scope, receive, send)
         finally:
@@ -107,9 +104,6 @@ class Footage:
                 return self.segments
             root = self.house.media.buffer.resolve()
             names = listing(root)
-            # Each stat gives up the GIL, so a busy worker thread stretches a
-            # full scan from 0.3 s to seconds while viewers wait on this lock.
-            # Finished segments never change: read only new or possibly open files.
             known = self.known
             for name in known.keys() - names:
                 del known[name]
@@ -129,8 +123,6 @@ class Footage:
                     known[name] = Segment(path, stat.st_mtime, stat.st_size, stat.st_mtime_ns)
             found = list(known.values())
             found.sort(key=lambda s: (s.end, s.path.name))
-            # The newest can still be open even if no packets arrived recently.
-            # A grace period also avoids the writer's last flush/rotation race.
             self.segments = [s for s in found[:-1] if s.end < time.time() - 15]
             self.by_id = {s.id: s for s in self.segments}
             self.scanned = time.monotonic()
@@ -175,7 +167,6 @@ class Footage:
                     time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start)),
                     time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(end)))).fetchall()
         moments = [{'at': parse_stamp(r['created_at']).timestamp(), 'kind': 'dish', 'label': 'Dish first seen'} for r in rows]
-        # A transfer marker carries only observations in its retained playback clip.
         transfers = store.root / 'transfer-reviews'
         if transfers.is_dir() and not transfers.is_symlink():
             with store.lock:
@@ -212,9 +203,6 @@ class Footage:
                     continue
         journal = store.root / 'journal.db'
         if journal.is_file():
-            # An indexed one-frame sample per 30 seconds bounds work on the
-            # camera's journal. These are presence hints, never a complete visit
-            # ledger or attribution. Open a separate read-only connection.
             try:
                 conn = sqlite3.connect(journal.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.1)
                 try:
@@ -290,9 +278,6 @@ class Footage:
             raise HTTPException(403, 'This footage link expired or is invalid. Open the recording again.')
         self.member(uid)
         s = self.source(chunk)
-        # No viewer-count admission. Same-source requests share one preparation;
-        # distinct chunks remux independently at nice 15. Retention is checked
-        # before consulting the temporary cache, including on every range read.
         with self.cache_lock:
             self.prune()
             entry = self.cache.get(chunk)
@@ -330,7 +315,6 @@ class Footage:
             raise
 
     def prune(self):
-        # Called under cache_lock. Active responses pin their temporary files.
         idle = sorted(((key, e) for key, e in self.cache.items() if not e.viewers), key=lambda p: p[1].used)
         size = sum(sum(p.stat().st_size for p in Path(e.directory.name).glob('*.mp4')) for e in self.cache.values())
         for key, entry in idle:

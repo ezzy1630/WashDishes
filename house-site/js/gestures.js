@@ -14,8 +14,6 @@ export function tick() {
     if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate(10);
     return;
   }
-  // Safari versions that honor a label click can use the native switch taptic.
-  // Newer WebKit requires a trusted click. Keep the switch outside hit testing.
   const label = document.getElementById("haptic-label");
   const input = document.getElementById("haptic-switch");
   if (label instanceof HTMLLabelElement && input instanceof HTMLInputElement && "switch" in input) {
@@ -248,7 +246,6 @@ export function attachGestures(root, app) {
     if (gesture.mode === "bar") {
       const bar = gesture.surface.tabbar;
       const bounds = bar.getBoundingClientRect();
-      // Select while the drag highlight still marks the tab, so the pill doesn't slide there again.
       if (eligible && touch && touch.clientY > bounds.top - 36 && touch.clientY < bounds.bottom + 36)
         app.selectTab(gesture.next);
       bar.classList.remove("tabbar-dragging");
@@ -269,7 +266,6 @@ export function attachGestures(root, app) {
         : canSwitch ? () => app.selectTab(next, true) : undefined;
       void snap(gesture, direction, eligible && travel ? action : undefined);
     }
-    // Let a normal tap dispatch its click before replaying a deferred redraw.
     setTimeout(app.idle, 0);
   }
 
@@ -302,7 +298,6 @@ export function attachGestures(root, app) {
       }, 450);
   }, { passive: true });
 
-  // Pointer moves can arrive before the browser reports a touchmove.
   document.addEventListener("pointermove", (event) => {
     if (event.pointerType !== "touch" || !drag?.timer ||
         Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < slop) return;
@@ -368,7 +363,6 @@ export function attachGestures(root, app) {
     if (drag && event.target instanceof Element && event.target.closest(dishRow))
       event.preventDefault();
   });
-  // A released hold must not also activate the row or a newly revealed button.
   document.addEventListener("click", (event) => {
     if (handled && event.detail && performance.now() < handled.until &&
         Math.hypot(event.clientX - handled.x, event.clientY - handled.y) < 24) {

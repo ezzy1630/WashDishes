@@ -1,4 +1,3 @@
-// The weekly result and review use the same visit contract as the house site.
 import { api, busy, field, fill, h, toast } from './core.js';
 import { nameChips, guessSentence } from './name-chips.js';
 import { time } from './photo-ui.js';
@@ -141,8 +140,6 @@ export function leaguePanel({ onChanged = () => {} } = {}) {
       h('a', { class: 'visit-record link', href: `#/incident/${visit.dish_ids[0]}` }, 'Photos & record'));
   }
 
-  // Advance immediately; each tap remains cancellable for five seconds. Keep saving entries
-  // excluded until a fresh server read acknowledges them, even with several quick answers.
   function answer(visit, action, body, label) {
     if (pending.has(visit.id)) return;
     errorBox.textContent = '';

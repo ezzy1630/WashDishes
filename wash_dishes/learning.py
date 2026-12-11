@@ -1,8 +1,3 @@
-"""Auditable human teaching, independent consensus and bounded active review.
-
-Labels never change league points. Model workers consume truth(), never raw answers.
-Question geometry and interested parties are captured by the server, not the client.
-"""
 from __future__ import annotations
 
 import json
@@ -72,7 +67,6 @@ def add_question(store, *, source, task, evidence_id, obligation_id=None, box=No
 
 
 def interested(store, q):
-    """Recheck current owners as well as the immutable question-time stake."""
     ids = set(json.loads(q['interested']))
     for oid in (q['obligation_id'], q['other_obligation_id']):
         if oid:
@@ -90,7 +84,6 @@ def question(store, qid):
 
 def _verdict(store, q):
     rows = [dict(r) for r in store.conn.execute('SELECT * FROM learning_labels WHERE question_id=? AND undone_at IS NULL ORDER BY id', (q['id'],)) if r['answer'] != 'unsure']
-    # An operator explicitly adjudicates a conflict. Undo restores all resident evidence.
     operators = [r for r in rows if r['actor_id'] is None]
     if operators:
         return {'state': 'trusted', 'label': operators[-1]}
@@ -111,7 +104,6 @@ def _verdict(store, q):
     stakes = interested(store, q)
     independent = {r['actor_id'] for r in rows if r['actor_id'] not in stakes}
     self_id = q['task'] == 'identity' and rows[0]['answer'] == 'me'
-    # A self claim identifies a crop, never ownership, dish presence, or points.
     trusted = self_id or len(independent) >= 2
     return {'state': 'trusted' if trusted else 'pending', 'label': rows[0] if trusted else None}
 
@@ -146,7 +138,6 @@ def clean_answer(task, answer, value, actor_id):
         x, y, w, h = box
         if min(x, y) < 0 or min(w, h) < .005 or x + w > 1.00001 or y + h > 1.00001:
             raise ValueError('Keep the whole box inside the picture.')
-        # Coarse grid permits two independent drags to agree without treating nearby dishes as exact matches.
         normalized = [round(v / .025) * .025 for v in box]
         normalized[2] = min(max(.025, normalized[2]), 1 - normalized[0])
         normalized[3] = min(max(.025, normalized[3]), 1 - normalized[1])
@@ -202,7 +193,6 @@ def truth(store):
 
 
 def seed(store):
-    """Cheap retained-evidence queue. No image inference in API reads."""
     rows = store.conn.execute('''SELECT o.id,o.box,o.suggested_resident_id,e.id eid,s.score,
         (SELECT count(*) FROM dish_samples d WHERE d.obligation_id=o.id) recurrence
         FROM obligations o JOIN evidence e ON e.id=(SELECT id FROM evidence WHERE obligation_id=o.id
@@ -235,7 +225,6 @@ def seed(store):
             add_question(store, source=f"evidence:{row['eid']}:{task}", task=task, evidence_id=row['eid'],
                          obligation_id=row['id'], box=box if task != 'missed' else None,
                          priority=priority + (task == 'present'), reason=reason)
-    # Pair repeated overlapping spots for continuity teaching, without merging inventory.
     from .vision import box_iou
     for i, first in enumerate(rows[:30]):
         if not first['box']:
@@ -247,7 +236,6 @@ def seed(store):
                              obligation_id=first['id'], other_obligation_id=second['id'], priority=2,
                              reason='These recurring outlines overlap')
                 break
-    # Only anchored person samples, never a whole visit/filmstrip called a person crop.
     for row in store.conn.execute('''SELECT DISTINCT s.obligation_id,e.id FROM person_samples s JOIN evidence e ON e.id=s.evidence_id
         WHERE e.kind='snapshot' AND (e.label LIKE 'Person%' OR json_extract(e.capture,'$.identity_source') IN ('arrival_visit','putdown')) AND e.expired=0 AND e.expires_at>? LIMIT 40''', (stamp(),)):
         add_question(store, source=f"identity:{row['id']}", task='identity', evidence_id=row['id'], obligation_id=row['obligation_id'], priority=2, reason='A person crop needs a name')
@@ -325,11 +313,6 @@ def progress(store, actor_id):
 
 
 def split(rows):
-    """Whole UTC days, one in five permanently reserved; later than ALL training rows.
-
-    A 24-hour gap keeps adjacent captures out. Reserved days never train in a later run.
-    Frames belonging to the same obligation share the earliest capture's day.
-    """
     groups = {}
     for r in rows:
         key = r['obligation_id'] or r['evidence_id']
@@ -347,11 +330,6 @@ def split(rows):
 
 
 def capture_action(store, oid, action, body, actor):
-    """Additive seam for names/disputes/verdicts. Caller owns the review transaction.
-
-    The identity/junk lanes keep their operational decisions. This ledger never treats
-    a single resident's attribution or exculpation as independent training truth.
-    """
     evidence = store.conn.execute("SELECT * FROM evidence WHERE obligation_id=? AND kind='snapshot' AND coalesce(json_extract(capture,'$.identity_source'),'')='' AND label NOT LIKE 'Person%' AND label!='Who put it down (from footage)' ORDER BY created_at DESC LIMIT 1", (oid,)).fetchone()
     if not evidence and action not in ('name', 'dispute', 'settle'):
         return
@@ -361,7 +339,6 @@ def capture_action(store, oid, action, body, actor):
         person = body.get('resident_id') or item.get('resident_id') or item.get('original_resident_id')
         if person is None:
             return
-        # Keep sighting naming separate from ownership: requires the anchored crop.
         source = store.conn.execute("SELECT e.* FROM evidence e JOIN person_samples s ON s.evidence_id=e.id WHERE s.obligation_id=? AND s.cue='outfit' AND e.kind='snapshot' ORDER BY e.created_at DESC LIMIT 1", (oid,)).fetchone()
         if not source:
             return
@@ -374,11 +351,9 @@ def capture_action(store, oid, action, body, actor):
     qid = add_question(store, source=f"evidence:{evidence['id']}:{task}", task=task, evidence_id=evidence['id'],
                        obligation_id=oid, box=item.get('box') if task == 'present' else None,
                        priority=8, reason='A housemate’s correction needs an independent check')
-    # These are unsolicited audit labels, so interested parties may submit but never confirm themselves.
     payload = clean_answer(task, response, value, actor_id)
     store.conn.execute("UPDATE learning_labels SET undone_at=? WHERE question_id=? AND actor_id IS ? AND undone_at IS NULL", (stamp(), qid, actor_id))
     store.conn.execute('INSERT INTO learning_labels(question_id,actor_id,answer,value,source,created_at) VALUES(?,?,?,?,?,?)',
                        (qid, actor_id, response, json.dumps(payload, sort_keys=True), f'house:{action}', stamp()))
     if action == 'dispute':
-        # Any open ownership dispute excludes the associated identity labels from export.
         store.conn.execute("UPDATE learning_labels SET undone_at=? WHERE question_id=? AND source='house:name' AND undone_at IS NULL", (stamp(), qid))

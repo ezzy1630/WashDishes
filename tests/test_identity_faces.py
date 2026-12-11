@@ -11,7 +11,6 @@ def test_face_quality_rejects_the_hand_dark_and_outside_person_failure_shapes(tm
     engine = LocalVision(tmp_path)
     engine._cv, engine._np = cv, np
     head = np.random.default_rng(1).integers(50, 220, (120, 120, 3), dtype=np.uint8)
-    # x,y,w,h; eyes, nose, mouth corners; score. All geometry in the anchored head crop.
     face = np.array([20, 15, 70, 90, 38, 45, 72, 45, 55, 64, 40, 85, 70, 85, .98], dtype=float)
     assert engine._usable_sighting_face(head, face)
     hand = face.copy()

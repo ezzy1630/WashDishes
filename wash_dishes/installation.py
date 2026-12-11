@@ -1,4 +1,3 @@
-"""Record the installed inputs and restore a private, disconnected copy."""
 from __future__ import annotations
 
 import hashlib
@@ -131,7 +130,6 @@ def _copy_private_tree(source, destination):
 
 
 def restore_copy(source: Path, destination: Path, *, repo: Path = TREE_ROOT):
-    """Restore an existing, privately staged backup to a new isolated data base."""
     source, destination = source.resolve(), destination.resolve()
     if destination.exists() or destination.is_relative_to(source):
         raise ValueError('Restore to a new directory outside the source backup.')

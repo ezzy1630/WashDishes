@@ -28,7 +28,6 @@ from wash_dishes.config import Config  # noqa: E402
 
 
 class ReplayCamera(Camera):
-    """Publishes looping footage into the local go2rtc relay, then runs the normal camera pipeline."""
 
     def __init__(self, *args, footage: list[Path], **kwargs):
         super().__init__(*args, **kwargs)

@@ -1,4 +1,3 @@
-"""Current cleanup queue and resident reports, separate from scoring and inventory."""
 from __future__ import annotations
 
 import json
@@ -20,7 +19,6 @@ def report_refuted(reported_at: datetime | None, last_seen_at: datetime) -> bool
 
 
 def empty_spot_at(row, *, sink):
-    """Only settled pickup observations establish an empty spot. A miss or gap cannot."""
     if sink or row['latest_movement'] != 'dish_picked_up':
         return None
     movement = json.loads(row['movement_data'] or '{}')
@@ -44,8 +42,6 @@ def activity_receipt(root, oid, sightings):
         packet = json.loads(paths[0].read_bytes())
         first, _ = sightings
         frames = packet['frames']
-        # Handling is traced from the original sighting. A newer verified
-        # deadline photo at the same spot can replace the previous later panel.
         if (packet['first'] == first['id'] and len(frames) == 2
                 and 0 < frames[0]['at'] < frames[1]['at'] <= parse_stamp(first['at']).timestamp()
                 and all(evidence_claims.valid_camera_box(f[k]) for f in frames for k in ('box','person_box'))):
@@ -56,7 +52,6 @@ def activity_receipt(root, oid, sightings):
 
 
 def sightings(connection, ids, now):
-    """Pair actual observations at the same spot. The pair makes no claim about use or washing."""
     if not ids:
         return {}
     rows = connection.execute("""
@@ -139,8 +134,6 @@ def items(store, now, oid=None):
             status = 'reported_washed'
         elif (oid is None and not sink and not context and not refuted and last_seen < now - EMPTY_FOR
               and row['latest_movement'] in ('dish_picked_up', 'dish_not_seen', 'dish_continuity_uncertain')):
-            # The camera lost this dish over an hour ago without seeing its spot empty. Keep it off
-            # Left out (it still counts for points) rather than listing it forever as unconfirmed.
             continue
         elif (active and (not context or context['role'] in ('dirty', 'sink'))
               or clear_at and clear_at > now or oid is not None and row['last_seen_at'] and row['last_seen_at'] >= recent):
@@ -168,7 +161,6 @@ def items(store, now, oid=None):
         result.append(item)
     aliases = house_visits.duplicate_map(store, house_visits.catalog(store, [item['id'] for item in result]))
     result = [item for item in result if item['id'] not in aliases]
-    # A transferred or out-of-view dish uses its actual movement receipt instead.
     pairs = sightings(store.conn, [r['id'] for r in result if r['id'] in stationary], now)
     for item in result:
         if item['id'] in pairs:
@@ -181,7 +173,6 @@ def items(store, now, oid=None):
 
 
 def outcomes(store, now):
-    """Completed observations in the past 30 days. Each dish contributes once per measure."""
     since = stamp(now - timedelta(days=30))
     measures = {'reported_washed': [], 'verified_removed': [], 'disputes_settled': []}
     for row in store.conn.execute("""

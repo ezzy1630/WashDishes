@@ -1,4 +1,3 @@
-"""Persistent arrival naming units, canonical physical dishes, and audit-only aliases."""
 from __future__ import annotations
 
 import json
@@ -38,11 +37,6 @@ def _metadata(capture, filmstrip=None) -> dict | None:
 
 
 def catalog(store, ids: list[int] | None = None) -> list[dict]:
-    """Read complete membership in batches, restricted to the requested week's dishes.
-
-    Persistent membership wins over legacy/superseded strips even if media expired.
-    Include every member of a matching visit so incomplete visits remain unwritable.
-    """
     if ids == []:
         return []
     params = [json.dumps(ids)] if ids is not None else []
@@ -74,11 +68,6 @@ def catalog(store, ids: list[int] | None = None) -> list[dict]:
 
 
 def identity_capture(store, group: dict) -> dict | None:
-    """Return only the unambiguous arrival anchor saved by the filmstrip worker.
-
-    Old strips with no anchor cannot teach from a later camera sample. Recheck the
-    persisted window/depicted boxes at review time, including expired strip media.
-    """
     from .store import parse_stamp
     from .vision import box_iou
 
@@ -105,7 +94,6 @@ def identity_capture(store, group: dict) -> dict | None:
 def duplicate_map(store, visits=None) -> dict[int, int]:
     aliases = {oid: target for group in (catalog(store) if visits is None else visits)
                for oid, target in group['duplicate_of'].items()}
-    # A human's explicit same-dish answer wins over geometric legacy grouping.
     aliases.update({r['obligation_id']: r['of_id'] for r in store.conn.execute(
         "SELECT obligation_id,of_id FROM house_verdicts WHERE verdict='duplicate' AND of_id IS NOT NULL")})
     aliases.update({r['obligation_id']: r['of_id'] for r in store.conn.execute(
@@ -124,7 +112,6 @@ def duplicate_map(store, visits=None) -> dict[int, int]:
 def groups(dishes: list[dict], evidence: list[dict], *, visits=None, duplicates=None) -> list[dict]:
     ids = {d['id'] for d in dishes}
     duplicates = duplicates or {}
-    # JSON snapshots stringify integer keys.
     duplicates = {int(k): v for k, v in duplicates.items()}
     assigned, result = set(), []
     sources = visits if visits is not None else [g for e in reversed(evidence) if (g := metadata(e))]

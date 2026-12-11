@@ -64,7 +64,7 @@ export function icon(name) {
   }
   return svg;
 }
-/** Filled tab bar symbols, drawn on a 28-point grid like SF Symbols. @typedef {'dishes'|'league'|'camera'|'me'} TabGlyph */
+/** @typedef {'dishes'|'league'|'camera'|'me'} TabGlyph */
 /** @param {TabGlyph} name */
 export function tabGlyph(name) {
   /** @type {Record<TabGlyph,string>} */
@@ -83,17 +83,16 @@ export function tabGlyph(name) {
   svg.append(p);
   return svg;
 }
-/** A monogram like Contacts draws when there is no photo. @param {string} name @param {string} [className] */
+/** @param {string} name @param {string} [className] */
 export function avatar(name, className = "") {
   const letters = name.trim().split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
   return h("span", { class: `avatar ${className}`, "aria-hidden": "true" }, letters);
 }
 /**
- * The iOS segmented control: one choice of a few, as a radio group.
  * @param {string} label @param {{value:string,label:string}[]} options @param {string} value @param {(value:string)=>void} change
  */
 export function segmented(label, options, value, change) {
-  /** The page redraws on a change, so focus follows the new choice into the new control. @param {string} next */
+  /** @param {string} next */
   const pick = (next, keepFocus = false) => {
     if (next === value) return;
     change(next);
@@ -151,7 +150,6 @@ export function announce(text) {
 /** @param {string} value @param {string} timezone @param {boolean} [time] */
 export function date(value, timezone, time = false) {
   if (!value || !Number.isFinite(Date.parse(value))) return "Time unavailable";
-  // Calendar dates are formatted at UTC noon, independent of the viewer's zone.
   const calendar = /^\d{4}-\d{2}-\d{2}$/.test(value);
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
@@ -309,7 +307,6 @@ function zoomPhoto(src, label) {
     if (returnTo instanceof HTMLElement) returnTo.focus();
   };
   dialog.showModal();
-  // Open fitted to the screen; zooming in is the user's choice.
   resize(viewport.clientWidth, 0);
 }
 
@@ -363,7 +360,7 @@ export function row({ label, detail, value, leading, tile, tone, href, run, chev
     ? h("a", { class: cls, href, onclick: run }, ...body)
     : h("button", { type: "button", class: cls, onclick: run }, ...body);
 }
-/** An inset grouped section: optional header, the rows, optional footer. @param {string} title @param {Child|Child[]} rows @param {string} [footer] */
+/** @param {string} title @param {Child|Child[]} rows @param {string} [footer] */
 export function group(title, rows, footer = "") {
   return h(
     "section",
@@ -380,7 +377,7 @@ let afterSheet = null;
 // late event belongs to the old sheet and must not tear down the new one.
 let closing = false,
   replaced = false;
-/** Finishes a sheet that is sliding away, so a new sheet can take its place at once. @type {(()=>void)|null} */
+/** @type {(()=>void)|null} */
 let sinking = null;
 /**
  * A bottom sheet on the shared native dialog: Escape, focus trapping and the top
@@ -423,7 +420,6 @@ export function openSheet(title, content, options = {}) {
   dialog.onclick = (event) => {
     if (event.target === dialog) closeSheet();
   };
-  // Escape slides the sheet away like every other dismissal.
   dialog.oncancel = (event) => {
     event.preventDefault();
     closeSheet();
@@ -446,7 +442,6 @@ export function closeSheet() {
     shut();
     return;
   }
-  // Slide down from wherever the sheet is, including mid-drag, then close.
   dialog.classList.add("sheet-closing");
   const finish = () => {
     if (sinking !== finish) return;
@@ -490,7 +485,7 @@ function dragToDismiss(handle, panel) {
 
 /** @type {ReturnType<typeof setTimeout>|null} */
 let noticeTimer = null;
-/** A short visible confirmation; screen readers hear the same words. @param {string} text */
+/** @param {string} text */
 export function notify(text) {
   announce(text);
   const host = document.getElementById("notice");
@@ -508,7 +503,7 @@ export function notify(text) {
   }, 3500);
 }
 
-/** Today / Yesterday / weekday for this week; a date beyond that. @param {string} value @param {string} timezone */
+/** @param {string} value @param {string} timezone */
 export function when(value, timezone) {
   if (!value || !Number.isFinite(Date.parse(value))) return "Time unknown";
   const stamp = new Date(value);

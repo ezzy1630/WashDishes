@@ -27,7 +27,6 @@ def run(root, *, apply=False, after_id=0, limit=3, max_seconds=90, now=None):
         raise ValueError('Use limit 1–100, nonnegative after-id, and a 45–120 second budget.')
     root = Path(root).resolve()
     now = now or utcnow()
-    # Dry runs never prepare a Store or change SQLite pragmas/schema.
     with sqlite3.connect((root/'history.db').as_uri()+'?mode=ro', uri=True) as conn:
         saved = conn.execute("SELECT value FROM settings WHERE key='buffer_hours'").fetchone()
         retained = timedelta(hours=json.loads(saved[0]) if saved else DEFAULT_SETTINGS['buffer_hours'])

@@ -1,8 +1,3 @@
-"""Local go2rtc relay: one camera connection, credentials kept out of process arguments.
-
-go2rtc holds the Tapo login in a private config file and re-serves the stream on loopback,
-both as RTSP for the recorder and as fragmented MP4 for smooth video in the dashboard.
-"""
 from __future__ import annotations
 
 import json
@@ -35,7 +30,6 @@ class Relay:
 
     @staticmethod
     def reachable() -> bool:
-        """Whether some go2rtc (possibly another process's) answers on the loopback API."""
         try:
             with urlopen(f"http://127.0.0.1:{API_PORT}/api", timeout=1):
                 return True
@@ -43,7 +37,6 @@ class Relay:
             return False
 
     def ensure(self, streams: dict[str, str]) -> bool:
-        """Start or restart go2rtc for these sources; an empty source accepts a local RTSP publisher."""
         fingerprint = json.dumps(streams, sort_keys=True)
         if self.running() and fingerprint == self.fingerprint:
             return True

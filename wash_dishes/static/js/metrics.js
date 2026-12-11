@@ -1,5 +1,3 @@
-// Statistics derived from incident history. Only confirmed owners count toward a person;
-// disputed and dismissed incidents and backlog items without a timer are left out.
 import { state, now, startOfDay, dishCount, activeResidents, isOpen, person, quantile } from "./core.js";
 
 export const RANGES = { "7d": "Week", "30d": "Month" };
@@ -18,7 +16,6 @@ export function kitchenNow(snapshot, obligations = []) {
     unresolved: open.filter(o => !ids.has(o.id)).length };
 }
 
-// History plus anything open that the history request hasn't returned yet, newest first.
 export function allIncidents() {
   const list = [...(state.history || [])];
   for (const o of state.data?.obligations || []) { const i = list.findIndex(x => x.id === o.id); if (i >= 0) list[i] = o; else list.push(o); }
@@ -61,9 +58,6 @@ export function accountability(range = "7d") {
   return { rows, unknown, total };
 }
 
-// Who's leaving dishes: each person's confirmed dishes, and apart from them the camera's guesses,
-// which never count until someone confirms them. Taken away in time, dismissed and disputed
-// dishes are no one's fault and are left out.
 export const leftOut = o => !["dismissed", "cleared", "disputed"].includes(o.status);
 export const wentLate = o => Boolean(o.overdue_verified);
 export function ledger(range = "7d") {

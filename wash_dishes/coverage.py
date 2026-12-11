@@ -1,4 +1,3 @@
-"""Coverage of recording and new dish observations, shared by both web listeners."""
 from __future__ import annotations
 
 import json

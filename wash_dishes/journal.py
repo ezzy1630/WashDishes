@@ -1,9 +1,3 @@
-"""Bounded detector history, separate from the household's transactional database.
-
-Only detections are retained, never pictures or face features. A crash can lose the
-pending five seconds; committed batches remain atomic. Empty frames matter too:
-without them an absent dish and a stopped camera would look identical.
-"""
 from __future__ import annotations
 
 import json
@@ -39,12 +33,9 @@ class Journal:
         self.closed = False
 
     def record(self, at: float, detections: Iterable[dict]) -> bool:
-        """Queue one analyzed frame. No upsampling; duplicate/over-rate calls are skipped."""
         if not math.isfinite(at):
             raise ValueError("Frame time must be finite.")
         with self.lock:
-            # Disk-full/locked failures must not turn an optional history into an
-            # unbounded RAM queue. Preserve the failed batch and let the caller retry.
             if len(self.pending) >= self.batch_size:
                 self.flush()
             if self.last_at is not None and abs(at - self.last_at) < 1 / self.max_fps - 1e-6:
@@ -56,7 +47,6 @@ class Journal:
             return True
 
     def save_replay(self, frames: list[tuple[float, list[dict]]]) -> None:
-        """Commit a verified recording window without rewriting live observations."""
         with self.lock, self.conn:
             self.conn.executemany("INSERT OR IGNORE INTO replayed_frames VALUES(?,?)",
                                   ((at, _encode(detections, tracked=False)) for at, detections in frames))
@@ -70,7 +60,6 @@ class Journal:
             self.last_flush = time.monotonic()
 
     def prune(self, now: float, buffer_hours: float) -> int:
-        """Call from the existing minute-scale cleanup loop; pages are reused."""
         if not math.isfinite(now) or not math.isfinite(buffer_hours) or buffer_hours <= 0:
             raise ValueError("Retention needs a finite time and positive buffer hours.")
         with self.lock:
@@ -82,7 +71,6 @@ class Journal:
 
     def frames(self, t0: float, t1: float, *, include_replay: bool = False,
                latest_gap: float | None = None) -> Iterator[dict]:
-        """Stream an ordered snapshot without holding the writer's lock during a search."""
         self.flush()
         connection = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=2)
         try:
@@ -93,8 +81,6 @@ class Journal:
             query = f"{live} UNION ALL {replay}" if include_replay else live
             params = {"start": t0, "end": t1}
             if latest_gap is not None:
-                # The arrival state resets at a gap. Include the observation
-                # before it so a still-present item reports the gap as unknown.
                 boundary = connection.execute(f"""SELECT at FROM (
                     SELECT at, lag(at) OVER (ORDER BY at DESC) AS later FROM ({query})
                     ) WHERE later-at > :gap ORDER BY at DESC LIMIT 1""",

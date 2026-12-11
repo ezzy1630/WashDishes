@@ -1,4 +1,3 @@
-"""Read recorder segments using an explicit capture-time index."""
 from __future__ import annotations
 
 import csv
@@ -27,7 +26,6 @@ class Segment:
 
 
 def indexed_segments(index: Path, footage: Path) -> list[Segment]:
-    """Use the archive index, including actual gaps and camera timestamps."""
     with index.open(newline="") as source:
         rows = csv.DictReader(source, delimiter="\t")
         segments = []
@@ -61,7 +59,6 @@ def gaps(segments: list[Segment], start: datetime, end: datetime) -> list[tuple[
 
 
 def decoded_frames(entry: Segment, fps: float, *, width: int | None = None):
-    """Sample source pictures at their recorded offsets, leaving stalls empty."""
     filters = source_frame_filter(fps)
     if width:
         filters += f",scale={width}:-2"

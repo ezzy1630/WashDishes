@@ -15,8 +15,8 @@ from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from wash_dishes import learning, learning_jobs  # noqa: E402
-from wash_dishes.store import Store, parse_stamp, stamp  # noqa: E402
+from wash_dishes import learning, learning_jobs
+from wash_dishes.store import Store, parse_stamp, stamp
 
 SCRATCH = Path('/Volumes/Neural/dishwatch-scratch/houseleague/learning')
 

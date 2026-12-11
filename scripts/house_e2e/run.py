@@ -59,7 +59,6 @@ def locate(option, candidates, message):
 
 
 def main():
-    # Keep imports from generating __pycache__ alongside the committed harness.
     sys.dont_write_bytecode = True
     import httpx
     import jwt
@@ -138,7 +137,6 @@ def main():
         site_url, auth_url, app_url = [f"https://127.0.0.1:{p}" for p in (site_port, auth_port, app_port)]
         tunnel_url = f'https://127.0.0.1:{tunnel_port}'
         auth = FakeAuth(auth_url, site_url)
-        # Every server is loopback-only, using the same throwaway certificate.
         auth_server = uvicorn.Server(uvicorn.Config(auth.app, host="127.0.0.1", port=auth_port, log_level="error",
                                                   ssl_certfile=tls["cert"], ssl_keyfile=tls["key"]))
         threads.append(threading.Thread(target=auth_server.run, daemon=True))
@@ -175,7 +173,6 @@ def main():
                "WASHDISHES_TIMEZONE": "America/Los_Angeles", "SUPABASE_URL": auth_url,
                "SUPABASE_SECRET_KEY": auth.admin_key, "SUPABASE_JWT_SECRET": "",
                "SUPABASE_ANON_KEY": auth.anon_key, "HOUSE_SITE_ORIGIN": site_url, "HOUSE_PUBLIC_ORIGIN": tunnel_url}
-        # Exclude inherited proxy settings; both harness and app only contact loopback.
         env = {k: v for k, v in env.items() if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
         if args.recorded:
             env["HOUSE_E2E_RECORDED"] = str(args.recorded.resolve())
@@ -259,9 +256,6 @@ def main():
                 require(driver.returncode == 0, f"{mode} browser failed: {stderr.strip()} (see {run / (mode + '.log')})")
                 report.setdefault("browser_steps", {})[mode] = json.loads((run / (mode + "-steps.json")).read_text())
             finally:
-                # Own the process group so even a driver timeout cannot orphan Chrome.
-                # A completed driver has already closed Chrome; its old group may
-                # contain a privileged macOS updater that is not ours to signal.
                 if driver.poll() is None:
                     try:
                         os.killpg(driver.pid, signal.SIGTERM)

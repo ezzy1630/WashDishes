@@ -1,5 +1,4 @@
 import { learningPanel } from "../learning.js";
-// Settings: the camera link, the areas it watches, the rules, detection and storage.
 import { fill, h, icon, api, state, emit, toast, field, form, bytes, busy, safeURL, head, ago, pct, activeResidents } from "../core.js";
 import { ROLE_COLORS, viewState } from "../live.js";
 
@@ -29,8 +28,6 @@ export function setupPage(main) {
     demo ? section("demo", "Demo", "Add a made-up event to see how the app reacts.", h("div", { class: "card-body" }, demoTools())) : null);
   fill(main, h("div", { class: "page" }, h("header", { class: "page-head" }, h("div", {}, h("h1", { id: "page-title", tabindex: "-1" }, "Settings"), h("p", {}, "The camera, what it watches, and the house rules."))), h("div", { class: "settings-grid" }, nav, content)));
 
-  // Async panels can move an intersecting section away without another section entering.
-  // Choose from current geometry on every notification, including leaving entries.
   const spy = new IntersectionObserver(() => {
     const anchor = window.innerHeight * .2;
     const sections = [...content.querySelectorAll(".setup-sec")];
@@ -182,7 +179,6 @@ export function setupPage(main) {
       h("button", { type: "button", class: "btn sm", onclick: e => busy(e.currentTarget, async () => { await api("/api/demo/scenario", { method: "POST", body: { scenario: k } }); toast("Added."); emit("changed"); }) }, icon("plus", 14), h("span", {}, label))));
   }
 
-  // ---- Area editor: rectangles over today's snapshot, shown where they sit after any camera shift.
   function areaEditor() {
     const settings = state.data?.settings || {};
     const [ox, oy] = state.data?.camera?.view?.offset || [0, 0];
@@ -252,7 +248,6 @@ export function setupPage(main) {
       busy(e.currentTarget, async () => { await api(`/api/areas/${encodeURIComponent(a.id)}/reference`, { method: "POST", body: {} }); refs.add(a.id); renderList(); toast(`Empty reference saved for ${a.name}.`); });
     };
     renderList(); draw(); loadSnap();
-    // Only /api/live reports which areas have an empty reference captured.
     api("/api/live").then(d => { for (const x of d.areas || []) if (x.reference) refs.add(x.id); if (listEl.isConnected) renderList(); }).catch(() => {});
     return h("div", { class: "card-body" },
       moved ? h("p", { class: "callout late" }, icon("alert", 15), h("span", {}, "The camera moved too far to follow and new incidents are paused. Put it back, or redraw the areas on this picture and save. This picture then becomes the reference.")) : null,

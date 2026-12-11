@@ -32,8 +32,6 @@ const state = {
   loading: false,
 };
 let answerError = "",
-  // A readable refusal (for example an account that isn't linked yet), which is
-  // a different thing from the kitchen computer being unreachable.
   problem = "",
   badge = 0,
   fingerprint = "",
@@ -43,7 +41,6 @@ let answerError = "",
 /** @type {Motion|null} */
 let motion = null;
 const stillMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-// What the tab bar last showed, so a change can animate from it.
 let tabShown = -1,
   badgeShown = 0;
 /** @type {{lens:HTMLElement,run:Animation}|null} */
@@ -101,7 +98,6 @@ const mockQuery = mock ? "?mock=1" : "";
 function href(path) {
   return path + (mock ? (path.includes("?") ? "&mock=1" : mockQuery) : "");
 }
-/** This screen's path, without the mock flag, so it compares with a parent path. */
 function here() {
   const query = new URLSearchParams(location.search);
   query.delete("mock");
@@ -127,7 +123,7 @@ function page() {
                 ? "dish"
                 : "now";
 }
-/** @param {Page} current @returns {{parent:string,label:string}|null} Pushed screens go back to their parent. */
+/** @param {Page} current @returns {{parent:string,label:string}|null} */
 function parentOf(current) {
   if (current === "help") return { parent: "/mine", label: "Me" };
   if (current === "dish") return { parent: "/", label: "Dishes" };
@@ -149,7 +145,7 @@ function parentOf(current) {
 const depth = () => Number(history.state?.depth) || 0;
 let lastDepth = depth();
 let swipedBack = false;
-/** @param {string} path @param {'push'|'pop'|'tab'} [direction] @param {boolean} [replace] Swap this entry instead of adding one. @param {boolean} [interactive] The gesture already moved the old page. */
+/** @param {string} path @param {'push'|'pop'|'tab'} [direction] @param {boolean} [replace] @param {boolean} [interactive] */
 function navigate(path, direction = "push", replace = false, interactive = false) {
   if (direction === "tab" && path !== here() && tabs.some((tab) => tab[2] === path)) tick();
   const fromFootage = page() === "footage";
@@ -182,7 +178,6 @@ function navigate(path, direction = "push", replace = false, interactive = false
 function goBack(interactive = false) {
   const parent = parentOf(page());
   if (!parent) return;
-  // Deep links replace themselves with their parent. A push from the parent can pop.
   if (depth() > 0 && history.state?.from === parent.parent) {
     swipedBack = interactive;
     history.back();
@@ -261,14 +256,13 @@ function clearSession() {
 }
 onSignedOut(clearSession);
 
-/** Tabs keep their place in the DOM across pages so nothing flashes on navigation. */
 const tabs = /** @type {const} */ ([
   ["now", "Dishes", "/", "dishes"],
   ["league", "League", "/league", "league"],
   ["footage", "Camera", "/footage", "camera"],
   ["mine", "Me", "/mine", "me"],
 ]);
-/** @param {number} index @param {boolean} [swiped] The page already moved with the finger. */
+/** @param {number} index @param {boolean} [swiped] */
 function selectTab(index, swiped = false) {
   const [key, , path] = tabs[index];
   if (key === page() && !parentOf(page()) && !state.selected) {
@@ -354,7 +348,7 @@ function paintTabs() {
   );
   animateTabs(active);
 }
-/** The selection pill slides to a newly chosen tab, its icon bounces, and a rising badge pops. @param {string} active */
+/** @param {string} active */
 function animateTabs(active) {
   if (!frame) return;
   const bar = frame.tabbar;
@@ -384,7 +378,6 @@ function animateTabs(active) {
     const done = () => {
       if (sliding?.run !== run) return;
       sliding = null;
-      // The tab takes its own pill back in the same frame the lens leaves.
       const current = /** @type {HTMLElement|null} */ (bar.querySelector('.tab[aria-current="page"]'));
       if (current) current.style.transition = "none";
       bar.classList.remove("tabbar-sliding");
@@ -431,7 +424,6 @@ function paintBar() {
     back.append(icon("back"));
     back.setAttribute("aria-label", parent.label);
   }
-  // The header monogram is also a shortcut to Me on phones.
   frame.me.replaceChildren(
     ...(state.me && !parent && current !== "mine"
       ? [h("a", {
@@ -443,7 +435,6 @@ function paintBar() {
       : []),
   );
 }
-/** Compact title fades in once the large title scrolls under the bar. */
 function watchTitle() {
   titleWatch?.disconnect();
   if (!frame) return;
@@ -481,7 +472,6 @@ function receiptNodes() {
       ),
     );
   const entries = [...answers.entries.values()];
-  // Quick answers stack in the same pill: the newest stays undoable, others show as a count.
   entries.slice(-2).forEach((entry) =>
     nodes.push(
       h(
@@ -538,8 +528,6 @@ function offlineBanner() {
 function transition(update) {
   const kind = motion;
   motion = null;
-  // Tab switches and the first real content after the loading shapes fade up.
-  // Background refreshes redraw in place, without motion.
   const enter =
     (kind === "tab" || Boolean(frame?.main.querySelector(":scope > .skeleton"))) &&
     !document.hidden &&
@@ -586,7 +574,6 @@ function shell(content) {
   const label = main.querySelector("h1")?.textContent;
   document.title = label ? `${label} · Highest House` : "Highest House";
 }
-/** Placeholder shapes keep the layout still while the first read arrives. */
 function skeleton() {
   return h(
     "div",
@@ -603,7 +590,6 @@ async function enter() {
   await refresh();
   focusHeading();
 }
-/** Signed photo links change on every read; they shouldn't cause a redraw by themselves. */
 function contentKey(/** @type {import("./types.js").Week} */ data) {
   return JSON.stringify(data, (key, value) =>
     key.endsWith("_url") ? Boolean(value) : value,
@@ -623,7 +609,6 @@ async function refresh() {
     const data = await getWeek(selected);
     const identity = data.me || state.me || await getMe();
     if (requestEpoch !== epoch || selected !== state.selected) return;
-    // Deadlines count down between loads, so a new minute on Dishes is a change too.
     const key = contentKey(data);
     const clock = clockKey(data);
     const counting = page() === "now" || page() === "dish";
@@ -635,7 +620,6 @@ async function refresh() {
       !state.me ||
       state.offline ||
       Boolean(problem) ||
-      // Photo links last 30 minutes, so a long-open page still gets fresh ones.
       Date.now() - renderedAt > 15 * 60000;
     fingerprint = key;
     lastClock = clock;
@@ -668,7 +652,6 @@ async function refresh() {
     }
   }
 }
-/** Never replace a note someone is typing or a sheet or photo they have open. */
 function busy() {
   return (
     gestures.active() ||
@@ -706,7 +689,6 @@ function render(force = false) {
     return;
   }
   if (state.me && page() === "footage") {
-    // Weekly background reads must not replace or interrupt the active video.
     if (!root.querySelector(".footage-page"))
       transition(() => shell(footagePage(context)));
     else {
@@ -863,8 +845,6 @@ window.addEventListener("popstate", (event) => {
   window.scrollTo(0, scrolls.get(location.pathname + location.search) || 0);
   if (state.me) void refresh();
 });
-// Photos that had to download fade in. A redraw reloads cached photos within a
-// few milliseconds, and those appear at once so refreshes don't flicker.
 document.addEventListener("load", (event) => {
   const img = event.target;
   if (img instanceof HTMLImageElement && Date.now() - renderedAt > 90 && root.contains(img))
@@ -879,8 +859,6 @@ window.addEventListener("online", () => {
 window.addEventListener("pagehide", () => {
   void answers.flush();
 });
-/** When this copy of the site was deployed. A home-screen app can stay open for days, so it
- * reloads itself once a newer deploy is live and nothing is in progress. */
 let build = "";
 async function checkForUpdate() {
   try {
@@ -894,7 +872,6 @@ async function checkForUpdate() {
     await answers.flush();
     if (!answers.entries.size && !busy()) location.reload();
   } catch {
-    // Offline or blocked: the next check tries again.
   }
 }
 void checkForUpdate();

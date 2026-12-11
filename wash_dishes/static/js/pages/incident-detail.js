@@ -140,7 +140,6 @@ export function incidentDetailPage(main, route) {
       h('div',{class:'original-stages'},available.map(s=>h('figure',{},h('a',{href:s.url,target:'_blank',rel:'noopener'},h('img',{src:s.url,alt:s.title,loading:'lazy'})),h('figcaption',{},`${s.title} · ${time(s.at)}`)))),
       o.evidence.filter(e=>e.kind==='clip' && !e.expired).map(e=>h('video',{src:e.url,controls:'',preload:'none'})),
       h('a',{class:'record-tools',href:`#/incident/${o.id}?review=1`},'Detailed record'));
-    // Which of the four views this record has. Not attached is about this record, not the recording.
     const checklist=h('ol',{class:'stage-list'},stages.map(s=>{
       const later=s.key==='later' && !s.url && due;
       return h('li',{class:s.url ? 'has' : ''},h('span',{},STAGE_NAMES[s.key]),h('span',{class:'tx2'},s.url ? time(s.at) : later ? `Due ${time(o.followup_at)}` : 'Not attached'));

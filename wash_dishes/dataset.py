@@ -1,8 +1,3 @@
-"""A bounded, locally labeled image set for teaching the detector this particular kitchen.
-
-Frames are kept only when the scene changes or something notable happens, pre-boxed by
-the current detector, and corrected by a person in the dashboard. Nothing leaves the device.
-"""
 from __future__ import annotations
 
 import json
@@ -21,7 +16,6 @@ from .store import Store, parse_stamp, stamp, utcnow
 from .vision import KINDS, box_iou
 
 STATUSES = ("unlabeled", "labeled", "skipped")
-# Teacher boxes below this score are more often wrong than right; a person adds what it missed.
 TEACHER_MIN_SCORE = 0.35
 
 
@@ -43,7 +37,6 @@ class Dataset:
         return True
 
     def consider(self, jpeg: bytes, analysis: dict, by_area: dict, *, notable: str | None = None, observed_at: datetime | None = None) -> str | None:
-        """Keep a frame when contents change, when an entry opens or closes, or every half hour."""
         now = time.monotonic()
         signature = tuple(sorted(by_area.items()))
         if notable and now - self.last_saved >= 10:
@@ -87,15 +80,12 @@ class Dataset:
         return any(parse_stamp(start) <= at <= parse_stamp(end) for start, end in windows)
 
     def capture(self, jpeg: bytes, analysis: dict, *, observed_at: datetime, purpose: str, capture: dict) -> dict:
-        """Freeze original predictions before a human sees/edits the labels."""
         if purpose not in ("training", "evaluation", "reference"):
             raise ValueError("Choose training, evaluation, or a search reference.")
         if self.store.settings()["dataset_limit_gb"] <= 0:
             raise ValueError("Set a training picture storage limit in Settings before saving a correction.")
         with self.lock:
             if purpose == "evaluation":
-                # A fixed clock block leaks nearly identical frames across its
-                # boundary. Reserve both sides of this capture, including future frames.
                 start = observed_at - timedelta(minutes=15)
                 end = observed_at + timedelta(minutes=15)
                 self.hold_out([(start, end)])
@@ -105,12 +95,6 @@ class Dataset:
             return label
 
     def from_review(self, obligation_id: int, jpeg: bytes, box: list[float], kind: str, verdict: str, *, observed_at: datetime | None = None) -> str | None:
-        """Queue the photo behind a Review answer for labeling, already corrected by that answer.
-
-        "dish" keeps the box with the confirmed kind; "not_dish" removes it, which is exactly the
-        mistake the detector needs to unlearn. The rest of the picture still needs a person's look,
-        so the frame waits in the Training queue, first in line, rather than counting as labeled.
-        """
         if verdict not in ("dish", "not_dish") or kind not in KINDS or not self._ready():
             return None
         with self.lock:
@@ -141,7 +125,6 @@ class Dataset:
         return result
 
     def prelabel(self, detect, *, limit: int | None = None) -> int:
-        """Pre-box unlabeled frames with the slower, stronger teacher so a person only corrects them."""
         done = 0
         for item in self._labels():
             if item["status"] != "unlabeled" or item.get("prelabel") == "teacher" or item.get("holdout") or item.get("correction"):
@@ -163,7 +146,6 @@ class Dataset:
         return done
 
     def hold_out(self, windows: list[tuple[datetime, datetime]]) -> int:
-        """Keep frames from evaluation windows out of training, so the evaluation stays honest."""
         held = 0
         with self.lock:
             self.root.mkdir(exist_ok=True, mode=0o700)
@@ -183,10 +165,6 @@ class Dataset:
         return held
 
     def sample_footage(self, folder: Path, *, every: float = 60, skip: list[tuple[datetime, datetime]] = ()) -> int:
-        """Add one frame per interval from recorded segments, leaving out evaluation windows.
-
-        A segment's modification time is when it finished recording, ten seconds after it began.
-        """
         added, last = 0, None
         for segment in sorted(Path(folder).glob("*.ts"), key=lambda p: p.stat().st_mtime):
             ended = datetime.fromtimestamp(segment.stat().st_mtime).astimezone()
@@ -208,7 +186,6 @@ class Dataset:
         return added
 
     def enforce_budget(self) -> int:
-        """Unlabeled frames go first, then skipped ones; human-labeled frames only as a last resort."""
         limit = int(self.store.settings()["dataset_limit_gb"] * 1_000_000_000)
         with self.lock:
             items = self._labels()
@@ -235,9 +212,6 @@ class Dataset:
 
     def summary(self) -> dict:
         with self.lock:
-            # Reading every label file took over 3 s on the Jetson and the dashboard asks every few
-            # seconds. Every write is a rename into these folders and every delete an unlink, both of
-            # which move the folder's mtime, so the counts are only recomputed when something changed.
             version = tuple(folder.stat().st_mtime_ns if folder.exists() else 0 for folder in (self.labels, self.images))
             if self._summary is None or self._summary[0] != version:
                 items = self._labels()
@@ -261,7 +235,6 @@ class Dataset:
     def next(self, *, after: str | None = None, status: str = "unlabeled") -> dict | None:
         with self.lock:
             items = [i for i in self._labels() if i["status"] == status and (after is None or i["id"] > after)]
-            # Frames behind Review answers are the detector's known mistakes and confirmations; label them first.
             items.sort(key=lambda i: (not (i.get("review") or i.get("correction")), i["id"]))
             return items[0] if items else None
 
@@ -295,11 +268,6 @@ class Dataset:
             return label
 
     def export(self, target: Path | None = None, *, val_fraction: float = 0.15, seed: int = 7, include_teacher: bool = False) -> Path:
-        """Write labeled frames in YOLO format, with a fixed validation split.
-
-        With include_teacher, unreviewed teacher boxes are training data too. Validation uses
-        human labels once there are ten; before that it only measures agreement with the teacher.
-        """
         target = Path(target or self.root / "export")
         items = [i for i in self._labels() if not i.get("holdout")]
         labeled = [i for i in items if i["status"] == "labeled"]
@@ -326,11 +294,6 @@ class Dataset:
 
 
 def frame_scores(items: list[dict], predictions: dict[str, list[dict]] | None = None) -> dict:
-    """Object presence at IoU .5; class accuracy is separate from finding a dish.
-
-    This scores held-out stills, not handling, ownership or washing. By default it
-    measures the immutable detector output captured before the labels were edited.
-    """
     matched = truth = predicted = kind_correct = 0
     for item in items:
         actual = [b for b in item["boxes"] if b["kind"] != "person"]

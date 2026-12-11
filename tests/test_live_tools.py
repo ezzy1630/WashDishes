@@ -21,7 +21,6 @@ def test_capture_keeps_exact_predictions_and_reserves_neighboring_frames(authent
     assert runtime.dataset.item(neighbor)['holdout']
     future = runtime.dataset.save(JPEG, {'detections': []}, 'Future neighbor', observed_at=at + timedelta(seconds=30))
     assert runtime.dataset.item(future)['holdout']
-    # The corrected labels never replace the original detector prediction.
     result = authenticated.put('/api/dataset/' + item['id'], json={'status': 'labeled', 'boxes': [{'kind': 'plate', 'box': [.7, .6, .1, .1]}]})
     assert result.status_code == 200
     assert result.json()['predicted'] == item['predicted']
@@ -120,7 +119,6 @@ def test_real_recording_search_keeps_candidate_without_assigning_owner(store, me
     search.run(job['id'])
     result = search.get(job['id'])
     assert result['status'] == 'complete' and result['candidates']
-    # The media lock also serves inference snapshots. FFmpeg must not hold it.
     import threading
     from unittest.mock import patch
     original_run = subprocess.run
@@ -148,7 +146,6 @@ def test_real_recording_search_keeps_candidate_without_assigning_owner(store, me
     assert recovered.clip(job['id'], 0).is_file()
     saved = store.obligation(record['id'])
     assert saved['resident_id'] is None and not saved['timing_known'] and not saved['overdue_verified']
-    # A change elsewhere in the image cannot become activity in this selected area.
     outside = before.copy()
     cv2.rectangle(outside, (250, 0), (315, 60), (255, 255, 255), -1)
     a = cv2.imencode('.jpg', before)[1].tobytes()

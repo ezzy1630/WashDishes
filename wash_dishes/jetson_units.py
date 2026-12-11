@@ -61,9 +61,7 @@ WantedBy=default.target
         unit = f'dish-watch-{job}'
         invoke = f':{python} scheduled-job --expect-database {database}'
         args = ''.join(f' --truth {_arg(truth)} --footage {_arg(footage)}' for truth, footage in periods) if job == 'improve' else ''
-        # The Jetson keeps the VLM's Transformers install outside the detector environment.
         review_env = f'Environment={_arg(f"PYTHONPATH={base}/vlm/site")}\n' if job == 'proof-review' else ''
-        # The same timestamp and failure receipt are visible for an empty queue and a real run.
         units[f'{unit}.service'] = f'''[Unit]
 Description=Dish Watch: {name}
 After=dish-watch.service

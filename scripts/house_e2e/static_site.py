@@ -1,4 +1,3 @@
-"""Static site with runtime-only local config and a real supabase-js probe page."""
 from __future__ import annotations
 
 import json

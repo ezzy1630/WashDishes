@@ -1,5 +1,3 @@
-// Observable geometry: document width plus visible content inside its own card.
-// Native horizontal scrollers (week chooser and enlarged photos) are intentional.
 export async function inspectLayout(page) {
   return page.evaluate(() => {
     const root = document.scrollingElement;
@@ -42,7 +40,6 @@ export async function inspectLayout(page) {
             cardRight: bounds.right,
           });
       }
-      // Ranges catch clipped glyphs even when the element box fits the document.
       for (const node of el.childNodes) {
         if (node.nodeType !== Node.TEXT_NODE || !node.textContent.trim())
           continue;

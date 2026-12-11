@@ -1,8 +1,3 @@
-"""Serialized, low-priority candidate training. Live models change only after the outer gate.
-
-Adapters use existing trainer functions in a private root containing training rows only.
-The independently supplied evaluation rows never reach those trainer stores.
-"""
 from __future__ import annotations
 
 import fcntl
@@ -19,9 +14,6 @@ from .store import IDENTITY_WEIGHTS_FILE, Store, parse_stamp, stamp
 
 ARTIFACTS = {'probe': 'models/dish-probe-kitchen.json', 'identity': IDENTITY_WEIGHTS_FILE,
              'detector': 'models/dishes-kitchen.pt'}
-# Identity weights have one owner: the fit-identity timer, which trains on live
-# human-named visits (disputes retract) and publishes the guess display gate.
-# A second nightly writer here would fight it and never refresh that gate.
 NIGHTLY_MODELS = ('probe', 'detector')
 
 
@@ -41,7 +33,6 @@ def exclusive(root):
 
 
 def gate(before, after):
-    """Require a paired gain larger than two standard errors, and no recall loss."""
     if len(before) != len(after) or len(after) < 20:
         return False, 'Needs at least 20 paired held-out examples.'
     differences = [float(a) - float(b) for a, b in zip(after, before)]
@@ -97,11 +88,6 @@ def _promote(store, model, candidate):
 
 
 def run(store, *, busy, adapters=None, day=None, allow_detector=True):
-    """Call only during the quiet-hour window. One persisted claim per night.
-
-    busy is rechecked before EVERY model; unknown camera state must return True.
-    Trainer failures are isolated, logged, and never replace an installed model.
-    """
     day = day or stamp()[:10]
     with exclusive(store.root) as acquired:
         if not acquired:
@@ -117,7 +103,6 @@ def run(store, *, busy, adapters=None, day=None, allow_detector=True):
         train, test = learning.split(rows)
         details = {'train_ids': [r['id'] for r in train], 'test_ids': [r['id'] for r in test],
                    'truth_count': len(rows), 'train_count': len(train), 'test_count': len(test), 'models': {}}
-        # The manifest is an audit receipt, not an input capable of bypassing consensus.
         folder = store.root / 'learning' / str(run_id)
         folder.mkdir(parents=True, mode=0o700)
         (folder / 'truth.json').write_text(json.dumps({'train': train, 'test': test}, indent=1))
@@ -152,13 +137,11 @@ def run(store, *, busy, adapters=None, day=None, allow_detector=True):
                     result['after_accuracy'] = sum(result['after']) / len(result['after']) if result['after'] else None
                     result['status'] = 'rejected'
                     if adopt and not busy():
-                        # An undo/conflict entered during training invalidates the candidate.
                         with store.lock:
                             fresh = {(r['id'], r['label_id']) for r in learning.truth(store)}
                             if any((r['id'], r['label_id']) not in fresh for r in train + test):
                                 raise ValueError('Teaching truth changed during training; candidate discarded.')
                             target, previous, absent = _promote(store, model, Path(result['candidate']))
-                        # Read back/evaluate the installed artifact. Regression immediately restores it.
                         try:
                             readback = adapter.verify(target, test)
                             if readback != result['after']:
@@ -198,7 +181,6 @@ class Candidate:
         root.mkdir(mode=0o700)
         staged = Store(root)
         try:
-            # Copy assets only, never a live database with hidden or held-out labels.
             (root / 'models').mkdir(exist_ok=True)
             for asset in (self.store.root / 'models').glob('*'):
                 if not asset.is_file():
@@ -207,7 +189,6 @@ class Candidate:
                 if asset.suffix == '.json':
                     shutil.copyfile(asset, target)
                 elif self.model == 'detector':
-                    # Base weights are immutable inputs; trainers replace candidate targets atomically.
                     target.symlink_to(asset.resolve())
             if (self.store.root / IDENTITY_WEIGHTS_FILE).exists():
                 shutil.copyfile(self.store.root / IDENTITY_WEIGHTS_FILE, root / IDENTITY_WEIGHTS_FILE)
@@ -228,7 +209,6 @@ class Candidate:
                 staged.conn.commit()
                 refit_kitchen(root, staged)
             elif self.model == 'identity':
-                # Store's identity fitting needs actual cue captures, never a name alone.
                 from .identity_fit import refit
                 ids = {r['obligation_id']: r for r in train
                        if r['task'] == 'identity' and r['answer'] in ('me', 'name')}
@@ -270,7 +250,6 @@ class Candidate:
                     with Image.open(self.store.root / 'media' / evidence['filename']) as im:
                         x, y, w, h = box
                         crop = im.crop((x * im.width, y * im.height, (x + w) * im.width, (y + h) * im.height))
-                        # Only this crop is exhaustively labelled; unknown surroundings never become negatives.
                         import io
                         out = io.BytesIO()
                         crop.convert('RGB').save(out, 'JPEG')
@@ -319,7 +298,6 @@ class Candidate:
             return scores
         if self.model == 'identity':
             from .identity_fit import accuracy
-            # Score with a training-only gallery. Later held-out labels never enter cue_features.
             root = self.folder / 'identity'
             staged = Store(root)
             try:

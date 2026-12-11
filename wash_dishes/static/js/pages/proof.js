@@ -1,4 +1,3 @@
-// Home: decide the week's visits, then share the result or a finished proof.
 import { act, api, busy, cap, fill, h, icon, toast, ago, state } from '../core.js';
 import { nameChips, guessSentence } from '../name-chips.js';
 import { sendButton } from '../share.js';

@@ -1,4 +1,3 @@
-// Parse untrusted teaching responses before they reach the views.
 /** @typedef {'present'|'kind'|'missed'|'same'|'identity'} LearningTask */
 /** @typedef {[number, number, number, number]} LearningBox */
 /** @param {unknown} value @returns {Record<string, unknown>} */

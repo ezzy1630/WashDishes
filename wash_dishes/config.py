@@ -22,16 +22,13 @@ DEFAULT_SETTINGS = {
     "detector_path": "",
     "zones": {"dirty": [0.05, 0.35, 0.35, 0.5], "sink": [0.4, 0.35, 0.3, 0.5], "clean": [0.72, 0.35, 0.25, 0.5]},
     "areas": [],
-    # Name owners automatically once measured accurate enough (store.attribution_gate).
     "auto_attribute": True,
-    # ntfy topic URL for late-dish alerts and the weekly summary; empty means off.
     "notify_url": "",
     "dashboard_url": "",
 }
 
 
 def monitoring_areas(settings: dict) -> list[dict]:
-    """Keep older three-rectangle installations readable without rewriting their data."""
     if settings.get("areas"):
         return settings["areas"]
     return [{"id": role, "name": role.title(), "role": role, "box": box}
@@ -51,7 +48,6 @@ def is_store_directory(path: Path) -> bool:
     marker = path / "history.db"
     if not marker.is_file():
         return False
-    # An empty sqlite placeholder can coexist with an installed live store.
     live = path / "live" / "history.db"
     return marker.stat().st_size > 0 or not live.is_file() or live.stat().st_size == 0
 

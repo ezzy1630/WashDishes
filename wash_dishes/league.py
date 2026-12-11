@@ -1,4 +1,3 @@
-"""Weekly dish points and immutable week results. Camera lifecycle stays in Store."""
 from __future__ import annotations
 
 import json
@@ -43,20 +42,6 @@ def week_times(week: dict) -> tuple[datetime, datetime]:
 
 def left_out(store: Store, start: datetime, end: datetime, *, visits=None, ids: list[int] | None = None,
              now: datetime | None = None) -> list[dict]:
-    """The ONE eligibility predicate for the house league (deadline week, not deposit week).
-
-    Include open/disputed and resolved-after-deadline real dishes with an observation-based deadline and
-    positive after-deadline observation: overdue_verified OR the matching late photo used
-    by Store's confirm path for unnamed records. Elapsed timers/last_seen alone never
-    establish lateness. Exclude dismissed, cleared-before-deadline and unverified records.
-    Disputes remain visible here but scoring excludes them. Feed archiving is cosmetic.
-    Eligibility is only a review queue, NOT guilt. A dish scores ONLY after a human
-    names it (an operator's manual record or an explicit confirmation). Camera
-    guesses AND automatic camera names contribute zero, even with a late photo.
-    Non-dish/clean/duplicate human verdicts exclude records for everyone.
-    Gone unnamed late records remain reviewable. Grading uses separate cleanup and
-    continued-presence evidence, and cannot promote an unverified record.
-    """
     now = now or utcnow()
     with store.lock:
         rows = store.conn.execute('''SELECT o.*, EXISTS(SELECT 1 FROM events n WHERE n.obligation_id=o.id
@@ -94,7 +79,6 @@ def points(dish: dict, rules: dict) -> int | float:
         return 0
     if 'graded_points' in dish:
         return dish['graded_points']
-    # Existing snapshots recorded full weights for each eligible dish.
     return sum(rules['weights'].get(d['kind'], rules['weights']['default']) * d['quantity'] for d in dish['dishes'])
 
 
@@ -138,7 +122,6 @@ def point_label(value: int | float) -> str:
 
 
 def human_named(dish: dict) -> bool:
-    """A camera guess/name never substitutes for a person's responsibility decision."""
     return dish.get('attribution') != 'camera' and bool(dish.get('named_at') or dish.get('human_named')
         or (dish.get('source') in ('manual', 'demo') and dish.get('resident_id') is not None and dish.get('confidence') == 'confirmed'))
 
@@ -151,7 +134,6 @@ def report_resident_id(dish: dict) -> int | None:
 
 
 def standings(dishes: list[dict], residents: list[dict], rules: dict) -> Standings:
-    """Pure scoring over eligible records; an open dispute contributes zero."""
     rows = {r['id']: Standing(resident_id=r['id'], name=r['name'], points=0, dishes=0)
             for r in residents if r.get('active', True)}
     for dish in dishes:
@@ -166,13 +148,11 @@ def standings(dishes: list[dict], residents: list[dict], rules: dict) -> Standin
 
 
 def pick(rows: Standings, rules: dict) -> dict:
-    """One decision for all views; needed_* are additional points/lead still required."""
     top = rows[0] if rows else None
     score = top['points'] if top else 0
     second = rows[1]['points'] if len(rows) > 1 else 0
     lead = score - second
     needed_points = max(0, rules['min_points'] - score)
-    # Scores have half-point precision, so that is the smallest unique lead.
     needed_lead = max(0, max(.5, rules['min_lead']) - lead)
     point_text = f"{point_label(score)} {'point' if score == 1 else 'points'}"
     if not rules['enabled']:
@@ -194,7 +174,6 @@ def pick(rows: Standings, rules: dict) -> dict:
 
 
 def carry_duty(current: dict | None, chosen: dict, rules: dict, *, since: str) -> dict | None:
-    """A no-pick week retains duty; switching the league off clears it."""
     if not rules['enabled']:
         return None
     if chosen['resident_id'] is None:
@@ -205,12 +184,10 @@ def carry_duty(current: dict | None, chosen: dict, rules: dict, *, since: str) -
 
 
 def start_week(store: Store, *, now: datetime | None = None) -> str:
-    """Initialize once, independently of the replaceable rules JSON."""
     with store.lock:
         row = store.conn.execute('SELECT start_week FROM league_start WHERE id=1').fetchone()
         if row:
             return row[0]
-        # Join an existing transaction without committing its caller's pending writes.
         pending = store.conn.in_transaction
         store.conn.execute('INSERT OR IGNORE INTO league_start VALUES(1,?)', (week_bounds(now=now)['start'],))
         if not pending:
@@ -260,11 +237,8 @@ def _live(store: Store, week: dict, *, now: datetime) -> dict:
 
 
 def close_weeks(store: Store, *, now: datetime | None = None) -> None:
-    """Close in order, once, at local Monday noon; catch up after a stopped Jetson."""
     now = now or utcnow()
     with store.lock, store.conn:
-        # The reset CLI uses another connection. Hold the write transaction from
-        # the boundary read onward so a close cannot recreate weeks it just removed.
         if not store.conn.in_transaction:
             store.conn.execute('BEGIN IMMEDIATE')
         first = date.fromisoformat(start_week(store, now=now))
@@ -276,7 +250,6 @@ def close_weeks(store: Store, *, now: datetime | None = None) -> None:
                 break
             if not store.conn.execute('SELECT 1 FROM league_weeks WHERE start=?', (week['start'],)).fetchone():
                 snapshot = project(_live(store, week, now=parse_stamp(week['closes_at'])))
-                # Persist names and audit/media metadata too, so later edits cannot rewrite history.
                 snapshot['residents'] = [{'id': r['id'], 'name': r['name']} for r in store.residents()]
                 ids = [d['id'] for d in snapshot['dishes']]
                 snapshot['guess_basis'] = store.suggestion_basis(ids)
@@ -300,7 +273,6 @@ def close_weeks(store: Store, *, now: datetime | None = None) -> None:
 
 
 def snapshot(store: Store, start: str | None = None, *, now: datetime | None = None) -> dict:
-    """Copy one week's inputs; callers can project/format after releasing Store.lock."""
     now = now or utcnow()
     week = week_bounds(start, now=now)
     if week_times(week)[0] > now:
@@ -312,13 +284,11 @@ def snapshot(store: Store, start: str | None = None, *, now: datetime | None = N
             raise ValueError(f"That week is before the league started ({beginning}).")
         row = store.conn.execute('SELECT snapshot FROM league_weeks WHERE start=?', (week['start'],)).fetchone()
         value = json.loads(row[0]) if row else _live(store, week, now=now)
-        # The duty banner always answers who is on duty now, also when browsing history.
         return value | {'on_duty': duty(store) if rules(store)['enabled'] else None,
                         'start_week': beginning}
 
 
 def project(value: dict) -> dict:
-    """Pure scoring/display projection; frozen standings and rules stay authoritative."""
     if 'standings' not in value:
         board = standings(value['dishes'], value['residents'], value['rules'])
         return value | {'standings': board, 'pick': pick(board, value['rules'])}
@@ -340,17 +310,14 @@ def assert_unfrozen(store: Store, item: dict, *, now: datetime | None = None) ->
     if not beginning or week['start'] < beginning[0]:
         return
     frozen = store.conn.execute('SELECT 1 FROM league_weeks WHERE start=?', (week['start'],)).fetchone()
-    # Once the league starts, operator edits also respect noon between worker ticks.
     if frozen or parse_stamp(week['closes_at']) <= (now or utcnow()):
         raise ValueError('That week is closed. Its names, disputes and standings are frozen.')
 
 
 def reset_start(conn: sqlite3.Connection, *, dry_run: bool = False, now: datetime | None = None) -> dict:
-    """Explicit repair only. The CLI opens dry runs read-only, without Store migrations."""
     now = now or utcnow()
     week = week_bounds(now=now)
     with conn:
-        # Serialize the read/plan/write sequence against worker closes and rule changes.
         conn.execute('BEGIN' if dry_run else 'BEGIN IMMEDIATE')
         table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='league_start'").fetchone()
         row = conn.execute('SELECT start_week FROM league_start WHERE id=1').fetchone() if table else None

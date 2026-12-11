@@ -1,4 +1,3 @@
-// Parse the untrusted API boundary once; views receive complete, typed records.
 /** @param {unknown} value @returns {Record<string, unknown>} */
 function object(value) {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -39,8 +38,7 @@ function array(value, parse) {
 function nullable(value, parse) {
   return value == null ? null : parse(value);
 }
-/** Accounts are often stored as lowercase logins; people read them as names.
- * @param {string} name */
+/** @param {string} name */
 export function displayName(name) {
   return name === name.toLowerCase()
     ? name.replace(/(^|[\s-])(\p{L})/gu, (_, gap, letter) => gap + letter.toUpperCase())

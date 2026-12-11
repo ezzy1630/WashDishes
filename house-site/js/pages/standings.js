@@ -5,13 +5,13 @@ import { pointNumber, weekRange } from "./league-copy.js";
 export function range(data) {
   return weekRange(data.week.start, data.week.end, data.week.timezone);
 }
-/** "Pans and pots count 2, everything else 1." from the API's weights. @param {Week} data */
+/** @param {Week} data */
 export function weightLabel(data) {
   const w = data.rules.weights;
   const pans = w.pan === w.pot ? `Pans and pots count ${w.pan}` : `Pans count ${w.pan}, pots ${w.pot}`;
   return `${pans}, everything else ${w.default}.`;
 }
-/** The leaderboard: every housemate, most points first. @param {Week} data @param {string|number|undefined} viewerId */
+/** @param {Week} data @param {string|number|undefined} viewerId */
 export function standings(data, viewerId) {
   const rows = [...data.standings].sort(
     (a, b) => b.points - a.points || a.name.localeCompare(b.name),

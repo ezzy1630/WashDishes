@@ -1,8 +1,3 @@
-"""Read-only incident timeline from retained captures and human decisions.
-
-Legacy capture labels are classified here, once. A passed deadline, a named
-handler, or a vanished dish never becomes proof of unwashed responsibility.
-"""
 from datetime import datetime
 
 
@@ -46,15 +41,12 @@ def evidence_timeline(item: dict, names: dict[int, str], now: datetime) -> dict:
 
     def stage(key: str, title: str, summary: str, *, latest: bool = False) -> dict:
         matches = [e for e in evidence if _role(e) == key]
-        # Only a capture after this timer's deadline belongs in the deadline stage.
         if key == "deadline":
             matches = [e for e in matches if due and _time(e["created_at"]) >= due
                        and (not resolved or _time(e["created_at"]) <= resolved)]
         if key == "outcome":
             reopened = [e for e in events if e["event"] == "reopen"]
             if reopened:
-                # Capture times have second precision. At the same second we cannot
-                # prove a capture followed the reopen, so do not reuse it.
                 matches = [e for e in matches if _time(e["created_at"]) > _time(reopened[-1]["created_at"])]
         photos = [e for e in matches if e["kind"] != "clip"]
         available = [e for e in photos if not e["expired"] and e["url"]]
@@ -65,7 +57,6 @@ def evidence_timeline(item: dict, names: dict[int, str], now: datetime) -> dict:
                 "detail": None, "clips": [e for e in matches if e["kind"] == "clip"]}
 
     handling = stage("handling", "Handling", "A person near or handling a dish. Responsibility needs a separate decision.")
-    # A crop is supplementary; it never replaces the full scene or a missing scene.
     details = [e for e in evidence if _role(e) == "detail"
                and (not handling["photo"] or e["created_at"] == handling["photo"]["created_at"])]
     handling["detail"] = next((e for e in details if not e["expired"] and e["url"]), details[0] if details else None)

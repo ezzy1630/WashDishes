@@ -1,4 +1,3 @@
-"""Link a retained cleanup sighting to an earlier, visible handling sequence at that spot."""
 from __future__ import annotations
 
 import json
@@ -18,7 +17,6 @@ from .use_encoder import Scorer
 
 
 def return_candidates(observations):
-    """Find a changed spot that settles back to its photographed appearance."""
     ordered = sorted(observations)
     matches, changes, returns = [], [], []
     last = None
@@ -41,8 +39,6 @@ def return_candidates(observations):
     if not returns:
         return []
     settled, start = returns[-1]
-    # A short interruption during settling can hide the best view of a moving
-    # vessel. Investigate the earlier matching observation as its own candidate.
     recent = [(t, d) for t, d in ordered[start:] if settled-15 <= t < settled]
     earlier = next((a for (a, d), (b, e) in zip(recent, recent[1:]) if d <= .4 and e <= .4 and 0 < b-a <= 3), None)
     return [earlier, settled] if earlier is not None else [settled]
@@ -60,7 +56,6 @@ def pending_activity(store, now, segments):
 
 
 def select_activity(rows):
-    # A later observation with a different person leaves the activity ambiguous.
     clear = sorted((row for row in rows if row.get('use_score', 0) >= .90), key=lambda row: row['at'])
     if not clear or len({r['actor_run'] for r in clear}) != 1:
         return []
@@ -117,7 +112,6 @@ def collect(store, item, segments, journal, motion, model, device, stage, *, req
 
 
 def review_activity(store, motion: Path, encoder: Path, head: Path, device=None, *, now=None, limit=4, require_exclusive=None):
-    """Create anonymous observation packets only. Attribution has a separate worker and table."""
     now = now or utcnow()
     parent = store.root/'activity-reviews'
     parent.mkdir(exist_ok=True, mode=0o700)
@@ -129,7 +123,6 @@ def review_activity(store, motion: Path, encoder: Path, head: Path, device=None,
     with process_lock(store.root, 'activity-reviews'), Journal(store.root/'journal.db') as journal:
         for folder in parent.iterdir():
             if folder.name.isdecimal() and folder.is_dir() and not folder.is_symlink():
-                # A retained snapshot and its original camera file have independent expiry.
                 if folder.stat().st_mtime < time.time() - 7*86400:
                     shutil.rmtree(folder)
         for item in pending_activity(store, now, segments):

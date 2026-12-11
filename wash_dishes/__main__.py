@@ -123,8 +123,6 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
         import sqlite3
 
         from .league import reset_start
-        # Require an existing database; even a dry run must not prepare directories,
-        # migrate schemas, initialize settings or create a new empty history.db.
         database = (config.root / 'history.db').resolve()
         mode = 'ro' if args.dry_run else 'rw'
         conn = sqlite3.connect(database.as_uri() + '?mode=' + mode, uri=True, timeout=10)
@@ -236,7 +234,6 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
                 print("Sampled frames:", data.sample_footage(args.footage, every=args.every, skip=skip))
                 print("Held out for evaluation:", data.hold_out(skip))
             teacher = LocalVision(config.root, config.root / "models" / TEACHER_NAME)
-            # The counter band again at full resolution, as live analysis does.
             print("Pre-boxed frames:", data.prelabel(lambda jpeg: teacher.analyze(jpeg, focus=[0.0, 0.45, 1.0, 0.55])["detections"]))
         else:
             from .model_setup import train_detector
@@ -385,7 +382,6 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
             vision = LocalVision(config.root)
 
             def detect(jpeg: bytes):
-                # The same per-area pass as live analysis, so its mistakes are the ones to learn.
                 vision.analyze(jpeg)
                 return vision.last_image, [d for d in vision.detect_region(region) if d["score"] >= START_SCORE]
             print(json.dumps(refit(config.root, store, detect, Embedder(config.root), holdout=windows), indent=1))
@@ -421,8 +417,6 @@ def run_command(argv=None, *, require_exclusive=None) -> dict | list | None:
                 truth_id = hashlib.sha256(b"".join(t.read_bytes() for t, _ in periods)).hexdigest()
                 data = Dataset(config.root, store)
                 result = run(config.root, store, data.summary()["counts"]["labeled"], force=args.force, truth_id=truth_id,
-                             # The Orin's unified RAM cannot fit forked data loaders
-                             # beside CUDA training. Keep batch, pixels and quality gates.
                              train=lambda: Path(train_detector(config.root, data.export(), epochs=args.epochs, workers=0)["model"]),
                              evaluate=lambda model: combine([evaluate(config, store, t, f, dish_detector=model) for t, f in periods]),
                              evaluate_stills=lambda model: evaluate_frames(config.root, store, dish_detector=model))

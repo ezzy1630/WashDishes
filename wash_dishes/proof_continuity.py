@@ -1,4 +1,3 @@
-"""Review sampled appearance at a checked dish location in private retained footage."""
 
 from __future__ import annotations
 
@@ -21,7 +20,6 @@ FPS = 2
 WINDOW_SECONDS = 2
 MAX_WINDOWS = 32
 DECODE_SECONDS = 35
-# Match the existing proof review's visual comparison for operator triage.
 MIN_COLOUR = .38
 MAX_CHANGE = .30
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -85,7 +83,6 @@ def _spread(items, limit):
 
 
 def _window_order(count):
-    """Visit the endpoints and fill in the largest gaps if the decoder is slow."""
     if not count:
         return
     yield 0
@@ -221,7 +218,6 @@ def _review(buffer, folder, data, result, source_index):
 
 
 def write_review(buffer: Path, folder: Path, data: dict, output: Path, *, source_index=None) -> dict:
-    """Save bounded, timestamped observations. Only the private worker reads this packet."""
     result = {
         "status": "unavailable",
         "identity": "unverified",

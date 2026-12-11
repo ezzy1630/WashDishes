@@ -1,4 +1,3 @@
-// Saved before/use/departure/later drafts; all four observations need a person's review.
 import { api, fill, h, head, state, when, button, empty, toast } from "../core.js";
 import { openIncident } from "../incident.js";
 

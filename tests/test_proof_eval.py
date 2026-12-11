@@ -1,4 +1,3 @@
-"""Evaluation must not reward missing labels or incorrect arrival windows."""
 import importlib.util
 from pathlib import Path
 

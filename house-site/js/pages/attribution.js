@@ -30,7 +30,6 @@ function namingWrite(control, context, unavailable = () => false) {
 }
 
 /**
- * Show the same earlier activity wherever a resident reviews this dish.
  * @param {string|number} dish @param {string} location @param {Week} data
  * @param {(at:number)=>void} watch @param {boolean} offline
  */
@@ -68,7 +67,7 @@ export function priorPresence(dish, location, data, watch, offline) {
   return { section, latest };
 }
 
-/** How the resident knows, best first: what the proof shows, or what they saw. @param {boolean} hasProof @returns {{value:NamingBasis,label:string}[]} */
+/** @param {boolean} hasProof @returns {{value:NamingBasis,label:string}[]} */
 function bases(hasProof) {
   return hasProof
     ? [{ value: "evidence", label: "In the footage" }, { value: "firsthand", label: "I saw it myself" }]
@@ -78,7 +77,7 @@ function bases(hasProof) {
 /** @param {HTMLSelectElement} select @returns {NamingBasis} */
 const basis = (select) => select.value === "evidence" ? "evidence" : "firsthand";
 
-/** A row whose value is a native menu, like a picker row in an iOS form. @param {string} label @param {HTMLSelectElement} select */
+/** @param {string} label @param {HTMLSelectElement} select */
 function pickerRow(label, select) {
   const id = `pick-${Math.random().toString(36).slice(2)}`;
   select.id = id;
@@ -92,7 +91,7 @@ function basisSelect(hasProof) {
   return h("select", {}, ...bases(hasProof).map((o) => h("option", { value: o.value }, o.label)));
 }
 
-/** Pick a housemate from a list; the answer is saved as soon as a name is tapped. @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {boolean} hasProof @param {number|null} [suggestionId] */
+/** @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {boolean} hasProof @param {number|null} [suggestionId] */
 function namePeople(visit, data, context, hasProof, suggestionId) {
   const people = [...data.standings].sort((a, b) => a.name.localeCompare(b.name));
   const choices = bases(hasProof);
@@ -256,7 +255,7 @@ export async function openNamingSuggestion(visit, data, context, otherwise) {
   }
 }
 
-/** The answer rows that name someone. @param {Visit} visit @param {Week} data @param {ScreenContext} context */
+/** @param {Visit} visit @param {Week} data @param {ScreenContext} context */
 export function attribution(visit, data, context) {
   const hasProof = hasUsePhotos(visit, data);
   const fallback = visit.can_name ? write(context, row({

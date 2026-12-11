@@ -44,7 +44,6 @@ def test_saved_visual_anchor_prevents_duplicate_after_neighbor_drift(store, medi
     [item] = inventory.items.values()
     inventory._open(item, zone, now)
     original = item['obligation_id']
-    # A cropped look pulled the live rectangle toward a smaller neighbor.
     inventory._update(item, neighbor, now+timedelta(seconds=10))
     inventory._remember(item, image)
     inventory._initialize(zone, [neighbor, whole], b'', now+timedelta(seconds=30), image=image)
@@ -82,8 +81,6 @@ def test_overlapping_proposal_needs_fresh_visual_evidence_for_second_record(stor
     inventory._put_down(zone, whole, now, b'', image)
     [item] = inventory.items.values()
     inventory._open(item, zone, now)
-    # A neighboring detector box still captures the positional match. A second
-    # overlapping outline on unchanged pixels cannot establish a second dish.
     current = detection([.21, .51, .2, .15])
     extra = detection([.25, .46, .16, .12])
     if changed:
@@ -335,7 +332,6 @@ def test_sink_return_with_outstretched_arm_survives_delayed_area_scan(store, med
     zone = Zone(area, settled_since=now)
     inventory.zones['stove'] = zone
     dish = detection([.328, .72, .057, .057], 'pot')
-    # The detector's torso excludes the outstretched arm in the actual clean-return case.
     visitor = {'track': 7, 'at': now, 'box': [.403, .53, .106, .46], 'dishes': [dish]}
     zone.visitors[7] = visitor
     inventory.sink_visits[7] = [{'start': now-timedelta(seconds=25), 'end': now-timedelta(seconds=4)}]

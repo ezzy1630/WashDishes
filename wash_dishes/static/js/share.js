@@ -1,5 +1,3 @@
-// Send a proof picture the way a phone sends a photo: the share sheet opens with the JPEG attached,
-// so on an iPhone it goes straight into Messages. Browsers that cannot share files download it.
 import { h, icon, toast } from './core.js';
 
 const probe = typeof File === 'function' ? new File([new Uint8Array(1)], 'probe.jpg', { type: 'image/jpeg' }) : null;
@@ -23,7 +21,7 @@ export function sendButton(url, filename, { label = 'Send', kind = 'primary', do
       if (!file) await preload();
       await navigator.share({ files: [file] });
     } catch (e) {
-      if (e.name === 'AbortError') return;  // the share sheet was closed
+      if (e.name === 'AbortError') return;
       // Waiting for the download used up the tap; the picture is ready now, so the next tap works.
       toast(e.name === 'NotAllowedError' ? 'Ready. Tap Send again.' : e.message || 'Could not open sharing.', { error: e.name !== 'NotAllowedError' });
     }

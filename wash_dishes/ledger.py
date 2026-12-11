@@ -1,11 +1,3 @@
-"""Each person's record: the proof pictures someone named as theirs, newest first; and the picture
-of any kept proof, drawn with the name currently on it.
-
-A proof counts against a person once their name was picked on it (its dish is confirmed to them).
-Proofs marked wrong and dishes later disputed or dismissed never count. The dish does not have to
-still be out: washing it two days later does not undo having left it. Proof photos are kept a week
-(proofs.KEEP); older entries keep their date and dish but have no picture.
-"""
 from __future__ import annotations
 
 import json
@@ -25,7 +17,6 @@ _render_lock = threading.Lock()
 
 
 def tally(store: Store) -> list[dict]:
-    """Everyone in the house with how many named proofs they have, most first."""
     with store.lock:
         counts = {row[0]: (row[1], row[2]) for row in store.conn.execute(
             f"SELECT o.resident_id, count(*), max(json_extract(p.data,'$.putting_at')) {NAMED} GROUP BY o.resident_id")}
@@ -35,7 +26,6 @@ def tally(store: Store) -> list[dict]:
 
 
 def person(store: Store, resident_id: int) -> dict:
-    """One person's named proofs with a picture where the photos are still kept."""
     resident = next((r for r in store.residents() if r["id"] == resident_id), None)
     if resident is None:
         raise LookupError("No one with that name.")
@@ -55,13 +45,10 @@ def person(store: Store, resident_id: int) -> dict:
 
 
 def image_url(obligation_id: int, resident_id: int | None) -> str:
-    # Changes with the name on the picture and with its design, so a cached copy is never stale.
     return f"/api/proofs/{obligation_id}/image?v={resident_id or 0}.{VERSION}"
 
 
 def picture(store: Store, obligation_id: int) -> bytes:
-    """The proof picture with the name currently on it (none until someone picks one), drawn from
-    the kept photos once per design and name."""
     with store.lock:
         row = store.conn.execute(f"""SELECT p.data, o.dishes, o.location, r.id resident_id, r.name FROM proofs p JOIN obligations o ON o.id=p.obligation_id
             LEFT JOIN residents r ON r.id=o.resident_id AND {COUNTS} WHERE p.status='ready' AND p.obligation_id=?
@@ -87,5 +74,4 @@ def _at(value: float | None) -> str | None:
 
 
 def _dish(dishes: str, data: dict) -> str:
-    # Same wording as the Send page.
     return dish_name(json.loads(dishes), data.get("checks", {}).get("looks_like"))

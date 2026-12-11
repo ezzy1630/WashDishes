@@ -1,4 +1,3 @@
-// People: who's been leaving dishes and washing them late, plus the household list itself.
 import { fill, h, icon, api, state, emit, avatar, activeResidents, toast, field, form, openSheet, closeSheet, duration, empty, busy, placeholder, pct, segmented, head } from "../core.js";
 import { accountability, RANGES } from "../metrics.js";
 import { scoreboard } from "../scoreboard.js";
@@ -93,7 +92,6 @@ export function peoplePage(main) {
     f.finish(); openSheet("Add person", f);
   }
 
-  // Each housemate's own page: their records, the proof, and a Dispute button; plus their own alerts.
   function personal(r) {
     const linkBox = h("div", { class: "stack" });
     const showLink = token => {
@@ -145,7 +143,6 @@ export function peoplePage(main) {
   return { update(kind) { if (kind === "data" || kind === "history") render(); }, destroy() { clearInterval(tick); } };
 }
 
-// The one-line answer to "who isn't washing their dishes?"
 function verdict(rows, period) {
   if (!rows.some(x => x.incidents)) return `Nobody left dishes out ${period}.`;
   const late = rows.filter(x => x.lateCount).sort((a, b) => b.lateCount - a.lateCount || (b.latePct ?? 0) - (a.latePct ?? 0));

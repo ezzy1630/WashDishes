@@ -86,11 +86,8 @@ def test_visit_confirmation_teaches_the_selected_person_capture(house_client, mo
     assert parse_stamp(evidence['created_at']).timestamp() in [f['at'] for f in visit['frames'] if f['person_boxes']]
     with pytest.raises(ValueError):
         store.add_person_sample(item['id'], [0, 1])
-    # A suggestion is not a teaching label, including when a human chooses someone else.
     store.set_suggestion(item['id'], client.people[1]['id'], .9, {'outfit_today': .99})
     assert store.conn.execute('SELECT count(*) FROM person_samples WHERE resident_id IS NOT NULL').fetchone()[0] == 0
-    # The proof worker can finish later and replace the obligation's active capture.
-    # Naming the displayed visit must still teach its own person, not that replacement.
     later = client.app.state.media.save_snapshot(item['id'], jpeg((220, 40, 20)), 'Who put it down (from footage)')
     store.replace_putdown_samples(item['id'], {'outfit': [0, 1]}, later, at=utcnow())
     if surface == 'operator':
@@ -137,7 +134,6 @@ def test_failed_group_confirmation_rolls_back_identity_replacement(house_client,
 
 
 def teach_gallery(store, people, count=40):
-    """Independent, unique human-labelled heads across five days, with no noisy face cue."""
     from datetime import timedelta
 
     from wash_dishes.identity_fit import refit
@@ -165,7 +161,6 @@ def test_calibrated_arrival_identity_does_not_suggest_a_dish_user(house_client, 
     report = teach_gallery(store, client.people)
     assert report['display_gate']['checked'] == 40
     assert store.identity_display_gate()['active']
-    # Use the same arrival anchor with a head that matches the earned gallery.
     eid = visit['identity_evidence_id']
     capture = json.loads(store.evidence(eid)['capture'])
     capture['cues'] = {'head': [1, 0, 0]}
@@ -194,7 +189,6 @@ def test_visit_verdict_retracts_identity_labels(house_client, monkeypatch, verdi
     assert store.conn.execute('SELECT count(*) FROM person_samples WHERE resident_id IS NOT NULL').fetchone()[0] == 0
     if verdict != 'cant_tell':
         assert client.post(path + '/undo-verdict', json={}).status_code == 200
-        # Undoing a verdict restores the original human-confirmed label, not a camera prediction.
         assert {r[0] for r in store.conn.execute('SELECT resident_id FROM person_samples')} == {client.people[0]['id']}
 
 

@@ -54,7 +54,7 @@ def test_roundtrip_filters_and_rounds_without_retaining_face_features(tmp_path):
         assert raw["box"][0] == .412345
     with Journal(path) as reopened:
         assert list(reopened.frames(0, 2)) == result
-        reopened.close()  # Shutdown and the context manager may both close it.
+        reopened.close()
 
 
 def test_throttle_batches_and_keeps_empty_frames(tmp_path):
@@ -95,7 +95,7 @@ def test_crash_rollback_preserves_prior_batch(tmp_path):
         journal.flush()
         conn = sqlite3.connect(path)
         conn.execute("INSERT INTO frames VALUES(?,?)", (2, json.dumps([DISH])))
-        conn.close()  # Simulate an uncommitted writer disappearing.
+        conn.close()
         assert [f["at"] for f in journal.frames(0, 3)] == [1]
 
 
@@ -164,7 +164,7 @@ def test_person_occlusion_preserves_existing_dish():
     arrival = journal_arrival(sequence, BOX, 419)
     assert isinstance(arrival, Arrival)
     assert arrival.appeared == 10
-    assert not arrival.left_behind  # Cooking/obscuring an already-present pan is not a new arrival.
+    assert not arrival.left_behind
 
 
 def test_long_initial_occlusion_is_departure_not_invented_putdown():
@@ -173,7 +173,7 @@ def test_long_initial_occlusion_is_departure_not_invented_putdown():
     assert isinstance(arrival, Arrival)
     assert arrival.before == 19 and arrival.appeared == 400
     assert arrival.left_behind and arrival.hidden_seconds == 383
-    assert arrival.clear == 403  # Three seconds without the person confirms departure.
+    assert arrival.clear == 403
 
 
 def test_person_changes_during_long_occlusion_are_not_attributed():
@@ -315,7 +315,7 @@ def test_finder_returns_ordered_real_frames_candidates_and_departure_metadata(tm
         assert result["method"] == "journal" and result["candidates"]
         assert result["before"]["at"] < result["putting"]["at"] < result["left"]["at"]
         assert result["before"]["jpeg"] == empty and result["left"]["jpeg"] == dish
-        assert result["before"]["at"] < 20  # Never relabel a detector's late negative as empty.
+        assert result["before"]["at"] < 20
         assert result["putting"]["person_box"] == person["box"]
         assert all(result["left"]["at"] - 5 < c["at"] < result["left"]["at"] for c in result["candidates"])
         assert result["putting_action"] == "putting it down"
@@ -324,8 +324,8 @@ def test_finder_returns_ordered_real_frames_candidates_and_departure_metadata(tm
             checked_people.append(jpeg)
             return []
         rejected = putdown.find_putdown_journal(journal, tmp_path, BOX, 30, 49, people=nobody)
-        assert isinstance(rejected, str)  # An empty exact-person result can never produce a proof.
-        assert len(checked_people) <= 14  # Two clear views, then a bounded candidate budget.
+        assert isinstance(rejected, str)
+        assert len(checked_people) <= 14
 
 
 def test_finder_recovers_a_putdown_that_happened_during_a_journal_gap(tmp_path, monkeypatch):
@@ -360,7 +360,6 @@ def test_finder_recovers_a_putdown_that_happened_during_a_journal_gap(tmp_path, 
             journal.record(at, observe(at)["detections"])
         assert putdown.find_putdown_journal(journal, buffer, BOX, 30, 49) == JOURNAL_ARRIVAL_GAP
 
-        # Feed the gap samples' real timestamps through the detector boundary.
         def replay(start, end, deadline):
             times = iter(range(15, 26))
             return journal_replay.recover(journal, buffer, 0, end,
@@ -395,8 +394,6 @@ def test_patch_rewinds_minutes_late_recognition_to_the_actual_reach(
     with Journal(tmp_path / "journal.db") as journal:
         for t in range(300):
             journal.record(t, frame(t, t >= 200, [person] if 18 <= t <= 20 else [])["detections"])
-        # The last keyframe in the containing clip is too far away, even
-        # though the next clip starts five milliseconds after the lookup.
         seam = 196.005
         first = (0, previous_end, tmp_path / "1-000000.ts")
         second = (seam, 300, tmp_path / f"{next_prefix}-{next_number:06d}.ts")
@@ -464,9 +461,6 @@ def test_settled_view_can_finish_just_past_the_placement_window(tmp_path, monkey
 
 
 def test_departure_occlusion_does_not_discard_the_actual_release(tmp_path, monkeypatch):
-    # The pan is released at 20, but the person still obscures its spot until 28.
-    # Choosing candidates only in the five seconds before the clear Left photo
-    # loses the release and sends the finder backwards to an unrelated episode.
     person = PERSON | {"box": [.2, .2, .25, .5]}
     empty, dish = scene(False), scene(True)
     with Journal(tmp_path / "journal.db") as journal:
@@ -600,7 +594,7 @@ def test_earlier_cutoff_searches_previous_episode_and_excludes_all_later_candida
         cutoff = latest['before']['at']
         earlier = putdown.find_putdown_journal(journal, tmp_path, BOX, 120, 139, earlier_than=cutoff)
         if earlier_kind == 'cup':
-            assert isinstance(earlier, str)  # A previous cup cannot be this pan's arrival.
+            assert isinstance(earlier, str)
             return
         assert isinstance(earlier, dict), earlier
         assert abs(earlier['putting']['at'] - 20) < 3
@@ -641,7 +635,7 @@ def test_finder_stops_between_decodes_when_shared_budget_expires(tmp_path, monke
         monkeypatch.setattr(putdown, 'samples', samples)
         monkeypatch.setattr(putdown, 'decoded_photos', lambda *args, **kwargs: pytest.fail('Budget expired before refinement'))
         assert putdown.find_putdown_journal(journal, tmp_path, BOX, 30, 59, deadline=10) == putdown.SEARCH_TIMEOUT
-        assert len(decoded) == 2 and clock[0] == 12  # At most the in-flight decode may overrun.
+        assert len(decoded) == 2 and clock[0] == 12
 
 
 @pytest.mark.parametrize("detection_every", [1, 5])
@@ -675,7 +669,6 @@ def test_exact_person_check_can_resolve_a_coarse_miss_or_body_box(tmp_path, monk
         assert isinstance(result, dict), result
         assert abs(result['putting']['at'] - 20) < 3
         assert all(c['person_box'] == person['box'] for c in result['candidates'])
-        # A journal hint never bypasses the exact-frame body/absence veto.
         for actual in ([], [PERSON]):
             assert isinstance(putdown.find_putdown_journal(journal, tmp_path, BOX, 30, 49, earlier_than=29,
                                                           people=lambda _: actual), str)

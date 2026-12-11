@@ -40,7 +40,7 @@ def test_sequence_collection_keeps_originals_and_needs_semantic_review(store, me
     assert Image.open(collection.image(item['id'])).size[0] == 1080
     assert collection.image(item['id']).stat().st_size <= 350_000
     assert collection.refresh() == 0
-    assert len(store.obligation(item['id'])['evidence']) == 5  # Four originals and the derived collage.
+    assert len(store.obligation(item['id'])['evidence']) == 5
     reviewed = collection.review(item['id'], saved['fingerprint'], {k: True for k in ('before','using','leaving','later')})
     assert reviewed['status'] == 'ready'
     assert SequenceCollection(store, media).get(item['id'])['status'] == 'ready'
@@ -133,7 +133,7 @@ def test_duplicate_source_pixels_and_predeadline_views_do_not_report_an_issue(st
     assert sequence['captured'] == 3 and not sequence['past_deadline']
     assert sequence['stages'][-1]['url'] is None
     assert not sequence['complete'] and not sequence['followup_captured']
-    assert collection.summary()['attention'] == 1  # Only the first, post-deadline record.
+    assert collection.summary()['attention'] == 1
 
 
 def test_changed_record_blocks_stale_collage_in_original_endpoint_and_zip(authenticated):
@@ -175,7 +175,6 @@ def test_attention_filter_finds_old_cases_before_pagination(store, media):
     old = captured(store, media)
     collection = SequenceCollection(store, media)
     collection.refresh()
-    # Newer baseline records must not bury an unresolved after-deadline case.
     for _ in range(205):
         item = store.create_obligation(None, [{'kind': 'cup', 'quantity': 1}], source='baseline', candidate=True, timing_known=False)
         manifest = {'obligation_id': item['id'], 'past_deadline': False, 'complete': False, 'status': 'incomplete', 'outcome': 'open'}

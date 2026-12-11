@@ -46,7 +46,6 @@ def main() -> None:
                       YOLO_CONFIG_DIR=str(runtime / "vision-settings"), YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false")
     import torch
     torch.set_num_threads(2)
-    # Keep the same weights/analyze path while directing its settings/cache writes to scratch.
     vision = LocalVision(root=root)
     vision.root = runtime
     selected = [s for s in segments(root / "buffer") if s[1] > s[0] and s[1] > args.start and s[0] < args.end]
@@ -78,8 +77,6 @@ def main() -> None:
             for at, jpeg in decoded_photos(segment, fps=args.fps):
                 if args.start <= at <= args.end:
                     analysis = vision.analyze(jpeg)
-                    # Replay windows may run out of order. ByteTrack's process-local
-                    # IDs then have no chronological meaning; retain geometry instead.
                     detections = [{k: v for k, v in d.items() if k != "track_id"} for d in analysis["detections"]]
                     journal.record(at, detections)
                     count += 1

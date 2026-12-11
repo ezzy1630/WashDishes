@@ -238,10 +238,8 @@ def test_training_gallery_contains_no_evaluation_row(store, monkeypatch):
     train=learning.truth(store)
     with store.conn:
         store.conn.execute("INSERT INTO person_samples(obligation_id,created_at,embedding,evidence_id,cue) VALUES(?,?,?,?,'outfit')", (item['obligation_id'],stamp(), '[1,0]',item['evidence_id']))
-        # A later capture on the SAME obligation is not the picture that was labelled.
         store.add_evidence(item['obligation_id'],'later-crop','later.jpg','snapshot','Person crop')
         store.conn.execute("INSERT INTO person_samples(obligation_id,created_at,embedding,evidence_id,cue) VALUES(?,?,?,?,'outfit')", (item['obligation_id'],stamp(), '[0,1]','later-crop'))
-        # A held-out name must never enter the staged trainer database.
         reserved, _ = make_question(store,task='identity')
     label(store,reserved,None,'me',people[1])
     held=learning.truth(store)[1:]

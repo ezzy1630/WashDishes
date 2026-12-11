@@ -23,7 +23,6 @@ def house_client(tmp_path, monkeypatch):
     monkeypatch.setenv('HOUSE_PUBLIC_ORIGIN', 'https://dishwatch.example')
     monkeypatch.setenv('SUPABASE_SECRET_KEY', 'sb_secret_fake')
     monkeypatch.setenv('SUPABASE_JWT_SECRET', 'h' * 40)
-    # Every auth request in this file either uses this fake JWKS or an explicit fake admin.
     key = ec.generate_private_key(ec.SECP256R1())
     jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key())) | {'kid': 'test-ec', 'alg': 'ES256'}
     app = create_app(Config(tmp_path / 'house', password='operator', workers=False))
@@ -73,7 +72,6 @@ def test_start_week_survives_rules_patch_and_bounds_both_week_views(house_client
     item = late(client)
     with store.conn:
         store.conn.execute('UPDATE obligations SET due_at=? WHERE id=?', (stamp(now - timedelta(weeks=2)), item['id']))
-        # A buggy legacy snapshot must neither appear nor lock an ordinary record.
         store.conn.execute('INSERT INTO league_weeks VALUES(?,?,?,?,?)',
                            (prior['start'], prior['end'], prior['closes_at'], stamp(now), '{}'))
     operator(client)
@@ -96,7 +94,6 @@ def test_start_week_survives_rules_patch_and_bounds_both_week_views(house_client
     assert client.get('/api/league/config').json()['start_week'] == beginning
     assert league.start_week(store) == beginning
     assert league.rules(store)['min_points'] == 10
-    # Validation prevents an operator PATCH from replacing the persisted boundary.
     assert client.patch('/api/league/rules', json={'start_week': prior['start']}).status_code == 422
     response = client.post(f"/api/obligations/{item['id']}/action", json={
         'action': 'confirm', 'resident_id': client.people[0]['id']})
@@ -129,7 +126,6 @@ def test_jwt_rejects_expired_wrong_aud_issuer_and_subject(house_client, claims):
 def test_rsa_hs_key_confusion_signature_and_jwks_cache(house_client, monkeypatch):
     client, verifier = house_client, house_client.app.state.house.verifier
     assert client.get('/house/api/me').status_code == 200
-    # A cached EC key is enough: a network outage cannot break valid cached tokens.
     monkeypatch.setattr(verifier, 'fetch_jwks', lambda: pytest.fail('Unnecessary JWKS request'))
     assert client.get('/house/api/me').status_code == 200
     payload = jwt.decode(client.token(), options={'verify_signature': False})
@@ -235,7 +231,6 @@ def test_operator_settlement_closed_week_errors_rate_and_invalid_payloads(house_
         store.conn.execute('UPDATE obligations SET due_at=?,created_at=? WHERE id=?', (stamp(old), stamp(old - timedelta(hours=2)), item['id']))
     response = client.post(path + '/name', json={'resident_id': 1})
     assert response.status_code == 409 and 'closed' in response.json()['detail']
-    # Rate limiting applies per account, even for rejected writes.
     codes = [client.post('/house/api/dishes/99999/name', json={'resident_id': 1}).status_code for _ in range(25)]
     assert 429 in codes
 
@@ -337,7 +332,7 @@ def test_visit_grouping_guess_atomic_naming_disputing_and_settling(house_client)
     grouped = next(v for v in board['visits'] if v['id'] == 'trip-one')
     assert grouped['title'] == 'Pan and 2 bowls'
     assert grouped['dish_ids'] == [pan['id'], bowls['id']] and grouped['points'] == 4
-    assert grouped['guess'] is None  # A stored score has not earned held-out display.
+    assert grouped['guess'] is None
     assert grouped['resident'] is None and sum(r['points'] for r in board['standings']) == 0
     assert eid in grouped['filmstrip_url']
     assert any(v['id'] == f"dish-{single['id']}" for v in board['visits'])
@@ -357,7 +352,6 @@ def test_visit_grouping_guess_atomic_naming_disputing_and_settling(house_client)
     overturned = client.post(path + '/settle', json={'decision': 'not_them'})
     assert overturned.status_code == 200 and overturned.json()['resident'] is None
     assert all(store.obligation(i['id'])['resident_id'] is None for i in (pan, bowls))
-    # The original dish endpoint retains its response shape and follows the visit unit too.
     result = client.post(f"/house/api/dishes/{pan['id']}/name", json={'resident_id': client.people[2]['id']})
     assert result.status_code == 200 and result.json()['id'] == pan['id']
     assert all(store.obligation(i['id'])['resident_id'] == client.people[2]['id'] for i in (pan, bowls))
@@ -518,7 +512,6 @@ def test_arrival_aliases_count_once_and_inherit_visit_review(house_client):
     visit_row = board['visits'][0]
     assert visit_row['dish_ids'] == [canonical] and visit_row['alias_ids'] == list(aliases)
     assert visit_row['title'] == 'Pan' and visit_row['points'] == 2
-    # Legacy dish routes for aliases must reach the canonical naming unit too.
     result = client.post(f"/house/api/dishes/{items[-1]['id']}/name", json={'resident_id': client.people[1]['id']})
     assert result.status_code == 200, result.text
     assert result.json()['points'] == 0 and result.json()['resident']['name'] == 'Bo'
@@ -549,7 +542,6 @@ def test_untimed_named_observation_scores_but_pickup_without_late_photo_does_not
     result = client.post(f"/house/api/visits/dish-{observed['id']}/name", json={'resident_id': client.people[0]['id']})
     assert result.status_code == 200, result.text
     assert client.get('/house/api/week').json()['standings'][0]['points'] == 2
-    # Unknown original arrival must still obey the frozen deadline week.
     with store.conn:
         store.conn.execute('UPDATE obligations SET due_at=? WHERE id=?', (stamp(utcnow() - timedelta(weeks=2)), observed['id']))
     assert client.post(f"/house/api/visits/dish-{observed['id']}/name", json={'resident_id': client.people[1]['id']}).status_code == 409
@@ -705,7 +697,7 @@ def test_media_sizes_follow_actual_jpegs_and_cache_header_reads(house_client, mo
             assert (record['photo_width'], record['photo_height']) == (960, 540)
             assert '/house/media/later?' in record['photo_url']
         assert result['visits'][0]['arrival_seen'] is False
-    assert len(opened) == 2  # Both URLs share a header cache across dish/visit and repeated reads.
+    assert len(opened) == 2
     output = BytesIO()
     Image.new('RGB', (640, 480)).save(output, 'JPEG')
     (store.root / 'media' / 'later.jpg').write_bytes(output.getvalue())
@@ -758,7 +750,6 @@ def test_resident_global_verdict_requires_every_member_nameable(house_client, ve
     assert result.json()['detail'] == "Already named — use That wasn't me to dispute it."
     assert before == [dict(r) for r in store.conn.execute('SELECT * FROM obligations')]
     assert store.conn.execute('SELECT count(*) FROM events').fetchone()[0] == events
-    # Personal hiding still works even on a named/disputed visit.
     assert client.post('/house/api/visits/trip-one/verdict', json={'verdict': 'cant_tell'}).status_code == 200
 
 
@@ -784,7 +775,6 @@ def test_read_budgets_are_separate_and_global(house_client):
     assert client.get('/house/api/week').status_code == 429
     as_person(client, 1)
     assert client.get('/house/api/week').status_code == 200
-    # Authenticated writes do not spend the read or join budgets.
     assert client.post('/house/api/visits/missing/name', json={'resident_id': client.people[0]['id']}).status_code == 404
     house.week_budget.total = 2
     as_person(client, 2)
@@ -830,7 +820,6 @@ def test_overlapping_reads_wait_for_a_slot_and_waiters_are_capped(house_client, 
         overlap = pool.submit(client.get, '/house/api/week')
         time.sleep(.2)
         release.set()
-        # The same phone's overlapping refresh is served once the first read ends.
         assert first.result().status_code == 200 and overlap.result().status_code == 200
     house.week_budget.max_waiting = 0
     entered.clear()
@@ -864,7 +853,6 @@ def test_failed_and_empty_jwks_have_attempt_cooldown(house_client, monkeypatch, 
         first = pool.submit(client.get, '/house/api/me')
         assert entered.wait(5)
         try:
-            # A waiter must return before the refresh's network request completes.
             assert pool.submit(client.get, '/house/api/me').result(timeout=1).status_code == 503
         finally:
             release.set()
@@ -917,7 +905,6 @@ def test_two_real_uvicorn_listeners_separate_trust_and_limiter_pools(tmp_path, m
                         assert edge.post('/house/api/join', json=body, headers={'Cf-Connecting-IP': '192.0.2.1'}).status_code == 400
                     assert edge.post('/house/api/join', json=body, headers={'Cf-Connecting-IP': '192.0.2.1'}).status_code == 429
                     assert edge.post('/house/api/join', json=body, headers={'Cf-Connecting-IP': '2001:db8::1'}).status_code == 400
-                    # Fill the isolated public capacity; a fresh writer is still admitted.
                     app.state.house.join_limiter.entries = {f'join:{i}': [time.monotonic()] for i in range(2048)}
                     assert edge.post('/house/api/join', json=body, headers={'Cf-Connecting-IP': '192.0.2.2'}).status_code == 429
                     assert tail.post('/house/api/visits/missing/name', json={'resident_id': person['id']}, headers={'Authorization': 'Bearer ' + token}).status_code == 404
@@ -940,7 +927,6 @@ def test_media_predicate_cache_budget_and_live_expiry(house_client, monkeypatch)
     eid = visit(client, [item])
     url = client.get('/house/api/week').json()['visits'][0]['filmstrip_url']
     assert client.get(url).status_code == 200
-    # A replay uses the small predicate cache, not a league/catalog recomputation.
     from wash_dishes import house_visits
     catalog = house_visits.catalog
     monkeypatch.setattr(house_visits, 'catalog', lambda *a, **k: pytest.fail('Unnecessary media catalog read'))
@@ -998,7 +984,6 @@ def test_review_evidence_orders_tiers_then_newest_and_closes_weak_pending(house_
         'weights': [3.] + [0.] * 511, 'bias': 0., 'threshold': .5, 'proof_threshold': .8}))
     sample = store.add_dish_sample([1.] + [0.] * 511, .99)
     store.link_dish_sample(sample, strong['id'])
-    # The newest weak record must never precede a fair/strong one.
     with store.conn:
         newest = utcnow() - timedelta(hours=6, minutes=5)
         store.conn.execute('UPDATE obligations SET created_at=? WHERE id=?', (stamp(newest), weak['id']))
@@ -1010,7 +995,6 @@ def test_review_evidence_orders_tiers_then_newest_and_closes_weak_pending(house_
     assert board['visits'][-1]['reason'] == 'Arrival not recorded'
     assert (board['clear_count'], board['weak_count'], board['unreviewed_count']) == (3, 2, 5)
     assert sum(p['points'] for p in board['standings']) == 0
-    # Weak evidence remains nameable by a human who knows, and still scores normally.
     assert client.post(f"/house/api/visits/dish-{weak['id']}/name", json={'resident_id': client.people[0]['id']}).status_code == 200
     named = client.get('/house/api/week').json()
     assert named['weak_count'] == 1 and named['standings'][0]['points'] == 2
@@ -1020,14 +1004,13 @@ def test_review_evidence_orders_tiers_then_newest_and_closes_weak_pending(house_
                            (stamp(old), stamp(old - timedelta(hours=7)), stamp(old)))
     prior = league.week_bounds(now=utcnow() - timedelta(weeks=2))['start']
     with store.conn:
-        store.conn.execute('DELETE FROM league_weeks WHERE start=?', (prior,))  # replace the empty startup fixture
-        # Simulate a league that was already running then; pre-start weeks are never frozen.
+        store.conn.execute('DELETE FROM league_weeks WHERE start=?', (prior,))
         store.conn.execute('UPDATE league_start SET start_week=? WHERE id=1', (prior,))
     frozen = client.get('/house/api/week', params={'start': prior}).json()
     assert frozen['week']['closed'] and frozen['weak_count'] == 0
     assert frozen['clear_count'] == 3 and frozen['unreviewed_count'] == 3
     assert frozen['standings'][0]['points'] == 2
-    assert len(frozen['visits']) == 5  # history survives, including weak evidence
+    assert len(frozen['visits']) == 5
 
 
 def test_confident_saved_still_is_fair_without_arrival_and_expiry_downgrades(house_client):
@@ -1052,9 +1035,9 @@ def test_confident_saved_still_is_fair_without_arrival_and_expiry_downgrades(hou
 
 
 @pytest.mark.parametrize('features,expected', [
-    ([-1, -1], 'weak'),  # every canonical member has an object hint
-    ([-1, 1], 'fair'),   # a real dish keeps the whole trip visible
-    ([-1, None], 'fair'),  # an unscored member cannot be silently hidden
+    ([-1, -1], 'weak'),
+    ([-1, 1], 'fair'),
+    ([-1, None], 'fair'),
 ])
 def test_object_hints_cannot_hide_a_mixed_visit(house_client, features, expected):
     client, store = house_client, house_client.app.state.store
@@ -1121,7 +1104,6 @@ def test_snapshot_thumbnail_preserves_original_and_rechecks_visibility(house_cli
     assert not (store.root / 'house-thumbnails').exists()
     assert client.get(path + '&w=10000').status_code == 400
     assert client.get(path.replace('sig=', 'sig=invalid') + '&w=640').status_code == 403
-    # A warm derived file must not outlive the source's authorization or expiry.
     with store.lock, store.conn:
         store.conn.execute('UPDATE evidence SET expired=1 WHERE id=?', (eid,))
     assert client.get(path + '&w=640').status_code == 404
@@ -1197,7 +1179,6 @@ def test_week_gzip_negotiation_preserves_json_and_private_policy(house_client):
     assert zipped.headers['content-encoding'] == 'gzip'
     assert zipped.headers['cache-control'] == 'private, no-store'
     assert 'accept-encoding' in zipped.headers['vary'].lower()
-    # No photos in this fixture, so signatures cannot tick between the reads.
     assert plain.json() == json.loads(gzip.decompress(compressed))
     assert len(compressed) < len(plain.content)
 
@@ -1214,7 +1195,7 @@ def test_fixed_spot_story_leads_single_dish_visit_without_changing_names_or_memb
     assert '/house/media/test-story?' in data['visits'][0]['filmstrip_url']
     assert '/house/media/test-story?' in data['dishes'][0]['filmstrip_url']
     assert data['visits'][0]['id'] == 'story-visit'
-    assert data['visits'][0]['reason'] is None  # No stale 'No one in the photos'.
+    assert data['visits'][0]['reason'] is None
     assert data['visits'][0]['arrival_seen'] is False
     assert dict(store.conn.execute('SELECT * FROM obligations WHERE id=?',(item['id'],)).fetchone()) == before
     assert [tuple(r) for r in store.conn.execute('SELECT * FROM arrival_visit_members')] == members
@@ -1262,7 +1243,6 @@ def test_reviewed_use_suggestion_counts_only_after_a_normal_human_name(house_cli
     path = f'/house/api/visits/dish-{oid}'
     assert client.get(path + '/guess').json() == {'guess': None}
 
-    # The production scorer and proof media still run against the normal API.
     (store.root / house_suggestions.REPORT).write_text(json.dumps({
         'policy': house_suggestions.POLICY, 'active': True, 'threshold': 2, 'at': stamp(),
         'held_out': {'precision': .9},
@@ -1349,7 +1329,7 @@ def test_empty_week_distinguishes_camera_pause_from_healthy_coverage(house_clien
     assert status()['state'] == 'paused'
     assert status()['since'] == stamp(now)
     learning_state.note(store.root, stamp(now), 0, loaded=True, zones_settled=True)
-    assert status()['state'] == 'unknown'  # No completed recording yet.
+    assert status()['state'] == 'unknown'
     marker = store.root / 'last-closed-segment'
     marker.touch()
     os.utime(marker, (now.timestamp(), now.timestamp()))

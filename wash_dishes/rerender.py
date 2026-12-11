@@ -23,7 +23,6 @@ from .store import Store, parse_stamp, stamp, utcnow
 
 
 class ReadJournal:
-    """No schema preparation, WAL changes or writes, including during a dry run."""
 
     def __init__(self, path: Path, fallback=()):
         self.path, self.fallback = path, fallback
@@ -68,7 +67,6 @@ def targets(conn, *, now=None):
 
 
 def inventory(root: Path, *, now=None, use_context=False, after_visit_id='', obligation_id=None):
-    # The selected root must already exist. Dry runs never create a DB/settings.
     with sqlite3.connect((root / "history.db").resolve().as_uri() + "?mode=ro", uri=True) as conn:
         ids = targets(conn, now=now)
         visits = []
@@ -138,8 +136,6 @@ def run(root: Path, *, apply=False, limit=100, offset=0, now=None, use_context=F
 
 
 def _apply(root, plan, actions, result, *, now, use_context):
-    # Only explicit --apply opens the existing root for mutation. No runtime,
-    # models, replay, identity callback or new visit membership is constructed.
     store = Store(root)
     try:
         media = Media(root, store)
@@ -174,8 +170,6 @@ def _apply(root, plan, actions, result, *, now, use_context):
                 boxes,
                 deadline=deadline-2 if use_context else deadline,
             )
-            # Do not substitute a partial window or a nearby visitor for missing
-            # original endpoints. Keep the old image when its sources have expired.
             endpoints = [f for f in found['frames'] if not f.get('use_visit')]
             decoded_endpoints = [f for f in frames if not f.get('use_visit')]
             if (
@@ -213,8 +207,6 @@ def _apply(root, plan, actions, result, *, now, use_context):
                 window=window,
                 frames=[{k: v for k, v in f.items() if k != "jpeg"} for f in frames],
             )
-            # Read back before replacing; a concurrent membership/identity edit
-            # must not be lost. Expiry is never extended by re-rendering.
             with media.lock, store.lock, store.conn:
                 current = store.conn.execute(
                     "SELECT metadata FROM arrival_visits WHERE id=?", (visit["visit_id"],)

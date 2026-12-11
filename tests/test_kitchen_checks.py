@@ -20,7 +20,6 @@ def local(hour, minute=0, day=12):
 def test_a_check_is_due_from_its_time_until_it_is_done_or_given_up(store):
     assert checks.due(store, local(22, 59)) is None
     assert checks.due(store, local(23, 5)) == "2026-10-12 23:00"
-    # After midnight, last night's check is still the one due.
     assert checks.due(store, local(0, 30, day=13)) == "2026-10-12 23:00"
     assert checks.due(store, local(2, 1, day=13)) is None
     assert store.check("2026-10-12 23:00")["status"] == "missed"
@@ -41,10 +40,10 @@ class Dataset:
 
 def test_a_check_links_what_is_out_to_open_records_and_its_answer_teaches(store, media):
     left = store.create_obligation(None, [{"kind": "plate", "quantity": 1}], source="vision", candidate=True, at=utcnow() - timedelta(hours=3))
-    detections = [{"kind": "plate", "score": 0.8, "box": [0.1, 0.6, 0.05, 0.05]},   # the open record's plate
-                  {"kind": "cup", "score": 0.7, "box": [0.45, 0.6, 0.04, 0.05]},    # in the sink, nobody's yet
-                  {"kind": "bowl", "score": 0.9, "box": [0.65, 0.6, 0.05, 0.05]},   # on the clean rack: not counted
-                  {"kind": "cup", "score": 0.8, "box": [0.2, 0.7, 0.04, 0.05]}]     # the second look says no
+    detections = [{"kind": "plate", "score": 0.8, "box": [0.1, 0.6, 0.05, 0.05]},
+                  {"kind": "cup", "score": 0.7, "box": [0.45, 0.6, 0.04, 0.05]},
+                  {"kind": "bowl", "score": 0.9, "box": [0.65, 0.6, 0.05, 0.05]},
+                  {"kind": "cup", "score": 0.8, "box": [0.2, 0.7, 0.04, 0.05]}]
     rejected = [0.2, 0.7, 0.04, 0.05]
 
     def verify(image, box):

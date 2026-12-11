@@ -1,4 +1,3 @@
-"""Additive SQLite upgrades shared by the league and house sign-in API."""
 from __future__ import annotations
 
 import re
@@ -55,7 +54,6 @@ def migrate(conn) -> None:
 
 
 def slug_for(store, resident: dict) -> str:
-    """Persist a unique login once; duplicate/Unicode names never share an auth account."""
     row = store.conn.execute('SELECT auth_slug FROM residents WHERE id=?', (resident['id'],)).fetchone()
     if row['auth_slug']:
         return row['auth_slug']

@@ -1,11 +1,9 @@
-// How well it's working: the measures everyone in the house can check, week by week.
 import { h, pct } from "./core.js";
 
 const share = (n, d) => d ? `${n} of ${d}` : "—";
 const sum = (weeks, key) => weeks.reduce((n, w) => n + (w[key] || 0), 0);
 const day = iso => new Date(`${iso}T12:00:00`).toLocaleDateString([], { month: "short", day: "numeric" });
 
-// One sentence over the recent weeks, then the table, then what the self-improvement jobs did.
 export function scoreboard(board, { recent = 4, admin = true } = {}) {
   const weeks = board?.weeks || [];
   const last = weeks.slice(-recent);

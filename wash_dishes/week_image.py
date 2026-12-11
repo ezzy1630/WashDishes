@@ -1,4 +1,3 @@
-"""Small chat-ready weekly result, drawn from the same league result as the dashboard."""
 from __future__ import annotations
 
 from datetime import date, timedelta

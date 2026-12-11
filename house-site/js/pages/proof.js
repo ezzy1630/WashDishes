@@ -92,7 +92,7 @@ export function previewCollage(dish, pair = null) {
   void load("pair");
 }
 
-/** The proof photos as one tappable media frame; tapping opens the preview and share sheet. @param {Dish} dish */
+/** @param {Dish} dish */
 export function verifiedProof(dish) {
   const preview = h("img", {
     class: "proof-use", hidden: true,

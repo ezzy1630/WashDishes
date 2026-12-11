@@ -1,11 +1,3 @@
-"""Twice-daily kitchen check: a look at every counter and the sink once the kitchen is quiet.
-
-Whatever is still out late at night or first thing in the morning wasn't washed, however it got
-there and whether or not the camera saw who left it. Each check links what it finds to the open
-records, adds that photo to them as proof, and asks a person to confirm the outlines once. Those
-answers are labels for the second look and, when nothing was missed, a fully labeled frame for
-the detector.
-"""
 from __future__ import annotations
 
 import os
@@ -18,14 +10,9 @@ from .store import Store
 from .vision import box_iou
 
 CHECK_TIMES = ("23:00", "07:00")
-# The kitchen must have been still and empty this long, so nobody is mid-cleanup.
 QUIET_SECONDS = 60
-# A check that can't find a quiet moment within this long is recorded as missed.
 GIVE_UP = timedelta(hours=3)
 CHECK_ROLES = ("dirty", "sink")
-# Recall matters more than precision here: a person confirms every outline. The detector is unsure
-# of dishes sitting still in dim light, so a check looks lower than live tracking, but only when
-# the second look is there to drop the junk that lets in.
 CHECK_SCORE = 0.2
 
 
@@ -34,13 +21,11 @@ def timezone() -> ZoneInfo:
 
 
 def label(slot: str) -> str:
-    """'11 PM' or '7 AM' from a slot key such as '2026-10-12 23:00'."""
     hour = int(slot[11:13])
     return f"{hour % 12 or 12} {'AM' if hour < 12 else 'PM'}"
 
 
 def due(store: Store, now: datetime) -> str | None:
-    """The slot to check now, if any; a slot past its window is recorded as missed instead."""
     local = now.astimezone(timezone())
     for days in (0, 1):
         day = (local - timedelta(days=days)).date()
@@ -59,8 +44,6 @@ def due(store: Store, now: datetime) -> str | None:
 
 def run(store: Store, media: Any, dataset: Any, slot: str, observed_at: datetime, image: Any, jpeg: bytes, areas: list[dict],
         detect: Callable[[dict], list[dict]], items: list[dict], verify: Callable[[Any, list[float]], dict | None] | None) -> dict:
-    # One look per area: a crop the size of one counter shows the detector each dish at several
-    # times the resolution of one pass over them all, which found nothing in a dim kitchen.
     found: list[dict] = []
     for watched in (a for a in areas if a["role"] in CHECK_ROLES):
         for detection in detect(watched):
@@ -101,7 +84,6 @@ def run(store: Store, media: Any, dataset: Any, slot: str, observed_at: datetime
 
 
 def answer(store: Store, dataset: Any, check_id: int, verdicts: list[bool], missed: int) -> dict:
-    """Confirm the outlines; with nothing missed, the photo is a fully labeled training frame."""
     record = store.answer_check(check_id, verdicts, missed)
     if record["frame_id"] and missed == 0:
         try:
@@ -112,7 +94,6 @@ def answer(store: Store, dataset: Any, check_id: int, verdicts: list[bool], miss
 
 
 def summary(store: Store) -> list[dict]:
-    """Recent checks for the dashboard: how many dishes were out, and how many have nobody named."""
     result = []
     for check in store.checks():
         kept = check["answer"]["verdicts"] if check["answer"] else [True] * len(check["dishes"])

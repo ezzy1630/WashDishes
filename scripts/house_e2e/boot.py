@@ -1,4 +1,3 @@
-"""Serve the isolated fixture or the output of a recorded-kitchen replay."""
 from __future__ import annotations
 
 import asyncio
@@ -32,11 +31,6 @@ def local_network_only(event, args):
 
 
 def install_fixture_clock(clock_file: Path):
-    """Advance only this child process's wall clock to exercise real URL expiry.
-
-    No expiry policy, verifier, HTTP route or monotonic timeout is replaced.
-    The browser restores the offset before continuing with other actions.
-    """
     real_time = time.time
 
     def wall_time():
@@ -51,8 +45,6 @@ def install_fixture_clock(clock_file: Path):
         def utcnow(cls):
             return datetime.utcfromtimestamp(wall_time())
 
-    # All product modules are already imported by create_app. Keep this adapter
-    # outside product code; both common wall-clock idioms see the same offset.
     for name, module in list(sys.modules.items()):
         if name.startswith("wash_dishes.") and module:
             for attribute, value in list(vars(module).items()):

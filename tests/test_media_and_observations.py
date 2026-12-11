@@ -36,7 +36,6 @@ def test_retention_expires_media_but_preserves_ledger(store, media):
 def test_confirmed_overdue_evidence_is_promoted(store, media):
     owner = store.add_resident("A")["id"]
     item = make_item(store, minutes=100, owner=owner)
-    # Save ordinary evidence before the overdue observation.
     from wash_dishes.store import stamp
     path = media.safe_path("example.jpg")
     path.write_bytes(b"image")
@@ -93,14 +92,12 @@ def test_frame_mailbox_remains_available_while_model_lock_is_held(store, media):
 
 
 def test_a_frame_is_journaled_with_the_closer_area_looks_made_for_it(store, media):
-    # The full-room pass misses small sink dishes; only the area look saw this cup.
     runtime = Runtime(Config(store.root, workers=False), store, media)
     sink = {"id": "sink", "role": "sink", "box": [.5, .5, .4, .4]}
     person = {"kind": "person", "score": .9, "box": [.1, .1, .2, .6]}
-    # The room pass is kept as it was, including two names for one pot.
     pot, bowl = {"kind": "pot", "score": .4, "box": [.7, .7, .1, .1]}, {"kind": "bowl", "score": .3, "box": [.7, .7, .1, .1]}
     cup = {"kind": "cup", "score": .5, "box": [.6, .6, .05, .05]}
-    stray = {"kind": "bowl", "score": .6, "box": [.1, .8, .05, .05], "detail_area": "sink"}  # outside its area
+    stray = {"kind": "bowl", "score": .6, "box": [.1, .8, .05, .05], "detail_area": "sink"}
     at = utcnow()
     runtime._remember_frame(at, [person, pot, bowl], [cup, dict(cup), stray, dict(pot)], [sink])
     runtime.journal.flush()
@@ -237,8 +234,6 @@ def test_deadline_scan_work_stays_bounded_with_unrelated_movement_history(store)
     def budget():
         nonlocal steps
         steps += 1
-        # Count SQLite work rather than wall time: slow/shared Jetsons must not
-        # flake, and unrelated history must not be rescanned for every dish.
         return int(steps >= 1200)
 
     store.conn.set_progress_handler(budget, 1000)
@@ -265,11 +260,10 @@ def test_before_deadline_removal_preserves_movement_reopen_and_timer_boundaries(
             if key == 'recent':
                 at = now - timedelta(minutes=20)
             elif key == 'at_deadline':
-                at = now - timedelta(minutes=90)  # fixture's 90-minute deadline
+                at = now - timedelta(minutes=90)
             event('dish_picked_up', item['id'], at=at)
     event('dish_moved', records['moved_back']['id'], at=now-timedelta(minutes=110))
     event('reopen', records['reopened']['id'], at=now-timedelta(minutes=110))
-    # A global event with a NULL obligation must not act as another dish's pickup.
     event('dish_picked_up', at=now-timedelta(minutes=120))
     with store.lock, store.conn:
         store.conn.execute('UPDATE obligations SET timing_known=0 WHERE id=?', (records['unknown_timer']['id'],))

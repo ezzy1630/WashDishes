@@ -68,7 +68,6 @@ def test_no_before_faked_when_reference_is_already_present():
 
 def test_body_covering_spot_is_not_an_arrival():
     history = History(covered=True)
-    # Only the body changes pixels. The actual dish is already present.
     def decode(t):
         return t, image(not 20<=t<=60)
     result = dish_story.select(history, None, item(), now=239, decode=decode)
@@ -91,7 +90,6 @@ def test_jobs_preserve_names_membership_and_proof_checks(store, media, monkeypat
     now = datetime.now(timezone.utc)
     dish = store.create_obligation(None,[{'kind':'pan','quantity':1}],candidate=True,source='vision',
                                    at=now-timedelta(hours=3),box=BOX)
-    # Use real schema: null reason must not block the next pending dish.
     second = store.create_obligation(None,[{'kind':'cup','quantity':1}],candidate=True,source='vision',
                                      at=now-timedelta(hours=3),box=BOX)
     worker = Stories(store,media,History())
@@ -284,8 +282,6 @@ def test_during_crop_can_be_visible_inside_person_rectangle():
 def test_two_hidden_during_panels_do_not_get_promoted_to_story():
     history = History(covered=True)
     def decode(at):
-        # A dish arrives while someone covers the target, but no during view
-        # ever shows it. Clear before/reference/after alone are insufficient.
         return at, image(at>=65)
     result = dish_story.select(history,None,item(),now=239,decode=decode)
     assert isinstance(result,str) and 'Arrival unknown' in result

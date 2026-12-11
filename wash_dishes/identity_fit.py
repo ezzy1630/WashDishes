@@ -1,4 +1,3 @@
-"""Human-only identity learning, day-held-out adoption and calibrated house guesses."""
 from __future__ import annotations
 
 import hashlib
@@ -21,17 +20,11 @@ LAST_RUN_FILE = "identity-fit-last.json"
 MIN_CASES = 40
 PRIOR = 0.05
 STEPS, RATE, MAX_WEIGHT = 400, 0.05, 4.0
-# Fixed score bands, never probabilities. Calibration includes abstentions in coverage.
 DISPLAY_THRESHOLDS = tuple(range(13))
 Case = tuple[int, dict[int, dict[str, float]]]
 
 
 def observations(store: Store, *, independent: bool = False) -> list[dict]:
-    """Only human-labelled active sightings, never predictions or disputed/dismissed labels.
-
-    A resident_id in person_samples is written only by human review. Legacy imported human
-    labels remain usable even when they predate the immutable prediction events.
-    """
     tz = ZoneInfo(os.getenv("WASHDISHES_TIMEZONE", "America/Los_Angeles"))
     with store.lock:
         rows = store.conn.execute("""SELECT s.obligation_id id, min(s.resident_id) truth FROM person_samples s
@@ -80,7 +73,6 @@ def accuracy(weights: dict[str, float], data: list[Case]) -> float | None:
 
 
 def fit(data: list[Case]) -> dict[str, float]:
-    """Softmax over housemates, maximising the confirmed person's share, by gradient descent."""
     cues = sorted({cue for _, scored in data for features in scored.values() for cue in features})
     weights = {cue: 1.0 for cue in cues}
     for _ in range(STEPS):
@@ -118,7 +110,6 @@ def summary(predictions: list[dict], protocol: str) -> dict:
 
 def evaluate(store: Store, *, past_only: bool = False, leave_one_day_out: bool = False,
              enrolled_faces: dict[int, list[list[float]]] | None = None) -> dict:
-    """Capture-time replay or day-excluded gallery; all human cases include abstentions."""
     if past_only and leave_one_day_out:
         raise ValueError('Choose capture-time or leave-one-day-out evaluation.')
     predictions = []
@@ -133,11 +124,6 @@ def evaluate(store: Store, *, past_only: bool = False, leave_one_day_out: bool =
 
 
 def day_excluded(store: Store, data: list[dict], current: dict[str, float]) -> tuple[dict, dict]:
-    """Fit weights without the test day AND remove its labels from training galleries.
-
-    Each training observation also excludes its own day. Repeated dishes/crops cannot increase
-    the evaluation count. Both models use the real discriminating-cue/abstention policy.
-    """
     candidate_rows, current_rows = [], []
     all_observations = observations(store)
     for day in sorted({r['day'] for r in data}):
@@ -158,7 +144,6 @@ def day_excluded(store: Store, data: list[dict], current: dict[str, float]) -> t
 
 
 def display_gate(evaluation: dict) -> dict:
-    """Broadest fixed score band with 30 independent checks and at least 90% precision."""
     for threshold in DISPLAY_THRESHOLDS:
         rows = [r for r in evaluation['rows'] if r['guess'] is not None and r['score'] is not None and r['score'] >= threshold]
         correct = sum(r['truth'] == r['guess'] for r in rows)
@@ -169,11 +154,6 @@ def display_gate(evaluation: dict) -> dict:
 
 
 def refit(store: Store) -> dict:
-    """Nightly fit-identity timer: adopt only strict day-held-out improvement, never on training fit.
-
-    Hold the gallery lock until publication; a concurrent undo cannot calibrate retracted labels.
-    The separate timer process reads a SQLite snapshot, so validate the revision again before writing.
-    """
     with store.lock:
         revision = store.identity_revision()
         data = observations(store, independent=True)
@@ -194,7 +174,6 @@ def refit(store: Store) -> dict:
             measured = candidate
         if revision != store.identity_revision():
             return report | {'adopted': False, 'reason': 'Human labels changed during fitting; retry next night.'}
-        # SQLite write lock makes revision check + publication atomic against other processes' reviews.
         with store.conn:
             store.conn.execute('BEGIN IMMEDIATE')
             if revision != store.identity_revision():
@@ -210,10 +189,6 @@ def refit(store: Store) -> dict:
 
 
 def add_faces(store: Store, face_of, clip_face_of=None) -> dict:
-    """Rebuild from the named body crop. Preserve but never reuse unanchored clip face rows.
-
-    clip_face_of is retained for old callers; whole-visit clips cannot establish who the face belongs to.
-    """
     with store.lock:
         rows = store.conn.execute("""SELECT s.obligation_id, s.created_at, s.context, s.evidence_id, s.resident_id, s.hint_resident_id, e.filename
             FROM person_samples s JOIN evidence e ON e.id=s.evidence_id WHERE s.cue='outfit' AND e.expired=0
@@ -230,6 +205,5 @@ def add_faces(store: Store, face_of, clip_face_of=None) -> dict:
                 VALUES(?,?,?,?,?,?,'face',?)""", (row["obligation_id"], row["resident_id"], row["hint_resident_id"], row["created_at"],
                                                    json.dumps([round(v, 5) for v in embedding]), row["evidence_id"], row["context"]))
         added += 1
-    # Sightings still waiting for a name are re-scored with the new faces.
     refreshed = store.refresh_identity_suggestions()
     return {"sightings": len(rows), "faces_added": added, "clip_faces_merged": 0, "suggestions_changed": refreshed}

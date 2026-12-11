@@ -1,4 +1,3 @@
-"""Optional offline CPU wrists for ranking, never a use/ownership classifier."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,8 +24,6 @@ class PoseRanker:
         image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         height,width = image.shape[:2]
         bx,by,bw,bh = box
-        # A distant seated person's torso is missed at full-frame 640px. Focus
-        # on this work surface and the space above it, retaining head and arms.
         left,top = int(max(0,bx-.22)*width),int(max(0,by-.45)*height)
         right,bottom = int(min(1,bx+bw+.22)*width),int(min(1,by+bh+.18)*height)
         focused = image[top:bottom,left:right]

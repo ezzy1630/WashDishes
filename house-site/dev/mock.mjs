@@ -452,14 +452,12 @@ async function body(req) {
 }
 const server = http.createServer(async (req, res) => {
   try {
-    // Mirror deployment CSP while allowing loopback HTTP for the test server.
     for (const { key, value } of headers)
       if (key !== "Strict-Transport-Security")
         res.setHeader(
           key,
           key === "Content-Security-Policy"
             ? value.replace("; upgrade-insecure-requests", "") +
-                // The operator preview borrows the dashboard's fonts; the site has none.
                 (req.url.startsWith("/dev/learning-operator") ? "; font-src 'self'" : "")
             : value,
         );

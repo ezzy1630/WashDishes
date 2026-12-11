@@ -1,8 +1,3 @@
-"""Recover localized earlier candidates from original saved detector captures.
-
-A matching box and overlapping person are candidates, not identity or responsibility.
-Never backdate the clock from a detector miss or infer washing from disappearance.
-"""
 from __future__ import annotations
 
 import json
@@ -36,7 +31,6 @@ def earlier_candidates(item: dict, labels: list[dict]) -> tuple[dict | None, dic
     if not candidates:
         return None, None
     using = candidates[-1]
-    # Earlier context only: a missing detector box does not prove the dish absent.
     before = next((f for f in reversed(frames) if f['created_at'] < using['created_at']
                    and not any(p['kind'] == 'person' and overlap(p['box'], item['box']) > 0 for p in f.get('predicted', []))), None)
     return before, using
@@ -119,12 +113,6 @@ class EvidenceRecovery:
         return recovered
 
     def _saved_labels(self, infos):
-        """Cache parsing, never file availability or the outcome of a search.
-
-        ctime and inode also invalidate rewrites/replacements with restored mtime.
-        Photos are rechecked for each eligible window, so deleted originals cannot
-        become recovery candidates from the cache.
-        """
         labels = []
         for path, info in infos.items():
             version = (info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_ino)
@@ -134,7 +122,6 @@ class EvidenceRecovery:
                     cached = (version, json.loads(path.read_text()))
                     self._labels[path] = cached
                 label = cached[1]
-                # Match the dataset's validation before considering its time range.
                 self.dataset._check_id(label['id'])
                 labels.append(label)
             except (OSError, ValueError, KeyError, LookupError):
@@ -147,7 +134,6 @@ class EvidenceRecovery:
         return len(matches) == 1 and matches[0][0]['id'] == item['id']
 
     def _journal(self, item, stages, items):
-        """Recover event-time originals before searching sparse training captures."""
         end = parse_stamp(item['created_at'])
         area = next((a for a in self.store.settings()['areas'] if a['name'] == item['location']
                      and a['role'] in ('dirty', 'sink')), None)

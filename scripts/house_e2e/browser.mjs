@@ -1,4 +1,3 @@
-// Real Chrome via CDP; all traffic is restricted to the three loopback origins.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, createPrivateKey, generateKeyPairSync, sign } from 'node:crypto';
@@ -103,13 +102,11 @@ async function showStandings(actor, theo, wren, pick, label, duty = /Ezzy/) {
   await actor.page.goto(cfg.site + '/league');
   await actor.page.getByRole('heading', { name: 'League', exact: true }).waitFor();
   for (const [name, expected] of [['Theo', theo], ['Wren', wren]]) {
-    // Every housemate is listed, so a zero score renders as 0 rather than a missing row.
     const row = actor.page.locator('.rankings li').filter({ has: actor.page.locator('.rank-name > span:first-child', { hasText: new RegExp(`^${name}$`) }) });
     assert.equal(await row.locator('.points-value').innerText(), String(expected || 0), `${name} rendered points`);
   }
   const source = await week(actor);
   const line = await actor.page.locator('.next-week .row-text').innerText();
-  // The line is worded on the site, but its numbers and name must be the API's.
   if (pick) assert.equal(line, `Theo\nOn track for next week · ${source.pick.points} pts, ${source.pick.lead} ahead`);
   else {
     assert(!/Theo|Wren/.test(line) && /next week|tie|close/i.test(line), `no pick named: ${line}`);
@@ -208,7 +205,6 @@ async function join(name, email = `${name}@highest-house.ezzyrappeport.com`) {
   return { page, token: auth.access_token, name };
 }
 
-/** Me is the header button on phones; pushed screens show Back there, so return to Dishes first. */
 async function openMe(page) {
   if (!await page.locator('a.navbar-me').count())
     await page.getByRole('link', { name: /^Dishes(, \d+ waiting)?$/ }).click();
@@ -216,7 +212,6 @@ async function openMe(page) {
   await page.locator('.mine-page').waitFor();
 }
 
-/** Naming opens from its row on Dishes, the way a resident reaches it. */
 async function openNaming(page) {
   await page.getByRole('link', { name: /^Dishes(, \d+ waiting)?$/ }).click();
   await page.getByRole('link', { name: rx('nameStrip') }).click();
@@ -236,7 +231,6 @@ async function workerSightingsJourney() {
   const home = await week(actor);
   const row = home.cleanup_items.find(entry => entry.id === item.id);
   assert.deepEqual(row?.sightings.map(s => s.at), item.frames.map(s => s.at));
-  // Dishes opens on the list of dishes left out; each row pushes to the dish with its proof.
   await page.locator('#main h1', { hasText: 'Dishes' }).waitFor();
   const listed = page.locator(`.dish-row[data-dish-id="${item.id}"]`);
   await listed.waitFor();
@@ -259,7 +253,6 @@ async function workerSightingsJourney() {
     await page.waitForFunction(() => document.documentElement.dataset.shareReceipt);
     return page.evaluate(() => JSON.parse(document.documentElement.dataset.shareReceipt));
   };
-  // With earlier handling the card leads with the two-photo activity view; otherwise the two sightings.
   const view = item.activity ? 'activity' : 'sightings';
   const expectedName = item.activity ? `kitchen-${item.id}-activity.jpg` : `kitchen-sightings-${item.id}.jpg`;
   const source = await fetch(cfg.api + route + (item.activity ? '?view=activity' : ''), {headers: {Authorization: 'Bearer ' + actor.token}});
@@ -622,7 +615,6 @@ async function dispute(actor, visit, label) {
   const note = actor.page.locator('textarea');
   if (await note.count()) await note.fill('Synthetic E2E dispute: please review this visit.');
   const submit = actor.page.getByRole('button', { name: rx('disputeSubmit') });
-  // A one-tap dispute may already have saved; otherwise submit its form.
   if (await note.count()) {
     await submit.click();
   }
@@ -815,7 +807,6 @@ async function journey() {
   await operatorPage.goto(cfg.privateApi+'/#/setup/learning');
   await operatorPage.getByText('No learning runs yet.',{exact:true}).waitFor();
   await screenshot(operatorPage,'operator-learning-panel');
-  // Inspect the real authenticated operator routes at the same sizes/themes as the house site.
   for (const [width, height] of [[390,844], [1280,800]]) {
     await operatorPage.setViewportSize({width, height});
     for (const theme of ['light','dark']) {
@@ -850,7 +841,6 @@ async function journey() {
   assert.equal(single.points, 1);
   assert.equal(multi.guess, null, 'Bulk week data must keep the offer scoped to the open naming case');
   assert(multi.filmstrip_url, 'Shared arrival filmstrip URL missing');
-  // Real verdict response -> production parser -> refreshed review history.
   await openNaming(wren.page);
   const review = await card(wren.page, multi);
   const verdictResponse = wren.page.waitForResponse(r => r.url().endsWith(`/visits/${multi.id}/verdict`) && r.request().method() === 'POST');
@@ -878,8 +868,6 @@ async function journey() {
   assert.equal(state.verdicts.length,0);
   await wren.page.goto(cfg.site + '/');
   await nameVisit(wren, multi, 'Theo', true);
-  // The fair pot precedes the weak cup now. Exercise the real private skip,
-  // then opt into weak evidence; another resident can still name the pot later.
   await openNaming(wren.page);
   const potReview = await card(wren.page, pot);
   const skippedPot = wren.page.waitForResponse(r => r.url().endsWith(`/visits/${pot.id}/verdict`) && r.request().method() === 'POST');
@@ -917,7 +905,6 @@ async function journey() {
   assert.equal(state.unnamed_count, 3);
   assert.equal(state.unreviewed_count, 1);
   await showStandings(wren, 0, 1, null, 'overturned-back-to-unnamed');
-  // Exercise the lead threshold independently of the minimum-points threshold.
   await wren.page.reload();
   await nameVisit(wren, multi, 'Theo');
   await milo.page.reload();
@@ -931,7 +918,6 @@ async function journey() {
   assert.equal(closed.week.closed, true);
   await refused(`/house/api/visits/${closedVisit.id}/name`, { token: wren.token, method: 'POST', body: { resident_id: cfg.fixture.residents.wren } }, [409]);
   assert.equal(closedVisit.can_name, false, 'Closed-week visit must not offer naming');
-  // Past weeks opens from its row on League.
   await wren.page.getByRole('link', { name: 'League', exact: true }).click();
   await wren.page.getByRole('link', { name: 'Past Weeks' }).click();
   await wren.page.locator('.past-page .row').first().waitFor();

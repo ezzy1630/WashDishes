@@ -26,7 +26,6 @@ const payload = (pick) => ({
     min_points: 4,
     min_lead: 2,
   },
-  // Deliberately unrelated totals: a view must render the authoritative decision, not derive it.
   standings: [{ resident_id: 1, name: "Theo", points: 99, dishes: 99 }],
   pick,
   on_duty: null,

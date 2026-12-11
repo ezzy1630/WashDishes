@@ -1,4 +1,3 @@
-"""A conservative review hint on tight CLIP crops; never an admission or scoring gate."""
 from __future__ import annotations
 
 import json
@@ -11,7 +10,6 @@ from .remembered import EMBEDDING_SIZE, saved_embedding, similarity
 
 @lru_cache(maxsize=4)
 def _read(data: bytes) -> dict | None:
-    # Keyed on content: an in-place rewrite can keep the same size and mtime tick.
     try:
         value = json.loads(data)
         weights, bias = value['weights'], value['bias']
@@ -28,11 +26,6 @@ def _read(data: bytes) -> dict | None:
 
 
 def probe(root: Path) -> dict | None:
-    """Only an explicitly adopted operator model is active; otherwise abstain.
-
-    No image/model inference, downloads or writes happen on the house API path.
-    The bundled calibration candidate increased review burden and is not adopted.
-    """
     path = root / 'models' / 'dish-review-probe.json'
     try:
         return _read(path.read_bytes())

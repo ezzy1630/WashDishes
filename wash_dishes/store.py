@@ -17,23 +17,15 @@ from .process_lock import process_lock
 from .remembered import MAX_EXEMPLARS, SIMILARITY_THRESHOLD, similarity, unit_embedding
 from .vision import EXTRA_COOKWARE
 
-# Legacy ranking features remain useful for fit diagnostics. Displaying a guess additionally requires
-# an absolute visual match and separation from the next resident; clothing never crosses local dates.
 IDENTITY_CUES = {"face": (0.25, 8.0), "head": (0.78, 10.0), "outfit_today": (0.75, 10.0), "outfit": (0.88, 1.5)}
 STATURE_SPREAD = 0.02
 IDENTITY_WEIGHTS_FILE = "identity-weights.json"
-# A dismissal with one of these notes means "the camera saw something that isn't a dish". Other
-# dismissals (already there at startup, a different dish, system cleanups) say nothing about that.
 NOT_A_DISH_NOTES = ("", "Not a dish")
 UNCLAIMED_NOTE = "Gone before anyone knew whose it was"
-# Closed as a real dish whose owner nobody could see: a dish for training, no one's for the scoreboard.
 CANT_TELL_NOTE = "Can't tell whose it was"
-# A dish picked up and not put down again in view within this time was carried away (inventory.MOVE_WINDOW).
 CARRY_WINDOW = timedelta(minutes=30)
-# Camera records without a fresh matching sighting for this long stop being currently out.
 UNPROVABLE_AFTER = timedelta(hours=24)
 UNPROVABLE_NOTE = "Gone before anyone named whose it was"
-# Closed by the camera after the deadline: the dish is no longer out, but it was out late.
 TAKEN_LATE_NOTE = "Taken away after its deadline and not put down again in view. Still late; whether it was washed was not observed."
 WASHED_LATE_NOTE = "Seen going through the sink onto a clean rack after its deadline. Still late; washing itself was not verified."
 REMOVED_REVIEWED_NOTE = 'Removal confirmed by a person; washing was not observed.'
@@ -43,9 +35,6 @@ MISSING_NOTE = "No recent sighting; location and washing outcome unknown. No new
 REMOVED_UNVERIFIED_NOTE = "Taken away, but continuous presence past the deadline was not verified. Washing was not observed."
 CAMERA_CLOSED_NOTES = (TAKEN_LATE_NOTE, WASHED_LATE_NOTE, REMOVED_REVIEWED_NOTE, PUT_AWAY_NOTE,
                        LEFT_OUT_UNKNOWN_NOTE, MISSING_NOTE, REMOVED_UNVERIFIED_NOTE)
-# Camera naming turns on only once human-checked suggestions are measured accurate enough, over the
-# most recent checks so a drop in accuracy turns it off again. Every fifth eligible record stays a
-# human spot check, because corrections of camera-named records alone would only ever record mistakes.
 AUTO_MIN_CHECKED = 30
 AUTO_MIN_ACCURACY = 0.9
 AUTO_WINDOW = 50
@@ -93,7 +82,6 @@ def validate_dishes(dishes: list) -> list[dict]:
 
 def identity_prediction(features: list[tuple[int, dict[str, float], dict[str, float]]],
                         weights: dict[str, float]) -> tuple[int | None, float | None, float | None, dict]:
-    """Rank cues, refusing unsupported or contradictory appearances."""
     ranked = sorted(((sum(weights.get(cue, 1.0) * value for cue, value in values.items()), resident, seen)
                      for resident, values, seen in features),
                     key=lambda r: r[0], reverse=True)
@@ -101,8 +89,6 @@ def identity_prediction(features: list[tuple[int, dict[str, float], dict[str, fl
         return None, None, None, {}
     evidence, resident, seen = ranked[0]
     margin = evidence - ranked[1][0] if len(ranked) > 1 else None
-    # A sum of weak, correlated cues is not independent evidence. Require a discriminating
-    # visual match in its own right; a contradictory strong cue forces abstention.
     supported = {}
     for cue, minimum, separation in (("face", 0.55, 0.12), ("outfit_today", 0.94, 0.055), ("head", 0.96, 0.06)):
         scores = sorted(((s[cue], r) for r, _, s in features if cue in s), reverse=True)
@@ -218,14 +204,11 @@ class Store:
         for name, definition in (("timing_known", "INTEGER NOT NULL DEFAULT 1"), ("location", "TEXT NOT NULL DEFAULT ''"),
                                  ("suggested_resident_id", "INTEGER REFERENCES residents(id)"), ("suggestion_score", "REAL"),
                                  ("suggestion_correct", "INTEGER"), ("handler_key", "TEXT"),
-                                 # NULL: named by a person. 'camera': named automatically. 'camera_reviewed': a person then confirmed or corrected it.
                                  ("attribution", "TEXT"),
-                                 # Where the dish was in the "left unattended" photo: [x, y, w, h], for training from Review answers.
                                  ("box", "TEXT"), ("archived_at", "TEXT"), ("left_out_at", "TEXT"), ("closure_kind", "TEXT"), ("location_context", "TEXT")):
             if name not in columns:
                 self.conn.execute(f"ALTER TABLE obligations ADD COLUMN {name} {definition}")
         resident_columns = {row["name"] for row in self.conn.execute("PRAGMA table_info(residents)")}
-        # A personal link is shown once; only its hash is kept. notify_url is the person's own ntfy topic.
         for name, definition in (("link_hash", "TEXT"), ("notify_url", "TEXT NOT NULL DEFAULT ''")):
             if name not in resident_columns:
                 self.conn.execute(f"ALTER TABLE residents ADD COLUMN {name} {definition}")
@@ -246,7 +229,6 @@ class Store:
         (root / "history.db").chmod(0o600)
 
     def _migrate_sink_locations(self) -> None:
-        """Retain legacy visible sink transfers where the scene and saved move agree."""
         areas = {a["id"]: a for a in monitoring_areas(self.settings()) if a["role"] == "sink"}
         scene = self.load_scene()
         for item in scene:
@@ -408,11 +390,6 @@ class Store:
         return item
 
     def arrival_visit(self, visit_id: str) -> dict:
-        """Shared arrival evidence plus the members' current, existing camera guess.
-
-        Consensus is read at request time so corrections cannot leave a stale guess
-        cached in a JPEG. No new inference, naming or teaching happens here.
-        """
         with self.lock:
             row = self.conn.execute('SELECT * FROM arrival_visits WHERE id=?', (visit_id,)).fetchone()
             if not row:
@@ -458,7 +435,6 @@ class Store:
             LEFT JOIN residents s ON s.id=o.suggested_resident_id"""
         if where:
             query += " WHERE " + " AND ".join(where)
-        # Apply status before the history limit so a rare status is not hidden by recent rows.
         with self.lock:
             rows = self.conn.execute(query + " ORDER BY o.created_at DESC,o.id DESC", params).fetchall()
             result = [self._format(row, now) for row in rows]
@@ -471,11 +447,6 @@ class Store:
             return self.conn.execute('SELECT count(*) FROM obligations WHERE archived_at IS NOT NULL').fetchone()[0]
 
     def archive_through(self, obligation_id: int) -> int:
-        """Start a fresh feed without changing outcomes, labels, or retained evidence.
-
-        Call with monitoring stopped so its in-memory scene cannot overwrite the reset.
-        Existing objects become background until an observed physical change.
-        """
         with self.lock, self.conn:
             count = self.conn.execute('UPDATE obligations SET archived_at=? WHERE id<=? AND archived_at IS NULL',
                                       (stamp(), obligation_id)).rowcount
@@ -497,8 +468,6 @@ class Store:
             if action in ('confirm', 'reassign'):
                 from .house_visits import catalog, identity_capture
 
-                # The legacy operator action endpoint must teach the same depicted arrival
-                # person as the house endpoints, never a later worker's replacement crop.
                 groups = catalog(self, [obligation_id])
                 if groups:
                     source = identity_capture(self, groups[0])
@@ -512,7 +481,6 @@ class Store:
     def _action_locked(self, obligation_id: int, action: str, *, resident_id: int | None = None,
                        cleaner_id: int | None = None, note: str = '', resolved_at: datetime | None = None,
                        now: datetime, teach_identity: bool = True) -> dict:
-        """Caller owns the transaction, including when several review facts change together."""
         item = self.obligation(obligation_id, now=now)
         if action in ('confirm', 'reassign', 'dispute'):
             from .league import assert_unfrozen
@@ -538,16 +506,12 @@ class Store:
             camera_closed = item["closed_by_camera"]
             late = (bool(item["timing_known"] and item["resolved_at"] and parse_stamp(item["resolved_at"]) > parse_stamp(item["due_at"]))
                     if lifecycle == "resolved" and not camera_closed and not item["location_context"] else item["overdue_verified"])
-            # The camera photographs a dish still out after its deadline before anyone is named.
-            # Keep the after-deadline sighting separately from the dirty-dish verdict.
-            # Naming alone cannot trigger an accusation; the incident review gate owns that.
             photographed_late = ((lifecycle == "open" or camera_closed) and not late and item["timing_known"]
                                  and self.observed_left_out_at(item) is not None)
             late = late or photographed_late
             self.conn.execute("UPDATE obligations SET resident_id=?, confidence='confirmed',lifecycle=?,review_pending=0,overdue_verified=?,reason=?,attribution=CASE WHEN attribution IS NULL THEN NULL ELSE 'camera_reviewed' END WHERE id=?", (resident_id, lifecycle, int(late), note.strip() or (item["reason"] if camera_closed else ""), obligation_id))
             if photographed_late:
                 self._retain_review_evidence(obligation_id, now)
-            # Each human decision labels the saved appearance of whoever handled the dish.
             self.conn.execute("UPDATE person_samples SET resident_id=? WHERE obligation_id=?",
                               (resident_id if teach_identity else None, obligation_id))
             self.conn.execute("UPDATE obligations SET named_by=NULL,named_at=?,named_basis=NULL WHERE id=?", (stamp(now), obligation_id))
@@ -576,7 +540,6 @@ class Store:
         else:
             raise ValueError("Choose resolve, confirm, reassign, dispute, dismiss, reopen, or start_timer.")
         if action in ('resolve', 'confirm', 'reassign', 'dispute', 'dismiss', 'reopen'):
-            # A later human decision supersedes the dish judgment, including its training label.
             self.conn.execute('DELETE FROM dish_reviews WHERE obligation_id=?', (obligation_id,))
         self._event(obligation_id, action, description, {"before": previous, "note": note.strip(), "resident_id": resident_id}, now)
         if action == "dispute" or (action == "resolve" and late):
@@ -591,7 +554,6 @@ class Store:
 
     def record_tracked_move(self, obligation_id: int, origin: dict, destination: dict, *,
                             at: datetime, visibility: str, evidence_id: str | None, scene: list[dict]) -> bool:
-        """Save the observed location and its physical track together, retaining the deposit anchor."""
         observed = stamp(at)
         with self.lock, self.conn:
             row = self.conn.execute("SELECT * FROM obligations WHERE id=?", (obligation_id,)).fetchone()
@@ -620,7 +582,6 @@ class Store:
 
     def tracked_visibility(self, obligation_id: int, visibility: str, *, at: datetime,
                            evidence_id: str | None = None) -> None:
-        """A miss changes visibility only. A fresh localized sighting can refresh it."""
         observed = stamp(at)
         with self.lock, self.conn:
             row = self.conn.execute("SELECT location_context FROM obligations WHERE id=? AND archived_at IS NULL "
@@ -642,7 +603,6 @@ class Store:
                               (json.dumps(context), context["at"], obligation_id))
 
     def record_seen(self, obligation_id: int, at: datetime | None = None, *, reliable: bool = True) -> None:
-        """Only the matching visible dish track can provide continuing dirty evidence."""
         at = at or utcnow()
         with self.lock, self.conn:
             item = self.obligation(obligation_id, now=at)
@@ -697,7 +657,6 @@ class Store:
             return len(rows)
 
     def _deadline_gap(self, item: dict, at: datetime) -> bool:
-        """A timer cannot bridge a recording/identity gap, even for an unnamed dish."""
         return self.conn.execute("""SELECT 1 FROM events WHERE
             (obligation_id IS NULL OR obligation_id=?) AND event IN
             ('observation_gap','dish_continuity_uncertain','dish_not_seen')
@@ -705,12 +664,6 @@ class Store:
             (item['id'], item['created_at'], stamp(at))).fetchone() is not None
 
     def observed_left_out_at(self, item: dict) -> str | None:
-        """Presence after the follow-up, independently of ownership or washing.
-
-        The raw deadline is also the startup inventory's observation-based follow-up.
-        Legacy recovery uses retained capture metadata (even when the JPEG has expired),
-        never the mere passing of time or a late removal timestamp.
-        """
         due = item.get('followup_at') or item['due_at']
         if not due:
             return None
@@ -729,7 +682,6 @@ class Store:
         return None
 
     def _close_missing(self, item: dict, now: datetime, *, observed: str | None = None, missing: bool = False) -> None:
-        # resolved means the episode ended; these reasons explicitly exclude a washing claim.
         reason = MISSING_NOTE if missing or not observed else LEFT_OUT_UNKNOWN_NOTE if item['resident_id'] is None else TAKEN_LATE_NOTE
         self.conn.execute("""UPDATE obligations SET lifecycle='resolved',resolved_at=?,cleaner_id=NULL,closure_kind=?,
             review_pending=0,reason=?,left_out_at=? WHERE id=?""",
@@ -741,11 +693,6 @@ class Store:
         return [area['name'] for area in self.settings()['areas'] if area['role'] == 'sink']
 
     def _retire_unprovable(self, now: datetime, sinks: str) -> int:
-        """Stop presenting stale camera records as currently out, including archived/named backlog.
-
-        No fresh matching detection for a day is an unknown outcome, never an on-time
-        success or a new late verdict. Existing observed lateness remains historical.
-        """
         rows = self.conn.execute("""SELECT * FROM obligations WHERE lifecycle='open' AND source IN ('vision','baseline')
             AND location_context IS NULL AND location NOT IN (SELECT value FROM json_each(?))
             AND coalesce(last_seen_at,created_at)<=?""", (sinks, stamp(now - UNPROVABLE_AFTER))).fetchall()
@@ -756,12 +703,6 @@ class Store:
 
     def repair_left_out(self, *, since: datetime | None = None, dry_run: bool = True,
                         now: datetime | None = None) -> dict:
-        """One-off, idempotent repair of automatic dismissals and stale open episodes.
-
-        since limits dismissal recovery by deposit date. Stale opens are always checked,
-        including older archived records: they must not remain out forever.
-        Human dismissals/disputes and genuinely early removals are never reinterpreted.
-        """
         now = now or utcnow()
         changes = []
         with self.lock, self.conn:
@@ -787,13 +728,6 @@ class Store:
                 for key in ('restored_left_out', 'stale_left_out', 'stale_missing')}, 'changes': changes}
 
     def _close_taken(self, now: datetime, sinks: str) -> int:
-        """Stop showing a dish as still out once the camera saw it go: carried off after its deadline,
-        or carried through the sink onto a clean rack at any time.
-
-        Before the deadline that is "taken away in time". After it the record is closed but stays
-        late on the owner's record, just as if a person had marked it washed late. A reopen after the
-        movement keeps the record open.
-        """
         rows = self.conn.execute("""SELECT o.id, o.due_at, o.confidence, e.event, e.created_at moved_at FROM obligations o
             JOIN events e ON e.id=(SELECT max(id) FROM events WHERE obligation_id=o.id AND event IN ('dish_picked_up','dish_moved','cleanup_candidate'))
             WHERE o.archived_at IS NULL AND o.lifecycle='open' AND o.location_context IS NULL AND o.timing_known=1 AND e.created_at<=?
@@ -810,7 +744,6 @@ class Store:
                                   ("Seen going through the sink onto a clean rack before its deadline. Washing itself was not verified.", row["id"]))
                 self._event(row["id"], "cleared_before_deadline", "Washed or put away before the deadline; no late dish recorded", {"moved_at": row["moved_at"]}, now)
                 continue
-            # Lateness still needs the after-deadline photo; closing the record never adds it.
             observed = self.observed_left_out_at(self.obligation(row['id']))
             self.conn.execute("UPDATE obligations SET lifecycle='resolved',closure_kind='removed',resolved_at=?,review_pending=0,reason=?,left_out_at=? WHERE id=?",
                               (row["moved_at"], (WASHED_LATE_NOTE if washed else TAKEN_LATE_NOTE) if observed else REMOVED_UNVERIFIED_NOTE, observed, row["id"]))
@@ -818,12 +751,6 @@ class Store:
         return len(rows)
 
     def _clear_removed(self, now: datetime, sinks: str) -> int:
-        """Close dishes carried away before their deadline: nobody left them out past it.
-
-        The dish's last movement must be a pickup before the deadline, with no put-down in view for
-        the carry window since. Where it went is not observed, so this is never counted as washed,
-        and a person reopening the record keeps it open.
-        """
         rows = self.conn.execute("""SELECT o.id, o.due_at, e.created_at picked_at,
             json_extract(e.data,'$.first_missing_at') first_missing FROM obligations o
             JOIN events e ON e.obligation_id=o.id
@@ -861,7 +788,6 @@ class Store:
             decisions = {r['obligation_id']: json.loads(r['data']) for r in self.conn.execute('SELECT * FROM incident_decisions')}
             for resident in self.residents():
                 rows = self.conn.execute("SELECT * FROM obligations WHERE archived_at IS NULL AND resident_id=? AND confidence='confirmed' AND timing_known=1 AND lifecycle IN ('open','resolved')", (resident["id"],)).fetchall()
-                # An unobserved outcome cannot be treated as an on-time success in a rate.
                 eligible = [r for r in rows if r['id'] in late_ids or (r["lifecycle"] == "resolved" and r['closure_kind'] is None and r['reason'] not in CAMERA_CLOSED_NOTES)]
                 overdue = sum(r['id'] in late_ids for r in eligible)
                 cleaned_for_others = self.conn.execute("SELECT count(*) FROM obligations WHERE archived_at IS NULL AND cleaner_id=? AND resident_id!=? AND lifecycle='resolved' AND confidence='confirmed'", (resident["id"], resident["id"])).fetchone()[0]
@@ -900,11 +826,9 @@ class Store:
             self.conn.execute("INSERT INTO dish_changes(at,area,change,kind) VALUES(?,?,?,?)", (change["at"], change["area"], change["change"], change["kind"]))
 
     def mark_watching(self, at: datetime) -> None:
-        """Logging covers time from here on, even if nothing changes for a while."""
         self.log_change({"at": stamp(at), "area": "", "change": "watching", "kind": ""})
 
     def changes_between(self, start: datetime, end: datetime) -> list[dict] | None:
-        """The live inventory's changes in a window, or None if logging began after the window started."""
         with self.lock:
             first = self.conn.execute("SELECT min(at) FROM dish_changes").fetchone()[0]
             if first is None or parse_stamp(first) > start:
@@ -912,7 +836,6 @@ class Store:
             return [dict(row) for row in self.conn.execute("SELECT at,area,change,kind FROM dish_changes WHERE at>=? AND at<=? AND change IN ('added','removed') ORDER BY at",
                                                            (stamp(start), stamp(end)))]
 
-    # Second look: what it saw, and what people decided
 
     def add_dish_sample(self, embedding: list[float], score: float | None, *, at: datetime | None = None,
                         tight_embedding: list[float] | None = None) -> int:
@@ -932,7 +855,6 @@ class Store:
 
     @contextmanager
     def dish_corrections(self):
-        """Composable transaction: a visit and every member correction succeed together."""
         with self.lock:
             self.conn.execute('SAVEPOINT dish_corrections')
             try:
@@ -945,15 +867,12 @@ class Store:
                 self.conn.execute('RELEASE dish_corrections')
 
     def mark_not_dish(self, obligation_ids: list[int], by: str) -> list[dict]:
-        """Dismiss these exact boxes as non-dishes, atomically; teach the kitchen probe 0."""
         return self._mark_dishes(obligation_ids, 'not_dish', by)
 
     def mark_clean(self, obligation_ids: list[int], by: str) -> list[dict]:
-        """A real, clean dish: exclude the episode, teach dish identity 1, never invent a wash time."""
         return self._mark_dishes(obligation_ids, 'clean', by)
 
     def mark_duplicate(self, obligation_id: int, of_id: int, by: str) -> dict:
-        """Keep originals and evidence; exclude only the duplicate, with an explicit canonical link."""
         from .house_visits import duplicate_map
         with self.dish_corrections():
             aliases = duplicate_map(self)
@@ -970,7 +889,6 @@ class Store:
             raise ValueError('A correction needs its reviewer.')
         ids = list(dict.fromkeys(obligation_ids))
         with self.dish_corrections():
-            # Validate the entire batch before changing anything.
             for i in ids:
                 self.obligation(i)
             if of_id is not None:
@@ -988,8 +906,6 @@ class Store:
                 self.conn.execute("UPDATE obligations SET lifecycle='dismissed',reason=?,overdue_verified=0,review_pending=0 WHERE id=?", (reason, i))
                 people = [dict(r) for r in self.conn.execute('SELECT id,resident_id,hint_resident_id FROM person_samples WHERE obligation_id=?', (i,))]
                 self.conn.execute('UPDATE person_samples SET resident_id=NULL,hint_resident_id=NULL WHERE obligation_id=?', (i,))
-                # Keep legacy dismissal readers/metrics meaningful: clean and duplicate
-                # notes are deliberately not NOT_A_DISH_NOTES, even on a source rollback.
                 self._event(i, 'dismiss', reason, {'dish_correction': True, 'note': reason, 'verdict': verdict, 'of_id': of_id, 'by': by.strip(),
                             'before': before, 'review_before': dict(review) if review else None, 'people_before': people})
                 event_id = self.conn.execute('SELECT last_insert_rowid()').fetchone()[0]
@@ -1000,7 +916,6 @@ class Store:
             return [self.obligation(i) for i in ids]
 
     def undo_dish_correction(self, obligation_id: int, by: str) -> dict:
-        """Operator undo, including prior labels; refuse to overwrite intervening record decisions."""
         if not isinstance(by, str) or not by.strip() or len(by) > 200:
             raise ValueError('An undo needs its reviewer.')
         with self.dish_corrections():
@@ -1010,7 +925,6 @@ class Store:
                 raise ValueError('No active dish correction to undo.')
             event = self.conn.execute('SELECT data FROM events WHERE id=?', (review['event_id'],)).fetchone()
             data = json.loads(event['data'])
-            # Camera presence events may continue after a dismissal. Human decisions cannot be overwritten.
             changed = self.conn.execute("SELECT 1 FROM events WHERE obligation_id=? AND id>? AND event IN ('resolve','confirm','reassign','dispute','dismiss','reopen','start_timer') AND coalesce(json_extract(data,'$.dish_correction'),0)!=1", (obligation_id, review['event_id'])).fetchone()
             if changed:
                 raise ValueError('This record has a later decision; review it before undoing.')
@@ -1032,7 +946,6 @@ class Store:
         item = self.obligation(obligation_id)
         areas = [a for a in self.settings()['areas'] if a['name'] == item['location'] and a['role'] in ('dirty', 'sink')]
         sample = self.conn.execute('SELECT embedding FROM dish_samples WHERE obligation_id=? ORDER BY id DESC LIMIT 1', (obligation_id,)).fetchone()
-        # Historical records may lack linked features. A correction must not invent them.
         if len(areas) != 1 or not sample:
             return
         try:
@@ -1073,11 +986,6 @@ class Store:
         return None
 
     def labeled_dish_samples(self) -> list[dict]:
-        """Samples with a person's verdict: given directly in a kitchen check, or implied by a Review answer.
-
-        A named owner, a cleanup marked by a person, or "can't tell whose" all mean a real dish;
-        "not a dish" means a mistake. Anything else (system closures, open questions) teaches nothing.
-        """
         with self.lock:
             rows = self.conn.execute("""SELECT s.created_at, s.embedding, s.label, o.lifecycle, o.confidence, o.attribution, o.resolved_at, o.reason, r.verdict AS dish_review,
                 (SELECT json_extract(e.data,'$.note') FROM events e WHERE e.obligation_id=o.id AND e.event='dismiss' ORDER BY e.id DESC LIMIT 1) note
@@ -1097,7 +1005,6 @@ class Store:
                 result.append({"created_at": row["created_at"], "embedding": json.loads(row["embedding"]), "label": int(label)})
         return result
 
-    # Kitchen checks
 
     def check(self, slot: str) -> dict | None:
         with self.lock:
@@ -1145,7 +1052,6 @@ class Store:
     def flag_continuity_gap(self, obligation_id: int) -> None:
         with self.lock, self.conn:
             item = self.obligation(obligation_id)
-            # Which of two similar dishes this is only matters once someone answers for it.
             if item["lifecycle"] == "open" and not item["review_pending"] and item["resident_id"] is not None:
                 self.conn.execute("UPDATE obligations SET review_pending=1,reason='Dish reappeared after an observation gap. Confirm that this is still the same dish before using its deadline evidence.' WHERE id=?", (obligation_id,))
                 self._event(obligation_id, "dish_continuity_uncertain", "Dish visibility was interrupted; matching and outcome need review")
@@ -1153,7 +1059,6 @@ class Store:
     def note_gone(self, obligation_id: int, location: str, *, first_missing: datetime | None = None,
                   checked_at: datetime | None = None, box: list[float] | None = None,
                   area_id: str | None = None, areas: list[dict] | None = None) -> None:
-        """Remember both sides of an unseen departure so retained footage can resolve it."""
         with self.lock, self.conn:
             item = self.obligation(obligation_id)
             if item["lifecycle"] == "open" and not item["archived_at"]:
@@ -1166,7 +1071,6 @@ class Store:
                             data=observation, at=last)
 
     def note_missing(self, obligation_id: int, location: str) -> None:
-        """Gone when monitoring resumed: moved or cleaned unobserved. Never counts as washed."""
         with self.lock, self.conn:
             item = self.obligation(obligation_id)
             if item["lifecycle"] == "open" and not item["review_pending"]:
@@ -1175,7 +1079,6 @@ class Store:
                 self._event(obligation_id, "dish_not_seen", f"Not visible at {location} after an observation gap; outcome unknown")
 
     def close_unclaimed(self, obligation_id: int, *, at: datetime | None = None) -> bool:
-        """Close an unnamed startup episode; preserve a dish observed out past its follow-up."""
         with self.lock, self.conn:
             item = self.obligation(obligation_id)
             if (item["lifecycle"] != "open" or item["location_context"] or item["timing_known"]
@@ -1206,7 +1109,6 @@ class Store:
         settings = self.settings()
         days = settings["review_days" if item["status"] in ("review", "disputed", "overdue") else "evidence_days"]
         if kind == "snapshot":
-            # Stills are small and are the lasting record; clips are the bulky part.
             days = max(days, settings["photo_days"])
         with self.lock, self.conn:
             self.conn.execute("INSERT INTO evidence(id,obligation_id,filename,kind,created_at,expires_at,label,capture) VALUES(?,?,?,?,?,?,?,?)", (evidence_id, obligation_id, filename, kind, stamp(at), stamp(expires or at + timedelta(days=days)), label, json.dumps(capture or {})))
@@ -1231,7 +1133,6 @@ class Store:
             return self.obligation(row["id"]) if row else None
 
     def add_dish(self, obligation_id: int, kind: str, *, at: datetime | None = None) -> dict:
-        """Grow one episode instead of opening a separate review card for every dish."""
         with self.lock, self.conn:
             item = self.obligation(obligation_id)
             dishes = validate_dishes([*item["dishes"], {"kind": kind, "quantity": 1}])
@@ -1259,18 +1160,16 @@ class Store:
 
     def replace_putdown_samples(self, obligation_id: int, cues: dict[str, list[float]], evidence_id: str,
                                *, at: datetime, context: str | None = None) -> None:
-        """Replace the capture atomically. A name on an older picture cannot label a new person."""
         with self.lock, self.conn:
             named_visit = self.conn.execute("""SELECT 1 FROM person_samples s JOIN evidence e ON e.id=s.evidence_id
                 WHERE s.obligation_id=? AND s.resident_id IS NOT NULL AND s.evidence_id IS NOT ?
                 AND json_extract(e.capture,'$.identity_source')='arrival_visit'""", (obligation_id, evidence_id)).fetchone()
             if named_visit:
-                return  # A later mover/proof cannot erase a human-named arrival training capture.
+                return
             self._replace_person_samples_locked(obligation_id, cues, evidence_id, at=at, context=context)
 
     def _replace_person_samples_locked(self, obligation_id: int, cues: dict[str, list[float]], evidence_id: str,
                                        *, at: datetime, context: str | None = None) -> None:
-        """Caller owns the transaction, including replacement during a visit confirmation."""
         rows = [(obligation_id, stamp(at), json.dumps([round(v, 5) for v in vector]), evidence_id, cue, context)
                 for cue, vector in cues.items()]
         self.conn.execute("DELETE FROM person_samples WHERE obligation_id=?", (obligation_id,))
@@ -1278,21 +1177,14 @@ class Store:
             VALUES(?,NULL,?,?,?,?,?)""", rows)
 
     def clear_unlabeled_samples(self, obligation_id: int) -> None:
-        """Drop the camera's own captures for a dish when better ones (from the put-down footage) replace them."""
         with self.lock, self.conn:
             self.conn.execute("DELETE FROM person_samples WHERE obligation_id=? AND resident_id IS NULL", (obligation_id,))
 
     def merge_sighting_face(self, obligation_id: int, embedding: list[float], evidence_id: str) -> bool:
-        """Join a face from a clip to the sighting's latest capture, averaged with a face already there.
-
-        The face sample takes the clip's evidence id, so the same clip is never merged twice. Returns
-        False when the sighting has no capture or this clip was already used.
-        """
         with self.lock, self.conn:
             clip = self.conn.execute("SELECT kind FROM evidence WHERE id=?", (evidence_id,)).fetchone()
             if clip and clip["kind"] == "clip":
                 return False
-            # Old whole-visit clips have no link to the depicted handler. Never contaminate a proof.
             if self.conn.execute("SELECT 1 FROM evidence WHERE obligation_id=? AND label='Who put it down (from footage)'", (obligation_id,)).fetchone():
                 return False
             capture = self.conn.execute("SELECT * FROM person_samples WHERE obligation_id=? AND cue!='face' ORDER BY id DESC LIMIT 1", (obligation_id,)).fetchone()
@@ -1324,7 +1216,6 @@ class Store:
                          exclude_obligation: int | None = None, before: datetime | None = None,
                          exclude_day: str | None = None, weights: dict[str, float] | None = None,
                          exclude_obligations: list[int] | None = None, confirmed_before: datetime | None = None) -> tuple[int | None, float | None, float | None, dict]:
-        """Return a discriminating visual match, ranking diagnostics and its supported basis."""
         weights = self.identity_weights() if weights is None else weights
         features = self.cue_features(cues, at=at or utcnow(), context=context, enrolled_faces=enrolled_faces,
                                     limit=limit, exclude_obligation=exclude_obligation, before=before, exclude_day=exclude_day,
@@ -1340,13 +1231,6 @@ class Store:
                      enrolled_faces: dict[int, list[list[float]]] | None = None, limit: int = 2000,
                      exclude_obligation: int | None = None, before: datetime | None = None,
                      exclude_day: str | None = None, exclude_obligations: list[int] | None = None, confirmed_before: datetime | None = None) -> list[tuple[int, dict[str, float], dict[str, float]]]:
-        """How strongly each cue points at each housemate, before weighting: (resident, features, similarities).
-
-        Face and head carry across days. An outfit is strong evidence only against sightings from the
-        same day; only human-labelled sightings teach. Stature compares how high
-        a head was when standing at the same area. exclude_obligation leaves one sighting's own samples
-        out, so it can be scored as if new.
-        """
         day_start = day_end = None
         if exclude_day is not None:
             tz = ZoneInfo(os.getenv("WASHDISHES_TIMEZONE", "America/Los_Angeles"))
@@ -1400,15 +1284,12 @@ class Store:
             if cues.get("head"):
                 add("head", top(cues["head"], [json.loads(r["embedding"]) for r in confirmed if r["cue"] == "head"]))
             if cues.get("outfit"):
-                # Reviewing older footage can supply labels from later sightings.
                 tz = ZoneInfo(os.getenv("WASHDISHES_TIMEZONE", "America/Los_Angeles"))
                 recent = lambda r: at.astimezone(tz).date() == parse_stamp(r["created_at"]).astimezone(tz).date()  # noqa: E731
                 outfits = [json.loads(r["embedding"]) for r in confirmed if r["cue"] == "outfit" and recent(r)]
                 today = top(cues["outfit"], outfits)
                 if today is not None:
                     add("outfit_today", today)
-                    # The saved 592-value descriptor is 512 detector features plus two 40-bin
-                    # colour histograms. Similar pose/background must not outweigh different clothes.
                     if len(cues["outfit"]) == 592:
                         closest = max((v for v in outfits if len(v) == 592),
                                       key=lambda v: similarity(cues["outfit"], v) or -1, default=None)
@@ -1449,7 +1330,6 @@ class Store:
         return f"same outfit as the {time} {dish}"
 
     def identity_weights(self) -> dict[str, float]:
-        """Per-cue weights learned from confirmed answers (identity_fit), or 1.0 for every cue."""
         path = self.root / IDENTITY_WEIGHTS_FILE
         try:
             mtime = path.stat().st_mtime
@@ -1463,7 +1343,6 @@ class Store:
         return self._weights_cache[1]
 
     def identity_revision(self) -> str:
-        """Version the human gallery, cue policy, timezone and weights for display calibration."""
         with self.lock:
             rows = self.conn.execute("""SELECT s.*, coalesce(e.kind,'') evidence_kind FROM person_samples s
                 JOIN obligations o ON o.id=s.obligation_id JOIN residents r ON r.id=s.resident_id
@@ -1489,7 +1368,6 @@ class Store:
         return gate | {'active': valid}
 
     def sighting_cues(self, obligation_id: int) -> tuple[dict[str, list[float]], str | None, datetime] | None:
-        """The cues from one sighting's latest capture, as they were when it was suggested."""
         with self.lock:
             samples = self.conn.execute("""SELECT s.* FROM person_samples s LEFT JOIN evidence e ON e.id=s.evidence_id
                 WHERE s.obligation_id=? AND NOT (s.cue='face' AND coalesce(e.kind,'')='clip') ORDER BY s.id DESC""", (obligation_id,)).fetchall()
@@ -1507,11 +1385,6 @@ class Store:
             return self._refresh_identity_suggestions()
 
     def _refresh_identity_suggestions(self) -> int:
-        """Re-score waiting camera sightings after a human changes the teaching examples.
-
-        Suggestions never confirm ownership or label further teaching examples.
-        Use each sighting's capture time so today's clothes do not identify yesterday.
-        """
         with self.lock:
             rows = self.conn.execute("""SELECT s.*, o.suggested_resident_id, o.suggestion_score
                 FROM person_samples s JOIN obligations o ON o.id=s.obligation_id LEFT JOIN evidence e ON e.id=s.evidence_id
@@ -1540,14 +1413,10 @@ class Store:
             self._set_suggestion(obligation_id, resident_id, score, cues)
 
     def _set_suggestion(self, obligation_id: int, resident_id: int | None, score: float | None, cues: dict | None = None) -> None:
-        # Caller owns the transaction; refreshed suggestions belong to the same
-        # atomic decision as the human label that caused them.
         labels = {"face": "face", "head": "hair and head", "outfit_today": "today's outfit", "outfit": "a past outfit", "stature": "height"}
         self.conn.execute("UPDATE obligations SET suggested_resident_id=?, suggestion_score=? WHERE id=?", (resident_id, score, obligation_id))
         capture = self.sighting_cues(obligation_id)
         fingerprint = hashlib.sha256(json.dumps(capture[0], sort_keys=True).encode()).hexdigest() if capture else None
-        # Unlike the mutable obligation fields this survives refreshes and corrections. Empty guesses
-        # are recorded too, so an earlier visible guess cannot be credited after it was withdrawn.
         self._event(obligation_id, "identity_prediction", "Appearance guess recorded", {
             "resident_id": resident_id, "score": score, "fingerprint": fingerprint,
             "captured_at": stamp(capture[2]) if capture else None,
@@ -1559,7 +1428,6 @@ class Store:
             self._auto_attribute(obligation_id, resident_id, name)
 
     def suggestion_basis(self, ids: list[int]) -> dict[int, str]:
-        """The basis of the current guess, never an old reason left after an abstention."""
         if not ids:
             return {}
         with self.lock:
@@ -1571,11 +1439,6 @@ class Store:
                 and d["resident_id"] is not None and d["resident_id"] == r["suggested_resident_id"]}
 
     def attribution_gate(self) -> dict:
-        """Measure immutable guesses that appeared on ready cards before a human named them.
-
-        Neither retrospective rescoring nor multiple dishes in the same person's visit can unlock
-        automatic naming. Legacy suggestion_correct rows without a prediction snapshot are unproven.
-        """
         with self.lock:
             has_proofs = self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='proofs'").fetchone()
             rows = self.conn.execute("""SELECT e.*, p.created_at ready_at FROM events e
@@ -1599,7 +1462,6 @@ class Store:
                 data = json.loads(prediction["data"])
                 if data.get("resident_id") is None or not data.get("fingerprint") or not data.get("captured_at"):
                     continue
-                # It must have been a ready card during this prediction's lifetime, before the first label.
                 first_time = self.conn.execute("SELECT created_at FROM events WHERE id=?", (first,)).fetchone()[0]
                 if row["ready_at"] > first_time or parse_stamp(data["captured_at"]) < utcnow() - timedelta(days=30):
                     continue
@@ -1624,7 +1486,6 @@ class Store:
                 "min_checked": AUTO_MIN_CHECKED, "min_accuracy": AUTO_MIN_ACCURACY}
 
     def _auto_attribute(self, obligation_id: int, resident_id: int, name: str) -> None:
-        # Caller owns the transaction. Appearance samples stay unlabelled: the camera must not teach itself.
         if obligation_id % AUTO_SPOT_CHECK_EVERY == 0:
             return
         row = self.conn.execute("SELECT * FROM obligations WHERE id=?", (obligation_id,)).fetchone()
@@ -1640,10 +1501,8 @@ class Store:
         self._event(obligation_id, "auto_attributed", f"Named as {name} by the camera ({basis})", {"resident_id": resident_id, "accuracy": gate["accuracy"], "checked": gate["checked"]})
         self._retain_review_evidence(obligation_id, utcnow())
 
-    # Personal links: each housemate sees and can dispute only their own records.
 
     def create_link(self, resident_id: int) -> str:
-        """A new personal link token; any earlier link for this person stops working."""
         token = secrets.token_urlsafe(24)
         with self.lock, self.conn:
             resident = self._resident(resident_id)
@@ -1682,16 +1541,8 @@ class Store:
                 raise ValueError("This one is already disputed.")
             return self.action(obligation_id, "dispute", note=f"Disputed by {item['resident_name']}: {note}")
 
-    # How well the system is doing, for everyone to see.
 
     def scoreboard(self, *, weeks: int = 8, now: datetime | None = None) -> dict:
-        """Weekly measures of whether the camera can be trusted, from people's own answers.
-
-        False alarms: camera records a person dismissed as not a dish, against those confirmed as real.
-        Identity: suggestions a person checked (camera-named records excluded, see attribution_gate).
-        Camera names: how many a person later corrected. Disputes: raised, and how many changed the
-        outcome (the record was then dismissed or given to someone else).
-        """
         now = now or utcnow()
         tz = ZoneInfo(os.getenv("WASHDISHES_TIMEZONE", "America/Los_Angeles"))
         today = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1725,7 +1576,6 @@ class Store:
         return {"weeks": rows, "auto": self.attribution_gate()}
 
     def learning(self) -> dict:
-        """How often appearance suggestions matched the person a human chose."""
         with self.lock:
             row = self.conn.execute("SELECT count(*) total, sum(suggestion_correct) correct FROM obligations WHERE suggestion_correct IS NOT NULL").fetchone()
             labeled = self.conn.execute("SELECT count(*) FROM person_samples WHERE resident_id IS NOT NULL").fetchone()[0]

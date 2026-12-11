@@ -39,7 +39,6 @@ export function openingDay(days, current, wanted) {
   return enabled.includes(wanted) ? wanted : enabled.at(-1) ?? wanted;
 }
 
-/** One shared recorded player, entered from navigation or any dish picture. */
 /** @param {import("../types.js").ScreenContext} context */
 export function footagePage(context) {
   stopFootage();
@@ -86,7 +85,6 @@ export function footagePage(context) {
   /** @type {HTMLElement|null} */ let returnTo = null;
   if ((from === "name" || from === "mine") && caseId)
     returnTo = context.link(casePath(from, caseId, dishId ?? undefined, params.get("start") ?? undefined), { class: "case-return" }, "Back to this case");
-  // A dish's clips return through the navigation bar's back button (see parentOf in app.js).
   returnTo?.prepend(icon("back"));
   const results = h("section", { class: "group investigation-results", hidden: true });
   const investigate = /** @type {HTMLButtonElement} */ (row({ label: "Find this dish in earlier footage", leading: "spark", tile: "indigo", chevron: false, run: () => {
@@ -166,8 +164,6 @@ export function footagePage(context) {
     results,
     h("p", { class: "group-note camera-disclaimer" }, "Kitchen camera, no sound. Times are approximate. Older video is deleted automatically."));
   dispose = () => { alive = false; player.stop(); };
-  // Messages about gaps and retries stay with the pinned video, where they are
-  // still visible after the list underneath has been scrolled.
   player.element.append(status);
 
   timeline.append(slider);
@@ -199,7 +195,7 @@ export function footagePage(context) {
     const value = (/** @type {string} */ type) => parts.find((part) => part.type === type)?.value ?? "";
     return `${value("year")}-${value("month")}-${value("day")}`;
   }
-  /** Seconds east of UTC at this instant, for the camera's timezone. @param {number} ms */
+  /** @param {number} ms */
   function zoneOffset(ms) {
     const parts = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour12: false, year: "numeric",
       month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(ms));
@@ -300,8 +296,6 @@ export function footagePage(context) {
       rect.setAttribute("width", String((segment.end - segment.start) / span * 1000));
       rect.setAttribute("height", "4"); rect.setAttribute("y", "24"); svg.append(rect);
     }
-    // At phone width each lane has at most one one-pixel mark per ~5 px.
-    // Density cannot cover the recording/gap band beneath it.
     const bins = new Set();
     for (const moment of data.moments) {
       if (moment.at < start || moment.at > end) continue;
@@ -346,8 +340,6 @@ export function footagePage(context) {
     /** @type {Visit[]} */ const groups = [];
     for (const moment of unique) {
       const last = groups[groups.length - 1];
-      // One visit is a run of events at most ten minutes apart, capped so a
-      // busy evening does not collapse into a single unreadable row.
       if (last && moment.at - last.end <= 600 && moment.at - last.start <= 1800) last.end = moment.at;
       else groups.push({ start: moment.at, end: moment.at, items: [] });
       groups[groups.length - 1].items.push(moment);
@@ -366,7 +358,6 @@ export function footagePage(context) {
     if (start === end) return `${weekday(group.start)} ${start}`;
     const [startClock, startMeridiem] = start.split(" ");
     const [, endMeridiem] = end.split(" ");
-    // "7:06 PM – 7:17 PM" reads as "7:06–7:17 PM" when the half of day matches.
     return `${weekday(group.start)} ${startMeridiem === endMeridiem ? startClock : start}–${end}`;
   }
   /** @param {Visit} group */

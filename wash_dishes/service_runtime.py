@@ -1,4 +1,3 @@
-"""Private analysis process controls shared by the operator API and analysis service."""
 from __future__ import annotations
 
 import fcntl
@@ -30,7 +29,6 @@ class AnalysisUnavailable(RuntimeError):
 
 @contextmanager
 def analysis_lease(root, name='.analysis.lock'):
-    """Hold the hardware lease until the worker or maintenance process exits."""
     with (root / name).open('a') as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -94,7 +92,6 @@ class AnalysisRequest(StreamRequestHandler):
 
 
 class SplitRuntime(Runtime):
-    """Only the preview decoder stays in the API process. Analysis owns detector state."""
     def __init__(self, config, store, media):
         super().__init__(config, store, media)
         self.camera = Camera(config.root, store, media, role='preview')
@@ -172,7 +169,7 @@ class SplitRuntime(Runtime):
         try:
             self._request('reset')
         except AnalysisUnavailable:
-            pass  # A new analysis process starts with fresh observations.
+            pass
 
 
 def run_analysis(config):

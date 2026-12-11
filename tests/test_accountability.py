@@ -23,7 +23,6 @@ def movement(store, item, event, minutes_ago):
         store._event(item["id"], event, event, at=utcnow() - timedelta(minutes=minutes_ago))
 
 
-# Clearing dishes taken away before their deadline (grace is 90 minutes in these tests)
 
 def test_a_dish_carried_away_before_its_deadline_is_cleared_not_washed(store):
     item = candidate(store, 60)
@@ -58,7 +57,6 @@ def test_a_pickup_after_the_deadline_closes_the_dish_but_keeps_it_late(store):
     closed = store.obligation(item["id"])
     assert closed["status"] == "resolved" and closed["closed_by_camera"] and closed["overdue_verified"]
     assert closed["evidence_timeline"]["stages"][-1]["state"] == "taken_late"
-    # No photo after the deadline: closed, but never counted late.
     assert store.obligation(unproven["id"])["status"] == "resolved" and not store.obligation(unproven["id"])["overdue_verified"]
 
 
@@ -71,10 +69,8 @@ def test_reopening_a_cleared_dish_keeps_it_open(store):
     assert store.obligation(item["id"])["lifecycle"] == "open"
 
 
-# Camera naming owners once its guesses are measured
 
 def ready_card(store, item):
-    # Independent captures on ready cards are the denominator, not unseen predictions.
     store.add_person_sample(item["id"], [float(item["id"]), 1.0], at=utcnow() - timedelta(minutes=31 * item["id"]))
     with store.conn:
         store.conn.execute("CREATE TABLE IF NOT EXISTS proofs(obligation_id INTEGER PRIMARY KEY,status TEXT,created_at TEXT,data TEXT)")
@@ -91,7 +87,7 @@ def checked_guesses(store, resident, count):
 
 def fresh_unchecked(store):
     item = candidate(store)
-    while item["id"] % 5 == 0:  # every fifth record is a human spot check
+    while item["id"] % 5 == 0:
         item = candidate(store)
     return item
 
@@ -115,7 +111,6 @@ def test_accurate_guesses_name_the_owner_without_teaching_the_camera(store):
     assert (named["resident_id"], named["confidence"], named["attribution"], named["status"]) == (alex, "confirmed", "camera", "pending")
     assert any(e["event"] == "auto_attributed" for e in named["events"])
     assert store.conn.execute("SELECT resident_id FROM person_samples WHERE obligation_id=?", (item["id"],)).fetchone()[0] is None
-    # A person correcting it is recorded, but camera-named records stay out of the accuracy sample.
     sam = store.add_resident("Sam")["id"]
     assert store.action(item["id"], "reassign", resident_id=sam)["attribution"] == "camera_reviewed"
     assert store.attribution_gate()["checked"] == AUTO_MIN_CHECKED
@@ -134,7 +129,6 @@ def test_spot_checks_inaccurate_guesses_and_the_setting_keep_a_person_deciding(s
     store.set_suggestion(item["id"], alex, 3.0)
     assert store.obligation(item["id"])["confidence"] == "candidate"
     store.set_settings({"auto_attribute": True})
-    # Spot checks are how mistakes reach the measure: 30 right and 4 wrong is below 90%.
     wrong = 0
     while wrong < 4:
         item = candidate(store)
@@ -149,7 +143,6 @@ def test_spot_checks_inaccurate_guesses_and_the_setting_keep_a_person_deciding(s
     assert store.obligation(item["id"])["confidence"] == "candidate"
 
 
-# Alerts
 
 def test_alerts_start_from_now_send_each_late_dish_once_and_retry_failures(store, approve_late):
     sent, failing = [], [False]
@@ -163,10 +156,10 @@ def test_alerts_start_from_now_send_each_late_dish_once_and_retry_failures(store
     old = store.create_obligation(casey, [{"kind": "plate", "quantity": 1}], at=utcnow() - timedelta(minutes=100))
     store.record_seen(old["id"])
     notifier = Notifier(store.root, store, send)
-    assert notifier.poll() == 0  # no topic configured
+    assert notifier.poll() == 0
     store.set_settings({"notify_url": "https://ntfy.example/kitchen-abc"})
     monday = datetime(2026, 10, 12, 17, tzinfo=timezone.utc)
-    assert notifier.poll(monday) == 0  # history before alerts were set up is not replayed
+    assert notifier.poll(monday) == 0
     late = store.create_obligation(casey, [{"kind": "bowl", "quantity": 2}], at=utcnow() - timedelta(minutes=100))
     failing[0] = True
     store.record_seen(late["id"])
@@ -182,7 +175,7 @@ def test_weekly_summary_goes_out_once_on_sunday_evening(store):
     sent = []
     store.set_settings({"notify_url": "https://ntfy.example/kitchen-abc"})
     notifier = Notifier(store.root, store, lambda *args: sent.append(args))
-    sunday = datetime(2026, 10, 19, 1, 30, tzinfo=timezone.utc)  # 18:30 Pacific
+    sunday = datetime(2026, 10, 19, 1, 30, tzinfo=timezone.utc)
     assert notifier.poll(sunday - timedelta(hours=1)) == 0
     assert notifier.poll(sunday) == 1 and notifier.poll(sunday + timedelta(hours=1)) == 0
     assert sent[0][1] == "Dish Watch · this week"
@@ -196,7 +189,6 @@ def test_alert_topic_must_be_an_ntfy_address():
             validate_settings({"notify_url": bad})
 
 
-# Proof export
 
 def test_proof_export_contains_the_page_files_and_their_checksums(authenticated):
     store = authenticated.app.state.store

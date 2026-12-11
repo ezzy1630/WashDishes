@@ -1,4 +1,3 @@
-"""One interpretation of persisted dish evidence for the league and proof views."""
 from __future__ import annotations
 
 import json
@@ -43,7 +42,6 @@ def proof_panels(data):
 
 
 def personal_deadline(store, oid: int, last_use: float) -> float:
-    """Keep this dish's original grace period when the footage shows somebody used it again."""
     with store.lock:
         row = store.conn.execute("""
             SELECT o.due_at, coalesce((SELECT max(e.created_at) FROM events e
@@ -153,7 +151,6 @@ def proof_retained(proof, now=None):
 
 
 def answerability(claims):
-    """Rank the answer a reviewer can inspect. Context and handling carry no use weight."""
     kinds = {c['kind'] for c in claims if c['image_url']}
     if {'use', 'late'} <= kinds:
         return 3

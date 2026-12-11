@@ -29,7 +29,6 @@ class Media:
                 label TEXT NOT NULL, at TEXT NOT NULL, seconds INTEGER NOT NULL, ready_at TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending',
                 error TEXT, evidence_id TEXT REFERENCES evidence(id))""")
-        # Called with (obligation_id, label, evidence_id, path) after each event clip is saved, outside the lock.
         self.clip_saved: Callable[[int, str, str, Path], None] | None = None
 
     @property
@@ -39,7 +38,6 @@ class Media:
                     for r in self.store.conn.execute("SELECT * FROM clip_jobs WHERE status='pending' ORDER BY ready_at")]
 
     def request_event_clip(self, obligation_id: int, label: str, *, at: datetime, seconds: int = 30) -> None:
-        # Stable identifiers make producer retries and a crash after export idempotent.
         job_id = hashlib.sha256(f'{obligation_id}|{label}|{stamp(at)}|{seconds}'.encode()).hexdigest()[:32]
         with self.store.lock, self.store.conn:
             count = self.store.conn.execute("SELECT count(*) FROM clip_jobs WHERE status='pending'").fetchone()[0]
@@ -83,8 +81,6 @@ class Media:
 
     def safe_path(self, filename: str) -> Path:
         path = self.media / filename
-        # A single non-special basename stays in media without resolving every
-        # ancestor twice. Reject the final symlink even when its target is inside.
         if filename in ("", ".", "..") or Path(filename).name != filename or path.is_symlink():
             raise ValueError("Invalid evidence path.")
         return path
@@ -106,7 +102,6 @@ class Media:
             return evidence_id
 
     def save_check_photo(self, jpeg: bytes) -> str:
-        """A kitchen check's frame; it belongs to the check, not to any one record."""
         if not jpeg.startswith(b"\xff\xd8") or len(jpeg) > 8 * 1024 * 1024:
             raise ValueError("The camera did not provide a valid JPEG.")
         with self.lock:
@@ -117,7 +112,6 @@ class Media:
             return filename
 
     def save_recent_clip(self, obligation_id: int, label: str = "Camera event", seconds: int = 30, *, at: datetime | None = None, evidence_id: str | None = None) -> str | None:
-        """Completed segments are copied, so buffer rotation cannot invalidate evidence."""
         if evidence_id:
             existing = self.store.evidence(evidence_id)
             if existing and not existing['expired'] and self.safe_path(existing['filename']).is_file():
@@ -126,7 +120,6 @@ class Media:
             return None
         with self.lock:
             anchor = (at or utcnow()).timestamp()
-            # Exclude the newest file before selecting the event window: it may still be open.
             complete = sorted((p for p in self.buffer.glob("*.ts") if not p.is_symlink()), key=lambda p: p.stat().st_mtime)[:-1]
             segments = [p for p in complete if anchor - seconds - 10 <= p.stat().st_mtime <= anchor + 10]
             if not segments:
@@ -166,7 +159,6 @@ class Media:
             self.activity.cleanup(now=now)
             cutoff = now - timedelta(hours=settings["buffer_hours"])
             removed = 0
-            # The active segment needs a grace interval, including under quota pressure.
             for path in self.buffer.glob("*.ts"):
                 if path.is_symlink():
                     continue
@@ -182,7 +174,6 @@ class Media:
                     removed += int(existed)
             status = self.status()
             target = status["limit_bytes"]
-            # Reclaim oldest raw footage first, then retained evidence if the hard budget requires it.
             candidates = sorted((p for p in self.buffer.glob("*.ts") if not p.is_symlink() and p.stat().st_mtime < now.timestamp() - 30), key=lambda p: p.stat().st_mtime)
             used = status["used_bytes"]
             free = status["free_bytes"]
@@ -208,7 +199,6 @@ class Media:
                 used -= size
                 free += size
                 removed += 1
-            # Kitchen check photos are kept as long as other stills.
             photo_cutoff = (now - timedelta(days=settings["photo_days"])).timestamp()
             for path in self.media.glob("check-*.jpg"):
                 if path.stat().st_mtime < photo_cutoff:
@@ -216,15 +206,12 @@ class Media:
                     removed += 1
             if removed:
                 self._audit_cleanup(removed, now)
-            # Keep compact metadata for a year, retaining any open obligation and its audit trail.
             with self.store.lock, self.store.conn:
                 old = stamp(now - timedelta(days=365))
                 self.store.conn.execute("DELETE FROM events WHERE created_at<? AND (obligation_id IS NULL OR obligation_id IN (SELECT id FROM obligations WHERE lifecycle IN ('resolved','dismissed') AND created_at<?))", (old, old))
             return self.status() | {"removed_files": removed}
 
     def _audit_cleanup(self, removed: int, now: datetime) -> None:
-        # Rolling footage really expires each minute. Keep every run's time and
-        # count, but use one hourly audit row instead of an unbounded heartbeat.
         hour = stamp(now.replace(minute=0, second=0, microsecond=0))
         with self.store.lock, self.store.conn:
             row = self.store.conn.execute("""SELECT id,data FROM events
@@ -232,7 +219,7 @@ class Media:
                 ORDER BY id DESC LIMIT 1""", (hour, stamp(now))).fetchone()
             data = json.loads(row['data']) if row else {}
             if 'runs' not in data:
-                row = None  # Preserve pre-aggregation audit rows as originally recorded.
+                row = None
                 data = {'removed_files': 0, 'runs': []}
             data['removed_files'] += removed
             data['runs'].append({'at': stamp(now), 'removed_files': removed})

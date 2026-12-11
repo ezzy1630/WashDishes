@@ -1,4 +1,3 @@
-"""Three-frame kitchen interaction encoder with per-frame object and person coordinates."""
 import math
 
 import numpy as np

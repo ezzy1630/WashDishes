@@ -1,8 +1,4 @@
-/* Screens with layout of their own, built on the components in style.css: naming,
-   dish case records, sign-in forms, the photo viewer, Help the camera, and case
-   evidence. Loaded after style.css. */
 
-/* Photos keep the JPEG's own shape inside a rounded frame; tap one to enlarge it. */
 .photo {
   position: relative;
   overflow: hidden;
@@ -54,7 +50,6 @@
   stroke-width: 2;
 }
 
-/* Rows that open in place, like a DisclosureGroup in an inset list */
 .disclosure > summary {
   cursor: pointer;
   list-style: none;
@@ -103,13 +98,11 @@
 .disclosure-list > .disclosure > summary::before {
   left: 62px;
 }
-/* Rows inside an open group line up under the group's label. */
 .disclosure-list > .row,
 .disclosure-list > .disclosure > summary {
   padding-left: 62px;
 }
 
-/* Naming: the question, the evidence large, then the answers as rows. */
 .name-page > .case-feedback {
   margin-bottom: 22px;
 }
@@ -255,7 +248,6 @@
   padding-inline: 12px;
 }
 
-/* Sheets used while naming */
 .sheet-caption {
   display: block;
   margin-inline: 4px;
@@ -301,7 +293,6 @@
 .split-item > legend + * {
   clear: both;
 }
-/* A row whose value is a native menu, like a picker row in an iOS form. */
 .picker-row {
   gap: 10px;
 }
@@ -338,7 +329,6 @@ select.row-picker {
 select.row-picker:disabled {
   opacity: 0.5;
 }
-/* Write rows wait while offline; they shouldn't flash as if they were tapped. */
 button.row:disabled:active {
   background: none;
 }
@@ -347,7 +337,6 @@ button.row:disabled:active {
   width: 100%;
 }
 
-/* Proof photos: one tappable frame that opens the preview and share sheet */
 .proof-frame {
   position: relative;
   display: block;
@@ -372,7 +361,6 @@ button.row:disabled:active {
   margin-top: 4px;
 }
 
-/* Case timeline: each saved moment with its time and a link to the footage */
 .claim-panels {
   display: grid;
   gap: 16px;
@@ -419,8 +407,6 @@ button.row:disabled:active {
   font-weight: 600;
 }
 
-/* Me: each dish case is its own inset section: the picture and who's on the record,
-   the evidence, then what you can do about it. */
 .settlement-list .group-lead {
   margin: -4px 4px 12px;
 }
@@ -492,7 +478,6 @@ button.row:disabled:active {
   background: transparent;
 }
 
-/* Forms and sign-in */
 .field {
   display: grid;
   gap: 6px;
@@ -550,7 +535,6 @@ textarea::placeholder {
   margin-top: 12px;
 }
 
-/* Photo viewer */
 #photo-dialog {
   width: 100vw;
   max-width: none;
@@ -617,7 +601,6 @@ textarea::placeholder {
   max-width: none;
 }
 
-/* Help the camera */
 .learning-body {
   display: grid;
   gap: 12px;
@@ -754,7 +737,6 @@ textarea::placeholder {
   font-size: 15px;
 }
 
-/* Case questions after an answer, and the footage dish search */
 .case-feedback {
   display: grid;
   gap: 8px;
@@ -840,7 +822,6 @@ textarea::placeholder {
   }
 }
 
-/* Wide screens: the evidence on the left, the answers beside it. */
 @media (min-width: 900px) {
   .naming {
     grid-template-columns: minmax(0, 1fr) 292px;
@@ -851,7 +832,6 @@ textarea::placeholder {
   .name-evidence {
     grid-row: 1 / span 2;
   }
-  /* The dish's name sits level with the first answer. */
   .name-caption {
     order: -1;
     margin-top: -4px;

@@ -175,7 +175,6 @@ def test_selected_picture_and_person_reach_identity_and_collage_metadata(store, 
     candidate = {'at': utcnow().timestamp() - 8000, 'jpeg': jpeg((10, 80, 120)), 'person_box': [.1, .2, .3, .4]}
     calls = []
     def identify(*args, person_box=None):
-        # Lane I freezes readiness in its prediction when this callback runs.
         row = store.conn.execute('SELECT status,data FROM proofs WHERE obligation_id=?', (item['id'],)).fetchone()
         assert row['status'] == 'ready' and json.loads(row['data'])['checks'] == {'probe': .85}
         assert (proofs.dir / str(item['id']) / 'putting.jpg').read_bytes() == candidate['jpeg']
@@ -249,7 +248,7 @@ def test_waiting_needs_new_late_photo_and_delay_then_reuses_trace_after_restart(
     assert len(proofs.items(now+timedelta(minutes=6))) == 1
     assert (proofs.dir / str(item['id']) / 'late.jpg').read_bytes() == fresh
     saved = json.loads(store.conn.execute('SELECT data FROM proofs WHERE obligation_id=?', (item['id'],)).fetchone()[0])
-    assert saved['method'] == 'journal' and saved['left_behind'] is True  # the caption survives the retry
+    assert saved['method'] == 'journal' and saved['left_behind'] is True
 
 
 def test_newest_matching_photo_is_checked_even_if_older_one_was_clear(store, media):
@@ -321,7 +320,7 @@ def test_a_picked_up_dish_leaves_the_page_at_once_and_returns_if_seen_again(stor
     assert [p["id"] for p in proofs.items()] == [item["id"]]
     store.event("dish_picked_up", "Cup picked up from Dining table", item["id"])
     assert proofs.items() == []
-    seen(store, item["id"], -1)   # an arm over the cup read as a pickup; the camera sees it there again
+    seen(store, item["id"], -1)
     assert [p["id"] for p in proofs.items()] == [item["id"]]
 
 
@@ -346,7 +345,7 @@ def test_already_there_retries_before_rejected_before_and_checks_the_new_trace(s
         return 'dish already there in the before picture' if len(checked) == 1 else {'checks': {'verified': True}}
     proofs.run_once(find, check=check)
     assert len(calls) == len(checked) == 2
-    assert calls[1][:2] == calls[0][:2]  # Logging and late evidence stay anchored to this dish.
+    assert calls[1][:2] == calls[0][:2]
     assert calls[1][2] == checked[0]['before']['at']
     assert calls[1][3] == calls[0][3]
     data = json.loads(store.conn.execute('SELECT data FROM proofs WHERE obligation_id=?', (item['id'],)).fetchone()[0])
@@ -389,7 +388,7 @@ def test_already_there_uses_the_shared_budget_with_strictly_earlier_attempts(sto
         checks.append(args)
         return module.ALREADY_THERE
     proofs.run_once(find, check=check, identify=lambda *_: pytest.fail('Rejected proof cannot identify someone'))
-    assert len(calls) == 4 and len(checks) == 3  # no unchecked result after the deadline
+    assert len(calls) == 4 and len(checks) == 3
     assert calls[3] < calls[2] < calls[1]
     assert proofs.items() == []
     assert 'time budget' in json.loads(store.conn.execute('SELECT data FROM proofs').fetchone()[0])['reason']
@@ -416,7 +415,7 @@ def test_retry_cannot_reuse_same_or_later_arrival_even_as_an_alternate(store, me
     def find(box, logged, until, *, earlier_than=None, deadline=None):
         trace = found(box, logged if earlier_than is None else earlier_than, until)
         if earlier_than is not None:
-            repeated = trace['putting'] | {'at': earlier_than}  # Exclusive, including exact equality.
+            repeated = trace['putting'] | {'at': earlier_than}
             if candidate_only:
                 trace['candidates'] = [repeated]
             else:
@@ -505,11 +504,10 @@ def test_retry_reason_matches_the_real_checker_contract():
 
 
 def test_a_late_dish_with_no_proof_is_listed_until_it_is_gone_or_proved(store, media):
-    # 2026-10-23: four dishes sat out past their deadline with no proof, and the page said one was out.
     proofs = Proofs(store.root, store, media)
     untraced, traced = late_dish(store, media), late_dish(store, media)
-    store.create_obligation(None, [{"kind": "bowl", "quantity": 1}], candidate=True, source="vision", box=BOX)  # not due yet
-    late_dish(store, media, seen_minutes_ago=45)  # not seen lately
+    store.create_obligation(None, [{"kind": "bowl", "quantity": 1}], candidate=True, source="vision", box=BOX)
+    late_dish(store, media, seen_minutes_ago=45)
     assert [p["id"] for p in proofs.out_items()] == [untraced["id"], traced["id"]]
     assert proofs.run_once(lambda *args, **kwargs: None) == untraced["id"]
     assert proofs.run_once(found) == traced["id"]
@@ -562,7 +560,7 @@ def test_search_eligibility_uses_configured_retention_instead_of_the_old_twenty_
         store.conn.execute('UPDATE obligations SET created_at=?,due_at=? WHERE id=?',
                            (stamp(at-timedelta(hours=30)), stamp(at-timedelta(hours=28)), item['id']))
     proofs = Proofs(store.root, store, media)
-    assert proofs.candidate(at)['id'] == item['id']  # default recording retention is 120 h
+    assert proofs.candidate(at)['id'] == item['id']
     store.set_settings({'buffer_hours': 24})
     assert proofs.candidate(at) is None
     assert proofs.progress(at)['checking'] == 0
@@ -588,7 +586,6 @@ def test_house_review_exclusions_remove_shareable_proofs_until_undone(authentica
 
 
 class FakeJudge:
-    """Stands in for the vision-language model: 'using' scores handed out in frame order, or a NaN failure."""
 
     def __init__(self, using=(0.95, 0.95), broken=False, head=True):
         self.scores, self.broken, self.seen = list(using), broken, []
@@ -602,7 +599,6 @@ class FakeJudge:
 
 
 def footage(*times, asked=None):
-    """Frames with someone in reach of the dish at these seconds after the before picture."""
     def moments(box, t0, t1):
         if asked is not None:
             asked.append((t0, t1))
@@ -624,13 +620,11 @@ def test_held_proofs_need_two_pictures_of_someone_using_the_dish(store, media):
     store.set_suggestion(used["id"], store.add_resident("Casey")["id"], 0.5)
     assert store.obligation(used["id"])["suggested_resident_id"] is not None
 
-    # A broken run, or one with no adopted head, neither publishes nor discards anything.
     for judge in (FakeJudge(broken=True), FakeJudge(head=False)):
         assert all("error" in r for r in review(store.root, store, judge, footage(5, 30)))
     assert proofs.items() == [] and len(proofs.out_items()) == 3
 
     def judged(oid, judge, moments):
-        """Review with only this proof held."""
         with store.lock, store.conn:
             store.conn.execute("UPDATE proofs SET status='held' WHERE status='review' AND obligation_id!=?", (oid,))
         [result] = review(store.root, store, judge, moments)
@@ -638,7 +632,6 @@ def test_held_proofs_need_two_pictures_of_someone_using_the_dish(store, media):
             store.conn.execute("UPDATE proofs SET status='review' WHERE status='held'")
         return result
 
-    # Three frames: one clear use, a second 1 s later (the same moment), a third 40 s on.
     asked = []
     passed = judged(used["id"], FakeJudge(using=[0.97, 0.99, 0.92]), footage(5, 6, 45, asked=asked))
     data = json.loads(store.conn.execute("SELECT data FROM proofs WHERE obligation_id=?", (used["id"],)).fetchone()[0])
@@ -647,16 +640,13 @@ def test_held_proofs_need_two_pictures_of_someone_using_the_dish(store, media):
     assert data["using_at"] == [data["before_at"] + 6, data["before_at"] + 45]
     assert data["person_box"] == data["using_boxes"][-1] == [0.2, 0.1, 0.2, 0.5]
     assert (store.root / "proofs" / str(used["id"]) / "using2.jpg").exists()
-    # The guess so far was of whoever put it down, who may only have moved it.
     assert store.obligation(used["id"])["suggested_resident_id"] is None
     assert [p["id"] for p in proofs.items()] == [used["id"]]
     assert proofs.image(used["id"]).startswith(b"\xff\xd8")
 
-    # Clear use in one moment only is not enough.
     vetoed = judged(moved["id"], FakeJudge(using=[0.95, 0.96, 0.5]), footage(5, 7, 60))
     assert vetoed["status"] == "vetoed" and "only near it or moving it" in vetoed["reason"]
     assert judged(nobody["id"], FakeJudge(), footage())["reason"] == "nobody was near the dish in the footage"
-    # A vetoed proof's dish keeps its still-out card and is never traced again.
     assert [p["id"] for p in proofs.items()] == [used["id"]]
     assert {moved["id"], nobody["id"]} <= {p["id"] for p in proofs.out_items()}
     assert proofs.run_once(found) is None
@@ -672,7 +662,6 @@ def test_without_review_proofs_are_ready_at_once(store, media):
 def test_head_score_matches_a_logistic_model():
     from wash_dishes.proof_review import head_score
     head = {"mean": [1.0, 0.0], "scale": [2.0, 1.0], "coef": [1.0, -1.0], "intercept": 0.5}
-    # z = [(3-1)/2, (1-0)/1] = [1, 1]; logit = 1 - 1 + 0.5
     assert abs(head_score(head, [3.0, 1.0]) - 1 / (1 + 2.718281828459045 ** -0.5)) < 1e-9
 
 
@@ -721,7 +710,6 @@ def test_original_inventory_frames_can_reopen_a_retained_failed_arrival(store, m
         data = json.loads(row['data'])
         assert data['method'] == 'saved_inventory' and data['left_at'] == logged.timestamp()
         assert proofs.items() == []
-        # A different, shorter visit cannot inherit the original after-deadline photo.
         def brief_visit(box, first, last):
             return [frame | {'item_span': [first, logged.timestamp() + 1]}
                     for frame in footage(5, 12)(box, first, last)]

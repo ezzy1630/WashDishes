@@ -68,7 +68,6 @@ def test_worker_only_links_actor_across_unique_consecutive_observations(store, m
                 if break_at == 'miss':
                     detections.pop()
                 if break_at in ('overlap', 'tracked_overlap'):
-                    # Outside reach of the pan, but could become the overlapping person in the next observation.
                     detections.append(actor([.31, .21, .15, .48], 20 if person_id else None) | {'score': .27})
             journal.record(start + second, detections)
 
@@ -107,7 +106,6 @@ def test_proof_worker_requires_same_user_and_item_after_handoff(store, media, on
                       if second < 23 else actor(MOVER, 30))
             detections = [dish(), person]
             if swap and second == 16:
-                # Another pan overlaps the contact region during the second cook's visit.
                 detections.append(dish([.31, .4, .13, .22]))
             journal.record(start + second, detections)
         source = footage_moments(journal, media.buffer)
@@ -205,7 +203,6 @@ def test_time_spread_reaches_the_late_part_of_a_long_crowded_visit():
     from wash_dishes.proof_review import MAX_FRAMES, _spread, judge_proof
 
     late = 5 * 3600
-    # Reuse the same complete range of proposals without encoding thousands of JPEGs.
     encoded = snap(BOX)
     frames = (dict(at=at, track=(1, at // 20), person_box=SECOND_COOK, dish_box=BOX, jpeg=encoded)
               for at in range(0, late, 5))
@@ -307,7 +304,6 @@ def test_use_after_deposit_needs_a_fresh_photo_after_the_users_full_grace(store,
 
     assert proofs.run_once(arrival) == oid
     late = parse_stamp(item['due_at']) + timedelta(minutes=40)
-    # The original deadline has passed. A different cook just used this item again.
     latest_use = late.timestamp() - 15
 
     def reuse(box, start, end):
@@ -324,7 +320,6 @@ def test_use_after_deposit_needs_a_fresh_photo_after_the_users_full_grace(store,
     assert not (proofs.dir / str(oid) / 'using1.jpg').exists()
     assert proofs.candidate(now=late) is None
 
-    # An intervening snapshot after the old deadline cannot satisfy the retry.
     eligible = datetime.fromtimestamp(ceil(required), timezone.utc)
     media.save_snapshot(oid, jpeg((90, 90, 90)), LATE, at=eligible - timedelta(seconds=1),
                         capture={'stage': 'later', 'box': BOX})

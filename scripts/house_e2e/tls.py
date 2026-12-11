@@ -1,4 +1,3 @@
-"""Throwaway loopback TLS; no system/browser trust store is modified."""
 from __future__ import annotations
 
 import base64

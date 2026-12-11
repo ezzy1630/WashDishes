@@ -32,7 +32,7 @@ def test_unknown_confirmation_dispute_and_reassignment_recompute_stats(store):
     assert sum(s["uses"] for s in store.statistics()) == 0
     store.action(item["id"], "confirm", resident_id=a)
     store.record_seen(item["id"])
-    assert store.statistics()[0]["overdue"] == 0  # Naming alone does not confirm dirty-dish evidence.
+    assert store.statistics()[0]["overdue"] == 0
     store.action(item["id"], "dispute", note="Not mine")
     assert sum(s["uses"] for s in store.statistics()) == 0
     corrected = store.action(item["id"], "reassign", resident_id=b)

@@ -13,7 +13,6 @@ def store(tmp_path):
     root = tmp_path / "live"
     Config(root).prepare()
     db = Store(root)
-    # Keep the original 89/91-minute boundary cases explicit; household default is 120.
     db.set_settings({"deadline_minutes": 90})
     yield db
     db.close()
@@ -26,7 +25,6 @@ def media(store):
 
 @pytest.fixture
 def approve_late(store, media):
-    """Human review of four independent synthetic captures, through the real save path."""
     from datetime import timedelta
 
     from test_sequences import jpeg

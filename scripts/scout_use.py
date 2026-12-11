@@ -25,7 +25,6 @@ from wash_dishes.use_encoder import Scorer
 
 
 def neighbors(frames, at):
-    """Three different source pictures in one recorder file. The marked photo can be at an edge."""
     if not frames:
         return None
     targets, center = [at - 1.5, at, at + 1.5], 1

@@ -1,4 +1,3 @@
-"""Nearby people are review context, never a recorded arrival or an owner."""
 import errno
 import io
 import json
@@ -33,7 +32,7 @@ def test_long_stays_beat_recent_pass_throughs_and_are_distinct():
     selected = filmstrip.use_frames(frames, BOX, 1700)
     visits = {f['use_visit']['start'] for f in selected}
     assert len(visits) == 3 and {100, 1200} <= visits
-    assert all(v < 1400 for v in visits)  # A pass-through cannot displace a sustained visit.
+    assert all(v < 1400 for v in visits)
     assert len(selected) <= 9
     assert all(f['person_boxes'] == [CLEAR] for f in selected)
 
@@ -146,8 +145,6 @@ def test_use_backfill_preserves_human_names_membership_expiry_and_resume(store, 
 
 
 def test_stable_stay_frame_beats_moving_clear_box():
-    # Moving boxes can be a few seconds out of step with retained pixels. Keep
-    # the stable cooking view even if a fleeting box exposes more of the dish.
     frames = [observation(100, [CLEAR]), observation(103, [[.34,.3,.1,.4]])]
     frames += [observation(t, [COVERED]) for t in range(110, 200)]
     chosen = filmstrip.use_frames(frames, BOX, 210)

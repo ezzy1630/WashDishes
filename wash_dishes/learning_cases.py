@@ -1,4 +1,3 @@
-"""An optional camera-teaching prompt tied to a resident's uncertain case."""
 from __future__ import annotations
 
 import json

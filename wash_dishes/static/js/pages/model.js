@@ -1,4 +1,3 @@
-// Train the detector: box what's in saved kitchen pictures so the detector can be retrained on this kitchen.
 import { fill, h, icon, api, state, when, bytes, empty, toast, head, pill, placeholder } from "../core.js";
 
 const GOAL = 300;

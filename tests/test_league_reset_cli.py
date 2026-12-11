@@ -33,7 +33,6 @@ def test_reset_cli_dry_run_real_and_idempotent(store, monkeypatch, recorded_star
         if recorded_start:
             store.conn.execute('INSERT INTO league_start VALUES(1,?)', (prior['start'],))
         else:
-            # The dry run must also work on the schema before this upgrade.
             store.conn.execute('DROP TABLE league_start')
         for bounds in (prior, week):
             store.conn.execute('INSERT INTO league_weeks VALUES(?,?,?,?,?)',

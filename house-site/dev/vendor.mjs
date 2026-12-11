@@ -1,4 +1,3 @@
-// Reproduce the checked-in, pinned browser bundle using tooling outside the repo.
 import { createRequire } from "node:module";
 import { readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";

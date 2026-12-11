@@ -165,7 +165,6 @@ def test_live_scene_tags_zones_counts_inventory_and_serves_exact_frame(authentic
     assert live["by_area"] == {"sink": 1, "rack": 0}
     tagged = {d["kind"]: d for d in live["detections"]}
     assert (tagged["plate"]["role"], tagged["plate"]["obligation_id"], tagged["plate"]["counted"]) == ("sink", 12, True)
-    # Dishes are drawn from the inventory; a raw detection it does not hold is not a dish.
     assert "cup" not in tagged
     assert tagged["person"]["role"] is None
     assert state["history"][0]["sink"] == 1

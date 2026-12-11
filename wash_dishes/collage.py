@@ -1,9 +1,3 @@
-"""The proof picture sent to the house group chat: four photos of one dish, marked, with times.
-
-Kept apart from proofs.py so the picture's design can change without touching how proofs are found.
-It is read as a small image in a chat thread, so text is large, captions are short, and the photos
-are cropped close enough that the dish is easy to find.
-"""
 from __future__ import annotations
 
 import re
@@ -20,7 +14,6 @@ from .store import Store
 from .vision import COOKWARE_LABELS
 
 STAGES = ("before", "putting", "left", "late")
-# Part of every cached picture's name, so a new design is never hidden behind an old cached copy.
 VERSION = 6
 
 WIDTH, MARGIN, GAP = 1080, 40, 24
@@ -28,8 +21,8 @@ PANEL_W = (WIDTH - 2 * MARGIN - GAP) // 2
 PANEL_H = PANEL_W * 3 // 4
 CAPTION_H = 92
 PAPER, INK, MUTED, DISH, SHADE = "#111316", "#e8eaed", "#a3aab2", "#ffe04f", "#000000"
-MIN_MARK = 64          # px; a cup across the room still gets a mark you can see on a phone
-MIN_CROP = 0.36        # of the frame width, so the spot stays recognisable
+MIN_MARK = 64
+MIN_CROP = 0.36
 # The camera's own clock and "tapo" logo (x, y, w, h of the frame). Each panel already says when it
 # was taken, so the crop leaves these out whenever the dish and the person still fit.
 CAMERA_MARKS = ((0.0, 0.0, 0.41, 0.05), (0.0, 0.89, 0.12, 0.10))
@@ -38,7 +31,6 @@ MONA = Path(__file__).parent / "static" / "fonts" / "MonaSans.woff2"
 
 @cache
 def _type(size: int, weight: int = 450) -> ImageFont.FreeTypeFont:
-    """Mona Sans like the dashboard; the system sans where this Pillow cannot read WOFF2."""
     from .evidence_image import font
     return font(size, weight >= 600)
 
@@ -52,14 +44,10 @@ def _later(seconds: float) -> str:
     return f"{hours} hour{'s' * (hours != 1)} later" if hours else f"{minutes} min later"
 
 
-# The dish check's words for the detector's cup, pot and pan.
 SAME_KIND = {"mug": "cup", "drinking glass": "cup", **COOKWARE_LABELS}
 
 
 def dish_name(dishes: list[dict], looks_like: str | None = None) -> str:
-    """"pan" for one pan, "2 cups, bowl" for several. One dish is named only if the dish check's
-    second look agrees with the detector: in the sink the detector calls pans and lids "bowl", and a
-    wrong word undermines the whole picture, so a disagreement just says "dish"."""
     if len(dishes) == 1 and dishes[0]["quantity"] == 1:
         kind = dishes[0]["kind"]
         return kind if looks_like is None or SAME_KIND.get(looks_like, looks_like) == kind else "dish"
@@ -67,12 +55,10 @@ def dish_name(dishes: list[dict], looks_like: str | None = None) -> str:
 
 
 def place(location: str | None) -> str:
-    # Area names carry setup notes such as "(visible portion)" that mean nothing in a chat.
     return re.sub(r"\s*\([^)]*\)", "", location or "").strip() or "Kitchen"
 
 
 def _fit(draw: ImageDraw.ImageDraw, text: str, sizes: range, weight: int, width: int) -> tuple[str, ImageFont.FreeTypeFont]:
-    """The largest size that fits on one line; at the smallest, the end is cut with an ellipsis."""
     for size in sizes:
         font = _type(size, weight)
         if draw.textlength(text, font=font) <= width:
@@ -83,10 +69,6 @@ def _fit(draw: ImageDraw.ImageDraw, text: str, sizes: range, weight: int, width:
 
 
 def _crop(dish: list[list[float]], person: list[float] | None, aspect: float) -> tuple[float, float, float, float]:
-    """One region for every panel: the dish, plus the head and shoulders of whoever put it down.
-
-    Legs are left out on purpose; including the whole body shrinks the dish to a speck. When the
-    person is too far away to fit as well, the dish wins."""
     boxes = list(dish)
     if person:
         x, y, w, h = person
@@ -106,8 +88,6 @@ def _crop(dish: list[list[float]], person: list[float] | None, aspect: float) ->
 
 
 def _clear_of_marks(left: float, top: float, w: float, h: float, boxes: list[list[float]]) -> tuple[float, float, float, float]:
-    """Slide the region the least distance that leaves out the camera's clock and logo, keeping
-    everything it showed of the dish and the person; if no slide does, the marks stay in."""
     def shows(x0, y0, box):
         return x0 <= box[0] and y0 <= box[1] and box[0] + box[2] <= x0 + w and box[1] + box[3] <= y0 + h
 
@@ -126,7 +106,6 @@ def _clear_of_marks(left: float, top: float, w: float, h: float, boxes: list[lis
 
 
 def _mark(draw: ImageDraw.ImageDraw, rect: tuple[float, float, float, float], style: str) -> None:
-    """solid: the dish. dashed: where it will be. corners: the spot, without covering whoever is there."""
     x0, y0, x1, y1 = rect
     for color, width in ((SHADE, 11), (DISH, 6)):
         if style == "solid":
@@ -138,7 +117,7 @@ def _mark(draw: ImageDraw.ImageDraw, rect: tuple[float, float, float, float], st
         else:
             for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
                 length = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
-                steps = max(3, round(length / 13)) | 1  # odd, so every side starts and ends on a dash
+                steps = max(3, round(length / 13)) | 1
                 for i in range(0, steps, 2):
                     s, e = i / steps, min(1.0, (i + 1) / steps)
                     draw.line([(a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s),
@@ -152,7 +131,6 @@ def render(meta: dict, pictures: dict[str, bytes], name: str | None) -> bytes:
     boxes = [meta['box'], meta.get('before_box') or meta['box'], *using_dishes,
              *([meta['late_box']] if meta.get('late_box') else [])]
     panels = []
-    # The same panels and labels are used in the operator and house claim records.
     bounds = visual.region(boxes, pictures.get('left') or pictures['before'])
     for key, at, _, label in proof_panels(meta):
         if key not in pictures:
@@ -165,7 +143,6 @@ def render(meta: dict, pictures: dict[str, bytes], name: str | None) -> bytes:
             x,y,w,h = people
             box = [x,y,w,min(h,max(w,h*.6))]
         if key.startswith('using'):
-            # Both outlined: the dish (yellow) and the person using it.
             panels.append({'jpeg':pictures[key],'label':label,'time':_clock(at),
                            'boxes':[using_dishes[int(key[-1]) - 1]],'person_boxes':[box],'people':True})
             continue
@@ -178,7 +155,6 @@ def render(meta: dict, pictures: dict[str, bytes], name: str | None) -> bytes:
 
 
 def render_resident(meta: dict, pictures: dict[str, bytes], *, pair: bool) -> bytes:
-    """Render use and lateness in two photos, or the full four-photo timeline."""
     from . import evidence_image as visual
 
     times = dict(before=meta['before_at'], using1=meta['using_at'][0],
@@ -211,8 +187,6 @@ def render_resident(meta: dict, pictures: dict[str, bytes], *, pair: bool) -> by
             right, bottom = min(1, x + w + dx), min(1, y + height + dy / 2)
             context = [[left, top, right - left, bottom - top]]
             if frame == 0 and (person := (meta.get('using_boxes') or [None])[0]):
-                # Keep the head and upper body in the wide shot. The second
-                # use photo in the full collage concentrates on the action.
                 x, y, w, height = person
                 context.append([x, y, w, min(height, max(w, height * 0.55))])
         bounds = visual.region(context, picture, display_aspect=PANEL_W / PANEL_H)

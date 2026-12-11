@@ -47,53 +47,43 @@ class Runtime:
         self.sequences = SequenceCollection(store, media)
         self.recovery = EvidenceRecovery(store, media, self.dataset)
         self.incidents = Incidents(store, media, self.sequences)
-        # WASHDISHES_PROOF_REVIEW=1 holds new proofs for the nightly picture check (proof_review.py).
         self.proofs = Proofs(config.root, store, media, review=os.getenv("WASHDISHES_PROOF_REVIEW") == "1")
-        # What the detector saw on every analysed frame, so a put-down can be looked up instead of re-scanned.
         self.journal = Journal(config.root / "journal.db")
         self.filmstrips = Filmstrips(store, media, self.journal, identify=self._identify_arrival)
         self.stories = Stories(store, media, self.journal)
         self.proof_thread: threading.Thread | None = None
         self.media_thread: threading.Thread | None = None
-        # With an external recorder service, this process only analyses frames.
         role = "analyze" if os.getenv("WASHDISHES_RECORDER") == "external" else "both"
         self.camera = Camera(config.root, store, media, self.offer_frame, role=role)
         self.notifier = Notifier(config.root, store)
         self.thread: threading.Thread | None = None
         self.notify_thread: threading.Thread | None = None
-        # Live view: a few analyzed frames, so overlays are drawn on the exact image they describe.
         self.live_lock = threading.Lock()
         self.live: dict | None = None
         self.live_frames: deque[tuple[int, bytes, dict]] = deque(maxlen=24)
         self.live_id = time.time_ns() // 1000 if os.getenv('WASHDISHES_RECORDER') == 'external' else 0
         self.count_history: deque[dict] = deque(maxlen=360)
         self.last_count_sample = 0.0
-        # Zones follow small camera shifts; a large move pauses new items until the view is confirmed.
         self.alignment = ViewAlignment(config.root / "view-reference.npy")
         self.last_alignment = 0.0
         self.next_check_look = 0.0
-        # What kept the due kitchen check waiting, logged if it is given up.
         self.check_slot: str | None = None
         self.check_waits: Counter[str] = Counter()
 
     def areas(self, settings: dict) -> list[dict]:
-        """Monitored areas where they are in the current picture."""
         return shift_areas(monitoring_areas(settings), self.alignment.offset)
 
     def confirm_view(self, jpeg: bytes | None = None) -> bool:
-        """The current picture becomes the one the saved zones describe."""
         frame = jpeg or self.camera.snapshot()
         with self.lock:
             return bool(frame) and self.alignment.set_reference(frame)
 
     def _align(self, jpeg: bytes, people: int) -> None:
-        # Wall time: the last confirmation of the zones is saved and must still mean something after a restart.
         now = time.time()
         if now - self.last_alignment < 2:
             return
         self.last_alignment = now
         if not self.alignment.has_reference:
-            # Zones are drawn on the picture the camera shows when it is first set up.
             self.alignment.set_reference(jpeg)
             return
         before, reanchors = self.alignment.state, self.alignment.reanchors
@@ -115,7 +105,6 @@ class Runtime:
             self.store.event("camera_restored", "Camera view is back where the zones were drawn; detection resumed")
 
     def offer_frame(self, jpeg: bytes, generation: str, observed_at: str | None = None) -> None:
-        # A one-frame mailbox drops old previews rather than accumulating a recording backlog.
         with self.mailbox_lock:
             self.pending = (jpeg, generation, observed_at or stamp())
 
@@ -132,7 +121,6 @@ class Runtime:
             self.media.clip_saved = self._clip_saved
             from .proof_checks import make_check
             from .verifier import DishVerifier, store_hook
-            # One CLIP for both the second look at new dishes and the proof checks: memory is tight.
             if self.dish_verifier is None:
                 self.dish_verifier = DishVerifier(self.config.root)
             self.inventory.verify = store_hook(self.dish_verifier, self.store)
@@ -141,7 +129,6 @@ class Runtime:
         return self.vision
 
     def _clip_saved(self, obligation_id: int, label: str, evidence_id: str, path: Path) -> None:
-        """The put-down clip usually shows the handler's face better than the one zoomed photo."""
         vision = self.vision
         if label != PUT_DOWN_CLIP or vision is None:
             return
@@ -150,7 +137,7 @@ class Runtime:
             if face is not None and self.store.merge_sighting_face(obligation_id, face, evidence_id):
                 self.store.refresh_identity_suggestions()
         except Exception:
-            pass  # Appearance is a convenience; the clip stands without it.
+            pass
 
     def reset_observations(self) -> None:
         with self.lock:
@@ -166,15 +153,12 @@ class Runtime:
             self.camera.start()
         self.thread = threading.Thread(target=self._run, name="household-worker", daemon=True)
         self.thread.start()
-        # FFmpeg exports and file cleanup can take seconds; they must never stall frame analysis.
         self.media_thread = threading.Thread(target=self._media_worker, name="media-worker", daemon=True)
         self.media_thread.start()
         if not self.config.demo:
-            # Network sends must never stall frame analysis; the demo's fictional people send nothing.
             if notify:
                 self.notify_thread = threading.Thread(target=self._notify_worker, name="notify-worker", daemon=True)
                 self.notify_thread.start()
-            # Searching footage takes up to a minute per dish; it gets its own low-priority thread.
             self.proof_thread = threading.Thread(target=self._proof_worker, name="proof-worker", daemon=True)
             self.proof_thread.start()
 
@@ -210,7 +194,6 @@ class Runtime:
                     self.media.cleanup()
                     next_cleanup = time.monotonic() + 60
             except Exception:
-                # A transient file problem must not end retention or clip export for good.
                 next_cleanup = time.monotonic() + 60
 
     def _proof_worker(self) -> None:
@@ -226,27 +209,18 @@ class Runtime:
                     self.proofs.cleanup()
                     self.journal.prune(time.time(), self.store.settings()["buffer_hours"])
                     next_cleanup = time.monotonic() + 3600
-                # Alternate bounded jobs so a retained-story backlog cannot starve
-                # arrival context or the existing proof checks. No extra thread.
                 if not story_turn or self.stories.run_once() is None:
                     self.filmstrips.run_once()
                 story_turn = not story_turn
                 with self.lock:
                     seeing = self.store.settings()["vision_enabled"] and self.local_vision().status()["ready"]
-                # Every proof is checked before it is shown; without vision there is nothing to check with.
                 if seeing:
                     self.proofs.run_once(self._find_putdown, check=self.proofs.check, identify_selected=self._identify_putdown)
             except Exception:
-                # One bad recording or picture must not stop proofs for every later dish.
                 pass
 
     def _find_putdown(self, box: list[float], logged: float, until: float, *,
                       earlier_than: float | None = None, deadline: float | None = None) -> dict | str:
-        """The put-down from what the detector recorded, with exact-frame people checks.
-
-        Only a dish older than the journal goes back to the patch search; any other journal
-        refusal (a recording gap, an arrival it cannot resolve) stays a refusal.
-        """
         def people(jpeg: bytes) -> list[dict]:
             with self.lock:
                 return self.local_vision().people(jpeg)
@@ -255,7 +229,6 @@ class Runtime:
             replay_deadline = min(deadline, time.monotonic() + 240)
 
             def detect(jpeg: bytes) -> list[dict] | None:
-                # The live frame gets first claim on the shared detector.
                 while time.monotonic() < replay_deadline:
                     if self.stop_event.wait(.2):
                         raise InterruptedError("Analysis is stopping.")
@@ -279,7 +252,6 @@ class Runtime:
         return found
 
     def _identify_arrival(self, obligation_id: int, frame: dict, visit: dict) -> str | None:
-        """Save the filmstrip's sole visitor as UNNAMED cues; only a human can label them."""
         from .putdown import _reach
 
         jpeg, box = frame['jpeg'], frame['person_box']
@@ -304,12 +276,6 @@ class Runtime:
         return evidence_id
 
     def _identify_putdown(self, obligation_id: int, jpeg: bytes, dish_box: list[float], at, *, person_box=None) -> list[float] | None:
-        """Box of the person putting the dish down, or None if nobody is within reach of it.
-
-        Their appearance replaces whatever the camera captured when it logged the dish (often a
-        while later and of someone else), so naming this proof trains on the right person and the
-        guess shown next to it is about them.
-        """
         x, y, w, h = dish_box
         cx, cy = x + w / 2, y + h / 2
         def reach(person: dict) -> float:
@@ -338,7 +304,6 @@ class Runtime:
                 if face is not None:
                     cues["face"] = face
             except Exception:
-                # Missing/expired recordings must not discard the valid anchor crop.
                 pass
         settings = self.store.settings()
         location = self.store.obligation(obligation_id)["location"]
@@ -356,7 +321,6 @@ class Runtime:
             try:
                 self.notifier.poll()
             except Exception:
-                # ntfy unreachable or a bad topic: the cursor did not move, so the next poll retries.
                 pass
 
     def _run(self) -> None:
@@ -408,14 +372,13 @@ class Runtime:
                     except Exception:
                         pass
                     areas = self.areas(current)
-                    looked: list[dict] = []  # closer looks at areas made for this frame
+                    looked: list[dict] = []
 
                     def detect_area(area: dict, detect=getattr(engine, "detect_area", lambda area: [])) -> list[dict]:
                         found = detect(area)
                         looked.extend(found)
                         return found
                     try:
-                        # Zones cannot be trusted on a different view; watch, but open nothing new.
                         if self.alignment.settled:
                             self.inventory.process(analysis, getattr(engine, "last_image", None), frame[0], areas, frame[1], observed_at,
                                                    detect_area)
@@ -423,10 +386,9 @@ class Runtime:
                         inventory = self.inventory.listing()
                         if self.alignment.settled:
                             try:
-                                # A proof waiting for someone to step away from the dish gets its newer photo here.
                                 self.proofs.refresh_waiting(frame[0], inventory, observed_at)
                             except Exception:
-                                pass  # A retry photo is optional; the observation itself must still be saved.
+                                pass
                         people = [d["box"] for d in analysis["detections"] if d["kind"] == "person" and d["score"] >= 0.35]
                         analysis["fullness"] = engine.occupancy(areas, people)
                     except Exception:
@@ -443,20 +405,15 @@ class Runtime:
                     pass
 
     def _remember_frame(self, observed_at, detections: list[dict], looked: list[dict], areas: list[dict]) -> None:
-        """Journal the frame with the closer area looks made for it. The full-room pass misses the small
-        and nested dishes those looks exist to catch, and the put-down finder only knows what is here."""
-        # As in the inventory, a detail-model box counts only inside its own area. The room pass is kept
-        # as it was (the finder was measured on it, overlapping kinds included); looks only add.
         looked = merge_detections([d for d in looked if not d.get("detail_area")
                                    or d["detail_area"] == (area_for(d["box"], areas) or {}).get("id")])
         extra = [d for d in looked if not any(d["kind"] == seen["kind"] and box_iou(d["box"], seen["box"]) >= .5 for seen in detections)]
         try:
             self.journal.record(observed_at.timestamp(), [*detections, *extra])
         except Exception:
-            pass  # History helps find put-downs later; it must never stop live tracking.
+            pass
 
     def _kitchen_check(self, engine, jpeg: bytes, analysis: dict, areas: list[dict], observed_at, detect_area) -> None:
-        """Run a due kitchen check once every area has been still, with nobody in it, for a minute."""
         now = time.monotonic()
         if now < self.next_check_look:
             return
@@ -482,7 +439,6 @@ class Runtime:
                    self.inventory.listing(), self.inventory.verify)
 
     def publish_live(self, jpeg: bytes, generation: str, frame_at: str, analysis: dict, areas: list[dict], inventory: list[dict]) -> None:
-        # People as detected in this frame; dishes as the inventory knows them, so boxes stay put between looks.
         detections = [{"kind": "person", "score": round(d["score"], 3), "box": [round(v, 4) for v in d["box"]], "track_id": d.get("track_id"),
                        "counted": d["score"] >= 0.35, "area_id": None, "role": None, "obligation_id": None}
                       for d in analysis.get("detections", []) if d["kind"] == "person"]

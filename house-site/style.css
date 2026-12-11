@@ -1,12 +1,6 @@
-/* Highest House. A web app that should feel like an iPhone app: system type,
-   inset grouped lists, a floating glass tab bar, round glass bar buttons and
-   sheets. Screens are built from the components here; screens.css and
-   camera.css hold the few screens that still carry their own layout. */
 
 :root {
   color-scheme: light dark;
-  /* iOS grouped backgrounds and labels. Secondary text is darkened from Apple's
-     translucent values so 13-point captions still pass contrast checks. */
   --bg: #f2f2f7;
   --cell: #ffffff;
   --cell-pressed: #e5e5ea;
@@ -27,14 +21,12 @@
   --good: #1b7f3b;
   --good-text: #1b7f3b;
   --mark: #ffd400;
-  /* Settings-style icon tiles. */
   --tile-blue: #007aff;
   --tile-green: #34c759;
   --tile-orange: #ff9500;
   --tile-red: #ff3b30;
   --tile-gray: #8e8e93;
   --tile-indigo: #5856d6;
-  /* Glass for bars and floating controls. */
   --glass: rgba(255, 255, 255, 0.7);
   --glass-strong: rgba(255, 255, 255, 0.86);
   --glass-edge: rgba(255, 255, 255, 0.7);
@@ -92,7 +84,6 @@
   }
 }
 
-/* Base */
 *,
 *::before,
 *::after {
@@ -225,8 +216,6 @@ button:disabled {
   color: var(--label-2);
 }
 
-/* Navigation bar. Clear over a large title, with round glass buttons; the
-   inline title and a soft material fade in once the title scrolls away. */
 .navbar {
   position: fixed;
   z-index: 20;
@@ -331,7 +320,6 @@ button:disabled {
   text-align: center;
 }
 
-/* Tab bar: a floating glass capsule. The selected tab sits on a soft pill. */
 .tabbar {
   position: fixed;
   z-index: 20;
@@ -402,7 +390,6 @@ button:disabled {
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  /* Darker than the tile red so white digits pass contrast. */
   background: #d70015;
   color: #fff;
   font-size: 12px;
@@ -428,7 +415,6 @@ button:disabled {
   color: var(--tint);
 }
 
-/* Page frame and large titles */
 .main {
   width: 100%;
   min-height: 100dvh;
@@ -502,7 +488,6 @@ button:disabled {
   margin-top: 8px;
 }
 
-/* Inset grouped lists */
 .group {
   margin-top: 30px;
 }
@@ -656,7 +641,6 @@ a.row:active {
   flex: initial;
 }
 
-/* Buttons. One prominent capsule per screen; everything else is a row or plain text. */
 .primary,
 .secondary {
   display: flex;
@@ -699,7 +683,6 @@ a.row:active {
   color: var(--tint);
 }
 
-/* Segmented control */
 .segmented {
   display: flex;
   padding: 2px;
@@ -717,7 +700,6 @@ a.row:active {
   letter-spacing: -0.006em;
   transition: background-color 0.2s;
 }
-/* iOS draws the control 32 points tall; the hit area still reaches 44. */
 .segmented button {
   position: relative;
 }
@@ -736,7 +718,6 @@ a.row:active {
   }
 }
 
-/* Monogram avatar */
 .avatar {
   flex: none;
   display: grid;
@@ -751,7 +732,6 @@ a.row:active {
   letter-spacing: 0.02em;
 }
 
-/* Small capsule labels */
 .tag {
   display: inline-flex;
   align-items: center;
@@ -765,7 +745,6 @@ a.row:active {
   vertical-align: 2px;
 }
 
-/* Empty states, like ContentUnavailableView */
 .unavailable {
   display: grid;
   justify-items: center;
@@ -814,7 +793,6 @@ a.row:active {
   line-height: 20px;
 }
 
-/* Dishes: rows with a photo, what and where, and the time left */
 .dish-row {
   min-height: 80px;
   padding-block: 12px;
@@ -871,7 +849,6 @@ a.row:active {
   gap: 10px;
 }
 
-/* One dish: proof first, then the send button, then details */
 .dish-hero {
   display: grid;
   gap: 12px;
@@ -952,7 +929,6 @@ a.row:active {
   gap: 10px;
 }
 
-/* League: who's on duty, the leaderboard, and the rules in a footer */
 .duty-row .row-label {
   font-weight: 600;
 }
@@ -993,7 +969,6 @@ a.row:active {
   left: 98px;
 }
 
-/* Me: a profile header like the top of Settings */
 .profile {
   display: grid;
   justify-items: center;
@@ -1018,7 +993,6 @@ a.row:active {
   font-size: 15px;
 }
 
-/* Sheets: inset, rounded like iOS, with a grabber */
 dialog {
   color: inherit;
 }
@@ -1204,7 +1178,6 @@ dialog {
   }
 }
 
-/* Offline row, toasts and loading shapes */
 .offline {
   display: flex;
   align-items: center;
@@ -1244,7 +1217,6 @@ dialog {
   pointer-events: none;
   view-transition-name: floating;
 }
-/* While naming, the answer row sits at the bottom; Undo moves out of its way. */
 html:has(.main.page-name) .floating {
   top: calc(env(safe-area-inset-top) + var(--demo) + 8px);
   bottom: auto;
@@ -1344,7 +1316,6 @@ html:has(.main.page-name) .floating {
   height: 56px;
 }
 
-/* Push and answer motion: the page moves, the bars stay put. */
 ::view-transition-group(tabbar),
 ::view-transition-group(floating) {
   animation: none;
@@ -1434,8 +1405,6 @@ html[data-motion="retreat"]::view-transition-new(page) {
     opacity: 0;
   }
 }
-/* Microinteractions. Each one answers a touch or a change the user caused;
-   background refreshes stay still. */
 .tab-lens {
   position: absolute;
   top: 0;
@@ -1562,7 +1531,6 @@ img.img-in {
   }
 }
 
-/* Pointer devices */
 @media (hover: hover) and (pointer: fine) {
   button.row:hover,
   a.row:hover,
@@ -1583,7 +1551,6 @@ img.img-in {
   }
 }
 
-/* Tablet and laptop: an iPad-style sidebar replaces the tab bar, and Me moves into it. */
 @media (min-width: 900px) {
   :root {
     --tabbar: 0px;

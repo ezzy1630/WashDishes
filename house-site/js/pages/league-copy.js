@@ -19,7 +19,7 @@ export function shiftDay(day, days) {
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
-/** Why the person on duty is on it, from the API's record; null when nobody is. @param {Week} data */
+/** @param {Week} data */
 export function dutyReason(data) {
   const duty = data.on_duty;
   if (!data.rules.enabled || !duty) return null;
@@ -29,16 +29,14 @@ export function dutyReason(data) {
   if (/house vote|operator|override|manual/.test(why))
     return `${/house vote/.test(why) ? "Chosen by the house" : "Set by Ezzy"} on ${since}`;
   if (/pick|most.*(?:points|dishes)/.test(why)) {
-    // A weekly pick begins at the previous week's close, as recorded by the API.
     const origin = date(shiftDay(assigned, -7), data.week.timezone);
     return assigned < data.week.start
       ? `Most points the week of ${origin}; no clear lead since, so they stay on`
       : `Most points the week of ${origin}`;
   }
-  // Keep an unfamiliar operator reason instead of inventing its meaning.
   return `${duty.why.replace(/\.$/, "")} · since ${since}`;
 }
-/** The API decides the pick; this only puts its numbers into a sentence. @param {Week} data */
+/** @param {Week} data */
 export function pickCopy(data) {
   const { pick, rules, week } = data;
   const closed = week.closed;
@@ -69,7 +67,7 @@ export function pickCopy(data) {
       };
   }
 }
-/** Format the API instant; the browser never derives a close time from week dates. @param {Week} data */
+/** @param {Week} data */
 export function closeTime(data) {
   const stamp = new Date(data.week.closes_at);
   const minute = new Intl.DateTimeFormat("en-US", {

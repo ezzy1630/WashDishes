@@ -65,7 +65,6 @@ def test_analyze_role_reads_the_recorders_relay_and_never_records(store, media, 
     assert not ensured, 'The app must not open its own camera connection beside the recorder.'
     assert process.command[process.command.index('-i') + 1] == camera.relay.rtsp()
     assert 'segment' not in process.command and 'pipe:1' in process.command
-    # Feed the analysis output its real three-picture stream, including the four-second stall.
     output_args = process.command[process.command.index('-i') + 2:]
     run = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(stalled_video), *output_args],
                          check=True, capture_output=True)

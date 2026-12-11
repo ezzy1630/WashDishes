@@ -27,7 +27,7 @@ const evidenceLabels = {
   fair: "Decent photos",
   weak: "Hard to see",
 };
-/** The server's short reasons, said the way a person would. @param {string} reason */
+/** @param {string} reason */
 function plainReason(reason) {
   return reason
     .replace("Arrival photos unavailable", "No photos of it arriving")
@@ -39,7 +39,7 @@ function plainReason(reason) {
     )
     .replace(" · ", ", ");
 }
-/** A centered empty state, like ContentUnavailableView. @param {'check'|'info'} glyph @param {string} title @param {string} text @param {...import("../ui.js").Child} actions */
+/** @param {'check'|'info'} glyph @param {string} title @param {string} text @param {...import("../ui.js").Child} actions */
 function unavailable(glyph, title, text, ...actions) {
   const buttons = actions.filter(Boolean);
   return h("section", { class: "unavailable", "aria-label": title },
@@ -48,7 +48,7 @@ function unavailable(glyph, title, text, ...actions) {
     h("p", {}, text),
     buttons.length ? h("div", { class: "unavailable-actions" }, buttons) : null);
 }
-/** The photos and footage behind an answer already given. @param {Visit} visit @param {Week} data @param {ScreenContext} context */
+/** @param {Visit} visit @param {Week} data @param {ScreenContext} context */
 function reviewedPhotos(visit, data, context) {
   const watch = watchFootage(visit, context);
   watch.className = "quiet watch-footage";
@@ -128,7 +128,7 @@ function reviewedVisits(data, context) {
         className: "reviewed-visits", list: true,
       })));
 }
-/** Start with nearby duplicates; keep every other original reachable. @param {Visit} visit @param {Week} data @param {ScreenContext} context */
+/** @param {Visit} visit @param {Week} data @param {ScreenContext} context */
 function duplicatePicker(visit, data, context) {
   const { mutate } = context;
   const at = Date.parse(visit.at);
@@ -347,7 +347,6 @@ export function namePage(context) {
       recentRow,
       reviewed,
     );
-  // Open the next photo instantly when this one is answered.
   const next = remaining.find((candidate) => candidate !== visit),
     upcoming = imageURL(next?.filmstrip_url || next?.photo_url || null);
   if (upcoming) new Image().src = upcoming;

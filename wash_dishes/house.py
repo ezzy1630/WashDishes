@@ -1,4 +1,3 @@
-"""Small house-facing API, separate from the private operator/camera dashboard."""
 from __future__ import annotations
 
 import asyncio
@@ -50,7 +49,6 @@ from .store import parse_stamp, stamp, utcnow
 
 @lru_cache(maxsize=2048)
 def _jpeg_size(path: Path, modified: int, size: int) -> tuple[int, int]:
-    # File identity invalidates replacements; Pillow reads only the JPEG header.
     with JpegImageFile(path) as image:
         return image.size
 
@@ -159,12 +157,6 @@ class RateLimit:
 
 
 class ReadBudget:
-    """Bound admitted work and concurrent workers without waiting on Store.lock.
-
-    Ordinary overlap (two housemates opening the link together, or one phone's
-    overlapping refreshes) waits briefly for a slot instead of failing. Waiters are
-    capped, so a flood still gets 429 without tying up the server's thread pool.
-    """
     def __init__(self, *, per_identity: int, total: int, concurrent: int, per_concurrent: int = 1,
                  wait: float = 2.0, max_waiting: int = 8):
         self.rate = RateLimit()
@@ -208,7 +200,6 @@ class ReadBudget:
 
 
 def client_identity(request: Request) -> str:
-    # Only the dedicated loopback tunnel socket carries trusted edge metadata.
     value = request.headers.get('cf-connecting-ip')
     if request.scope.get('server', (None, None))[1] == request.app.state.house_tunnel_port and value:
         try:
@@ -219,13 +210,9 @@ def client_identity(request: Request) -> str:
 
 
 class HouseBoundary:
-    """Tunnel headers cannot reach the operator app; CORS is scoped to /house/."""
     def __init__(self, app, site_origin: str, tunnel_port: int):
         self.app, self.site_origin, self.tunnel_port = app, site_origin, tunnel_port
         self.json_app = GZipMiddleware(app, minimum_size=1024, compresslevel=1)
-        # Admission happens on the event loop, before auth/handlers can consume
-        # sync workers or wait on the camera's Store.lock. Ten housemates fit;
-        # excess work is bounded independently of FastAPI's shared thread pool.
         self.workers = asyncio.Semaphore(2)
         self.waiting = 0
 
@@ -250,8 +237,6 @@ class HouseBoundary:
         async def house_send(message):
             nonlocal worker_held
             if message['type'] == 'http.response.start':
-                # Bound handler work, not the client's download speed. File I/O
-                # streams after this; a slow phone must not occupy an API slot.
                 if worker_held:
                     self.workers.release()
                     worker_held = False
@@ -268,8 +253,6 @@ class HouseBoundary:
                 return await JSONResponse({'detail': 'That house request is not allowed.'}, status_code=403)(scope, receive, house_send)
             return await Response(status_code=204, headers={'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
                 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Range', 'Access-Control-Max-Age': '600'})(scope, receive, house_send)
-        # Viewer count must never refuse footage. Clip preparation runs at low
-        # priority outside this gate, which only protects the database lock.
         if scope['path'].startswith(('/house/footage/', '/house/api/footage')):
             return await self.app(scope, receive, house_send)
         if self.waiting >= 20:
@@ -342,8 +325,6 @@ class House:
                 except (OSError, sqlite3.Error):
                     logging.getLogger(__name__).exception('Weekly close failed; retrying on the next minute.')
                 try:
-                    # The first full scan of days of segments can outlast the site's
-                    # request timeout on a busy start, so no viewer should pay for it.
                     await run_in_threadpool(self.footage.inventory)
                 except Exception:
                     logging.getLogger(__name__).exception('Footage index refresh failed; retrying on the next minute.')
@@ -385,8 +366,6 @@ class House:
     def evidence_for(self, ids: list[int]) -> list[dict]:
         if not ids:
             return []
-        # Resolve ids first: an OR with kind makes SQLite scan every snapshot
-        # before checking week membership. The outer lookup uses evidence's key.
         members = json.dumps(ids)
         return [dict(r) for r in self.store.conn.execute(
             """SELECT * FROM evidence WHERE id IN (
@@ -425,7 +404,6 @@ class House:
                           and parse_stamp(e['expires_at']) > utcnow()), None)
         filmstrip = filmstrip or next((e for e in reversed(media) if e['kind'] == 'filmstrip' and e['label'] == 'arrival'), None)
         photos = [e for e in reversed(media) if e['kind'] == 'snapshot' and not e['expired'] and parse_stamp(e['expires_at']) > utcnow()]
-        # The site's “later photo” must be the matching deadline observation when retained.
         photo = next((e for e in photos if e['label'] == 'Matching dish still visible after the deadline'), None)
         photo = photo or next((e for e in photos if e['label'] == 'Dish left unattended'), None)
         photo = photo or next(iter(photos), None)
@@ -468,8 +446,6 @@ class House:
 
     def week(self, start: str | None, actor: dict | None, *, _include_hidden=False, include_guess=True,
              dimensions=True) -> dict:
-        # Copy a week-scoped snapshot under the camera lock. Signing, formatting,
-        # JPEG header I/O and response serialization must never hold that lock.
         with self.store.lock:
             data = league.snapshot(self.store, start)
             closed = data['week']['closed']
@@ -477,9 +453,6 @@ class House:
             evidence = data.get('evidence', []) if closed else self.evidence_for([d['id'] for d in data['dishes']])
             claim_ids = {e['id'] for e in evidence} if closed else None
             if closed:
-                # Backfill may add pictures after a week's decisions froze. Read
-                # only those independent story images; never rewrite the snapshot
-                # or import new membership, names, scores, or arrival metadata.
                 known = {e['id'] for e in evidence}
                 evidence = [*evidence, *(e for e in self.evidence_for([d['id'] for d in data['dishes']])
                                         if e['label'] == 'dish story' and e['id'] not in known)]
@@ -495,8 +468,6 @@ class House:
                    WHERE obligation_id IN (SELECT value FROM json_each(?)) AND status='ready'
                    AND json_type(data,'$.review.passed')='true'""",
                 (json.dumps(list(raw)),)) if _reviewed_use(self.store, oid, json.loads(proof_data), raw[oid]['due_at'])} if live_proofs else set()
-            # A new review can finish after the scores froze. Refresh its evidence
-            # for existing members while retaining the week's names and standings.
             proofs = proofs | {str(oid): live_proofs[str(oid)] for oid in reviewed}
             cleanup = house_cleanup.items(self.store, utcnow()) if data['week']['start'] == league.week_bounds()['start'] else []
             samples = {r['obligation_id']: dict(r) for r in self.store.conn.execute(
@@ -518,7 +489,6 @@ class House:
         for memory in memories:
             memory['embedding'] = json.loads(memory['embedding'])
         non_dish_memories = [m for m in memories if m['verdict'] == 'not_dish']
-        # Same configured area geometry as Inventory, without importing inference.
         from .inventory import area_for
         signals = {}
         for oid, item in raw.items():
@@ -529,8 +499,6 @@ class House:
             signals[oid] = review_evidence.signals(sample.get('embedding'), probe, memories,
                                                   area) | review_objects.signals(
                                                       sample.get('tight_embedding'), object_probe)
-            # A clean pan can be dirty on its next trip. Only explicit object
-            # corrections teach this review demotion; keep the admission guard unchanged.
             signals[oid]['remembered_non_dish'] = review_evidence.signals(
                 sample.get('embedding'), None, non_dish_memories, area)['remembered_near_match']
         evidence_by_dish = {}
@@ -549,11 +517,9 @@ class House:
         visits = self.visits(data['dishes'], dishes, evidence, actor=actor,
                              groups=data.get('visit_groups'), duplicates=data.get('duplicates'),
                              signals=signals, dimensions=dimensions)
-        # A personal skip should never hide a subsequent attribution from its subject.
         if actor:
             hidden.difference_update(v['id'] for v in visits if any(
                 (d['resident'] or {}).get('id') == actor['id'] for d in v['dishes']))
-        # Keep records/history, but closed weak unnamed visits are no longer pending.
         pending = [v for v in visits if (any(d['id'] not in skipped_items and d['resident'] is None and (d['dispute'] or {}).get('state') != 'open'
                                              for d in v['dishes']))
                    and not (closed and v['evidence'] == 'weak') and v['id'] not in hidden]
@@ -597,7 +563,6 @@ class House:
             canonical = [oid for oid in group['dish_ids'] if oid not in group['duplicate_of']]
             if len(canonical) == 1:
                 filmstrip = stories.get(canonical[0]) or filmstrip
-            # Refresh retention from live evidence; never fall back to a superseded strip.
             filmstrip = evidence_by_id.get(filmstrip['id']) if filmstrip else None
             url = None
             if filmstrip and not filmstrip['expired'] and parse_stamp(filmstrip['expires_at']) > now:
@@ -613,14 +578,11 @@ class House:
             if filmstrip and filmstrip['label'] == 'dish story':
                 capture = filmstrip['capture']
                 capture = json.loads(capture) if isinstance(capture,str) else capture
-                # Rate the people actually shown, without rewriting arrival or
-                # membership metadata (or claiming that proximity proves use).
                 rating_capture = rating_capture | {'frames': capture.get('frames', [])}
             rating = review_evidence.rate(rating_capture, has_filmstrip=bool(url),
                 has_photo=any(formatted[oid]['photo_url'] for oid in group['dish_ids']),
                 dish_confident=all(s.get('dish_confident', False) for s in member_signals),
                 remembered_near_match=any(s.get('remembered_near_match', False) for s in member_signals),
-                # A mixed visit stays visible. Missing features cannot vote to hide a member.
                 non_dish=bool(member_signals) and all(s.get('non_dish', False) or s.get('remembered_non_dish', False)
                                                      for s in member_signals),
                 dish_likely=bool(member_signals) and all(s.get('dish_likely', False) for s in member_signals))
@@ -635,7 +597,6 @@ class House:
             visit['can_suggest'] = (calibrated and visit['can_name']
                                     and all(d['verified_proof'] for d in visit['dishes']))
             visits.append(visit)
-        # Stable passes preserve newest first within each evidence tier.
         visits.sort(key=lambda v: (parse_stamp(v['at']), v['id']), reverse=True)
         visits.sort(key=lambda v: {'strong': 0, 'fair': 1, 'weak': 2}[v['evidence']])
         visits.sort(key=lambda v: -v['answerability'] if v['answerability'] >= 2 else 0)
@@ -717,7 +678,6 @@ class House:
                         or (action == 'settle' and body['decision'] == 'them'
                             and not any(d['named_basis'] for d in current['dishes']))):
                     source = house_visits.identity_capture(store, group)
-                    # Teach only from the legacy arrival decision that actually links the person's crop.
                     for oid in group['dish_ids']:
                         selected = source if source and source['obligation_id'] == oid else None
                         identity = selected['identity'] if selected else {}
@@ -770,7 +730,6 @@ class House:
             if not items[0]['followup_at']:
                 raise HTTPException(404, 'That visit is not in the house league.')
             week = league.week_bounds(now=parse_stamp(items[0]['followup_at']))['start']
-            # Ignore this user's skip while retaining their signed-media/permission contract.
             current = next((v for v in self.week(week, actor, _include_hidden=True)['visits'] if v['id'] == visit_id), None)
             if current is None or set(current['dish_ids']) != set(group['dish_ids']):
                 raise HTTPException(409, 'Some dishes in this visit cannot be reviewed. Refresh the week.')
@@ -797,8 +756,6 @@ class House:
                             raise HTTPException(400, 'Choose an original visit that is still in the league.')
                 if body.verdict == 'cant_tell':
                     store.conn.execute('INSERT OR IGNORE INTO house_hidden_visits VALUES(?,?)', (actor_id or 0, visit_id))
-                    # A human cannot tell who is depicted: keep their private skip and points
-                    # contract, but stop using this visit as identity ground truth.
                     store.conn.executemany('UPDATE person_samples SET resident_id=NULL,hint_resident_id=NULL WHERE obligation_id=?',
                                            [(oid,) for oid in group['dish_ids']])
                     store._refresh_identity_suggestions()
@@ -810,14 +767,11 @@ class House:
                     else:
                         for item in items:
                             kinds = {d['kind'] for d in item['dishes']}
-                            # A person can correct a detector kind error by choosing one exact
-                            # original dish. Never require matching detector labels for that.
                             matching = targets if len(targets) == 1 else [t for t in targets if {d['kind'] for d in t['dishes']} == kinds]
                             if len(matching) != 1:
                                 raise HTTPException(400, 'Choose the specific original dish from that visit.')
                             store.mark_duplicate(item['id'], matching[0]['id'], reviewer)
                             house_verdicts.mark(store, [item['id']], 'duplicate', actor_id, matching[0]['id'])
-                    # Keep resident attribution for the league alongside the correction audit.
                     for item in items:
                         if not store.conn.execute('SELECT 1 FROM house_verdicts WHERE obligation_id=?', (item['id'],)).fetchone():
                             house_verdicts.mark(store, [item['id']], body.verdict, actor_id)
@@ -983,7 +937,6 @@ class House:
         return row['expires_at']
 
     def join_options(self, body: Invite) -> dict:
-        # The roster is only available to holders of the private group invite.
         with self.store.lock:
             expires = self._check_invite(body.token)
             residents = [{'id': r['id'], 'name': r['name'], 'has_account': bool(r['auth_user_id'])}
@@ -991,8 +944,6 @@ class House:
         return {'residents': residents, 'expires_at': expires}
 
     def join_house(self, body: HouseJoin) -> dict:
-        # A shared invite can only create accounts. Personal reset links retain
-        # their separate single-use authority; never pass an existing account to admin.
         with self.join_lock:
             with self.store.lock, self.store.conn:
                 self._check_invite(body.token)
@@ -1008,15 +959,12 @@ class House:
             with self.store.lock, self.store.conn:
                 self.store._resident(resident['id'])
                 self.store.conn.execute('UPDATE residents SET auth_user_id=? WHERE id=?', (auth_id, resident['id']))
-                # An earlier personal invite must not reset a newly claimed account.
                 self.store.conn.execute('DELETE FROM house_join_tokens WHERE resident_id=?', (resident['id'],))
                 self.store._event(None, 'house_account_ready', f"House sign-in saved for {resident['name']}.",
                                   {'resident_id': resident['id']})
         return {'login': slug}
 
     def join(self, body: Join) -> dict:
-        # Serialize redemption/revocation in the Jetson's single server process. Network
-        # waits never hold Store.lock: camera recording/review must continue during sign-up.
         with self.join_lock:
             with self.store.lock, self.store.conn:
                 row = self.store.conn.execute('''SELECT r.*,t.expires_at,t.used_at FROM house_join_tokens t
@@ -1028,7 +976,7 @@ class House:
                 slug = slug_for(self.store, resident)
             auth_id = self.admin.account(resident, slug, body.password)
             with self.store.lock, self.store.conn:
-                self.store._resident(resident['id'])  # Archiving during sign-up must not grant access.
+                self.store._resident(resident['id'])
                 self.store.conn.execute('UPDATE residents SET auth_user_id=? WHERE id=?', (auth_id, resident['id']))
                 self.store.conn.execute('UPDATE house_join_tokens SET used_at=? WHERE token_hash=?',
                                         (stamp(), hashlib.sha256(body.token.encode()).hexdigest()))
@@ -1047,7 +995,6 @@ class House:
         return f'{self.config.public_origin}/house/proof-media/{oid}/{key}?at={quote(at, safe="")}&exp={exp}&sig={sig}'
 
     def proof_membership(self, oid, week):
-        """Use the same deadline-week membership as the resident case list."""
         store = self.store
         frozen = store.conn.execute('SELECT snapshot FROM league_weeks WHERE start=?', (week['start'],)).fetchone()
         if frozen:
@@ -1178,8 +1125,6 @@ class House:
             evidence = store.evidence(evidence_id)
             if not evidence or evidence['kind'] not in ('snapshot', 'filmstrip') or not evidence['obligation_id']:
                 raise HTTPException(404, 'Photo not found.')
-            # All local SQL writes (including worker/operator changes and week close)
-            # invalidate this bounded predicate cache. data_version covers another connection.
             league.close_weeks(store)
             revision = (store.conn.total_changes, store.conn.execute('PRAGMA data_version').fetchone()[0])
             if revision != self.media_revision:
@@ -1188,7 +1133,6 @@ class House:
             if evidence_id not in self.media_visibility:
                 groups = house_visits.catalog(store, [evidence['obligation_id']])
                 group = next((g for g in groups if g['filmstrip'] and g['filmstrip']['id'] == evidence_id), None)
-                # A superseded strip must not regain visibility from its legacy capture.
                 group = group or house_visits.metadata(evidence)
                 ids = group['dish_ids'] if group else [evidence['obligation_id']]
                 visible = False
@@ -1219,13 +1163,11 @@ class House:
         if not path.is_file():
             raise HTTPException(404, 'This photo is no longer kept.')
         if thumbnail and evidence['kind'] == 'snapshot':
-            # Full-resolution arrival panels remain readable; only later-photo
-            # previews shrink. Tapping the preview still opens the original.
             try:
                 return Response(self.thumbnails.image(path), media_type='image/jpeg',
                                 headers={'Cache-Control': 'private, no-store'})
             except (OSError, ValueError):
-                pass  # A disposable preview failure must not hide retained evidence.
+                pass
         return FileResponse(path, media_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
 
 
@@ -1246,8 +1188,6 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
     def week(start: str | None = None, include_guess: bool = True, compact: bool = False,
              resident=Depends(house.resident)):
         with house.week_budget.admit(f"user:{resident['id']}"):
-            # The house projection already contains JSON primitives. Avoid
-            # walking/copying this entire nested graph in jsonable_encoder too.
             result = house.week(start, resident, include_guess=include_guess, dimensions=not compact)
             if not result["week"]["closed"] and result["week"]["start"] == league.week_bounds()["start"]:
                 result["coverage"] = coverage(house.store)
@@ -1304,7 +1244,6 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
                         context = [box]
                         if person:
                             x, y, w, h = person
-                            # Include the cook's head and the working dish without filling the panel with legs.
                             context.append([x, y, w, min(h, w * 1.4)])
                         return {'jpeg': jpeg, 'label': label, 'time': clock, 'boxes': [box], 'expected': expected,
                                 'region': evidence_image.region(context, jpeg)}
@@ -1428,7 +1367,6 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
     def join_house(body: HouseJoin, request: Request):
         if app.state.config.demo or app.state.config.snapshot:
             raise HTTPException(403, 'House accounts are unavailable in demo and snapshot mode.')
-        # Housemates share a public IP. Allow a full household to join together.
         house.join_limiter.check('house-join:' + client_identity(request), count=60, seconds=900)
         return house.join_house(body)
 
@@ -1470,8 +1408,6 @@ def install(app: FastAPI, authenticated, *, config: HouseConfig) -> House:
         with house.store.lock:
             data = league.result(house.store, start)
             if data['week']['closed']:
-                # History's duty banner answers who is on duty now. A shared closed result
-                # must instead retain the duty assignment made by that week's close.
                 snapshot = house.store.conn.execute('SELECT snapshot FROM league_weeks WHERE start=?',
                                                      (data['week']['start'],)).fetchone()
                 data['on_duty'] = json.loads(snapshot[0])['on_duty']

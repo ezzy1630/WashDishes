@@ -64,12 +64,11 @@ export function feedPage(main, route) {
     else status.textContent = 'Camera on. Dishes on counters and in the sink are tracked automatically.';
   }
 
-  // One recent analysed picture, with boxes drawn only for the exact frame they came from.
   async function refreshFrame() {
     let live = null;
     const clearFrame = () => { if (frame) URL.revokeObjectURL(frame.url); frame = null; };
     if (frame && Date.now() + state.serverOffset - Date.parse(frame.at) > 30000) clearFrame();
-    try { const response = await api('/api/live'); live = response.fresh ? response.live : null; } catch { /* the list still stands on its own */ }
+    try { const response = await api('/api/live'); live = response.fresh ? response.live : null; } catch {  }
     if (!live || Date.now() + state.serverOffset - Date.parse(live.frame_at) > 30000) { clearFrame(); return; }
     if (frame?.id === live.frame_id || (frame && Date.now() - frame.fetched < FRAME_MS)) return;
     try {
@@ -80,7 +79,7 @@ export function feedPage(main, route) {
       if (frame) URL.revokeObjectURL(frame.url);
       frame = {id: live.frame_id, at: live.frame_at, url: URL.createObjectURL(blob), fetched: Date.now(),
         dishes: live.detections.filter(d => d.kind !== 'person' && d.counted && ['dirty', 'sink'].includes(d.role))};
-    } catch { /* keep the previous picture */ }
+    } catch {  }
   }
 
   function drawFrame(numbers) {
@@ -124,7 +123,6 @@ export function feedPage(main, route) {
       error.textContent = '';
       if (append) { ready.append(...photos.items.map(card)); }
       else {
-        // Oldest first: the dish that has been out longest leads.
         const out = [...watching.items, ...photos.items.filter(c => c.active)].sort((a, b) => a.created_at.localeCompare(b.created_at));
         const fresh = JSON.stringify([photos, watching, frame?.id]);
         if (fresh !== signature) {

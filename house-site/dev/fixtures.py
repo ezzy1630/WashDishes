@@ -1,4 +1,3 @@
-"""Synthetic local evidence rendered by the production filmstrip renderer."""
 import argparse
 import json
 import os
@@ -27,7 +26,6 @@ kinds = {101: ['pan', 'pot'], 103: ['plate'], 104: ['pan'], 105: ['pot'], 106: [
 result = {}
 for index, (visit_id, title) in enumerate(titles.items()):
     at = datetime(2026, 11, 2, 11, 14, tzinfo=ZoneInfo('America/Los_Angeles')) + timedelta(hours=index)
-    # A short strip exercises intrinsic sizing; missing arrival is not a naming cue.
     count = 4 if visit_id == 103 else 6
     frames = [{'at': (at + timedelta(minutes=i)).timestamp(), 'jpeg': jpeg(f'DEMO: {title}, frame {i+1}'), 'person_boxes': []} for i in range(count)]
     boxes = [[.2 + i * .1, .4, .15, .35] for i in range(len(kinds[visit_id]))]

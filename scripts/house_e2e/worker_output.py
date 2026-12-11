@@ -1,4 +1,3 @@
-"""Copy a private replay as-is and verify worker evidence provenance."""
 from __future__ import annotations
 
 import hashlib
@@ -52,8 +51,6 @@ def copy_sightings(source: Path, destination: Path, oid: int) -> dict:
         result = sighting_provenance(copy, source, oid, replay['as_of'])
     for frame in result['frames']:
         shutil.copy2(source/'media'/frame['filename'], destination/'media'/frame['filename'])
-    # Include the neighboring source files so the recording index sees real
-    # boundaries and has a closed segment after each requested picture.
     times = [parse_stamp(frame['at']).timestamp() for frame in result['frames']]
     if activity := result.get('activity'):
         folder = Path('activity-reviews') / str(oid)
@@ -145,8 +142,6 @@ def copy_replay(source: Path, destination: Path, oid: int | None, *, withheld=Fa
             shutil.copy2(source / path, destination / path)
         for directory in (('media',) if withheld else ('media', 'buffer')):
             if (source / directory).is_dir():
-                # Keep source mtimes: the resident recording index uses each
-                # segment's end time to locate the frames under test.
                 shutil.copytree(source / directory, destination / directory, symlinks=True)
     return result
 
@@ -156,15 +151,12 @@ def resident_fixture(app, proof: dict) -> dict:
     from wash_dishes.store import parse_stamp
 
     store = app.state.store
-    # Only the disposable copy gets a sign-in account. Initialize an unconfigured
-    # replay's league at the recorded week while preserving any existing history.
     league.start_week(store, now=parse_stamp(proof['due_at']))
     return {'residents': {'milo': store.add_resident('Milo Phone Acceptance')['id']},
             'house_api': hasattr(app.state, 'house')}
 
 
 def copy_transfer(source: Path, destination: Path) -> dict | None:
-    """Include one actual camera transfer and its original source interval in a withheld-case run."""
     from wash_dishes.store import parse_stamp
     from wash_dishes.tracing import retained_segments
 

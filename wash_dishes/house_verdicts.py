@@ -1,11 +1,9 @@
-"""League exclusion metadata and resident attribution; Store owns corrections and undo."""
 from __future__ import annotations
 
 from .store import stamp
 
 
 def mark(store, obligation_ids: list[int], verdict: str, by: int | None, of_id: int | None = None) -> None:
-    # Caller owns the transaction, including all visit members and the attributed audit event.
     for oid in obligation_ids:
         from .learning import capture_action
         capture_action(store, oid, 'verdict', {'verdict': verdict}, {'id': by} if by else None)

@@ -1,4 +1,3 @@
-"""Priority must surface useful photos without turning visibility into guilt."""
 import json
 
 import pytest

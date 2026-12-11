@@ -104,7 +104,7 @@ def test_first_run_does_not_backfill_old_obligations_and_closes_only_start_week(
 
 def test_rules_first_touch_persists_start_across_reopen(store, monkeypatch):
     from wash_dishes.store import Store
-    now = datetime(2026, 11, 2, 1, tzinfo=timezone.utc)  # Still Sunday in the house.
+    now = datetime(2026, 11, 2, 1, tzinfo=timezone.utc)
     monkeypatch.setenv('WASHDISHES_TIMEZONE', 'America/Los_Angeles')
     monkeypatch.setattr(league, 'utcnow', lambda: now)
     assert league.rules(store) == league.DEFAULT_RULES
@@ -143,12 +143,10 @@ def test_left_out_predicate_includes_gone_unknown_but_excludes_unverified_and_in
         item = late_record(store)
         with store.lock, store.conn:
             store.conn.execute(f'UPDATE obligations SET {change} WHERE id=?', (item['id'],))
-    # Unnamed late photographs can establish lateness before anyone confirms an owner.
     photographed = late_record(store, verified=False)
     store.add_evidence(photographed['id'], 'matching', 'matching.jpg', 'snapshot',
                        'Matching dish still visible after the deadline', at=parse_stamp(photographed['due_at']))
     assert {r['id'] for r in league.left_out(store, now - timedelta(days=1), now)} == {d['id'] for d in valid} | {photographed['id']}
-    # Human evidence corrections win over a historical late photograph.
     with store.lock, store.conn:
         store.conn.execute('INSERT INTO incident_decisions VALUES(?,?)', (photographed['id'], '{"condition":"clean"}'))
     assert photographed['id'] not in {r['id'] for r in league.left_out(store, now - timedelta(days=1), now)}
@@ -157,7 +155,6 @@ def test_left_out_predicate_includes_gone_unknown_but_excludes_unverified_and_in
 def test_deadline_week_half_open_bounds_not_deposit_week(store):
     tz = ZoneInfo('America/Los_Angeles')
     boundary = datetime(2025, 10, 27, tzinfo=tz)
-    # Deposit Sunday night, deadline Monday: belongs to the new week.
     item = late_record(store, at=boundary - timedelta(minutes=90))
     assert parse_stamp(item['due_at']) == boundary
     assert not league.left_out(store, boundary - timedelta(weeks=1), boundary)
@@ -188,7 +185,6 @@ def test_week_close_grace_freezes_scores_rules_names_pick_and_carries_duty(store
     week = league.week_bounds('2025-10-27')
     closes = parse_stamp(week['closes_at'])
     assert not league.result(store, week['start'], now=closes - timedelta(seconds=1))['week']['closed']
-    # Naming during Monday's grace is still accepted while no snapshot exists.
     store.action(item['id'], 'confirm', resident_id=resident['id'], now=closes - timedelta(seconds=1))
     frozen = league.result(store, week['start'], now=closes)
     assert frozen['week']['closed'] and frozen['pick']['name'] == 'Zoe'
@@ -198,7 +194,6 @@ def test_week_close_grace_freezes_scores_rules_names_pick_and_carries_duty(store
         store.action(item['id'], 'reassign', resident_id=resident['id'], now=closes)
     with pytest.raises(ValueError, match='closed'):
         store.action(item['id'], 'dispute', now=closes)
-    # Out-of-band changes cannot rewrite a snapshot; rule changes affect future closes only.
     with store.lock, store.conn:
         store.conn.execute("UPDATE residents SET name='Changed' WHERE id=?", (resident['id'],))
         store.conn.execute("UPDATE obligations SET lifecycle='dismissed' WHERE id=?", (item['id'],))
@@ -209,7 +204,6 @@ def test_week_close_grace_freezes_scores_rules_names_pick_and_carries_duty(store
     next_week = league.result(store, '2025-11-03', now=closes + timedelta(weeks=1))
     assert next_week['pick']['resident_id'] is None
     assert next_week['on_duty'] == frozen['on_duty']
-    # Re-closing is idempotent, including the audit event.
     league.close_weeks(store, now=closes + timedelta(weeks=1))
     assert store.conn.execute("SELECT count(*) FROM events WHERE event='league_week_closed' AND json_extract(data,'$.start') IN ('2025-10-27','2025-11-03')").fetchone()[0] == 2
 

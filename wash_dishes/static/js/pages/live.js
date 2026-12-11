@@ -1,4 +1,3 @@
-// Dedicated live workspace: current inventory, earlier activity, and exact-frame corrections.
 import { api, emit, fill, h, head, icon, state, when, clock, empty, toast } from "../core.js";
 import { LiveView, detKey } from "../live.js";
 import { openIncident } from "../incident.js";
@@ -90,7 +89,6 @@ export function livePage(main, route) {
   async function search() {
     if (pending) return;
     pending = true; freeze.disabled = find.disabled = true; errors.textContent = "";
-    // Keep the selection across the await: live detections continue updating.
     const target = { area_id: area.value, obligation_id: selected?.obligation_id || null };
     find.textContent = 'Starting search…';
     progress.textContent = 'Saving the current view and starting the footage search…';

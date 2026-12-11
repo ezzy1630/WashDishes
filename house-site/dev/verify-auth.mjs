@@ -1,4 +1,3 @@
-// Run the actual vendored Supabase client against intercepted Auth HTTP responses.
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
 import { writeFile, mkdir } from "node:fs/promises";
@@ -134,7 +133,6 @@ try {
     fresh,
   );
   assert.ok(calls.some((c) => c.grant === "refresh_token"));
-  // Me is a header button on phones and a sidebar tab on wide screens.
   const wide = (page.viewportSize()?.width ?? 0) >= 900;
   if (wide) await page.locator(".tab", { hasText: /^Me$/ }).click();
   else await page.getByRole("link", { name: "Me", exact: true }).click();

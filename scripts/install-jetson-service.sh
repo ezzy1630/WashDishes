@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# On a clean host, install the household services and default timers.
-# TRUTH_JSON FOOTAGE_DIR pairs enable weekly detector retraining. --disable-improve turns it off.
 set -euo pipefail
 [[ "$(uname -s)" == Linux ]] || { echo 'Install on the Jetson Linux host.' >&2; exit 1; }
 repo="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -13,7 +11,6 @@ stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 "$python" -m wash_dishes.jetson_units --previous-policy "$base/live/scheduled-jobs/installed.json" "$repo" "$base" "$stage" "$@"
 systemd-analyze --user verify "$stage"/*.service "$stage"/*.timer
-# Stop legacy maintenance before switching its target from the API to analysis.
 for job in proof-review verifier improve identity learning; do
   for type in timer service; do
     unit="dish-watch-$job.$type"
@@ -25,7 +22,6 @@ done
 mkdir -p "$units"
 install -m 0644 "$stage"/*.service "$stage"/*.timer "$units"
 systemctl --user daemon-reload
-# Only the original combined unit owns the relay ports. Stop it before the first recorder start.
 systemctl --user stop dish-watch-analysis.service dish-watch.service
 systemctl --user enable --now dish-watch-recorder.service dish-watch.service dish-watch-analysis.service
 systemctl --user disable --now dish-watch-verifier.timer

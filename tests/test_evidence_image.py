@@ -1,4 +1,3 @@
-"""Synthetic camera pixels only: presentation must never manufacture evidence."""
 
 import hashlib
 import io

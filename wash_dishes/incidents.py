@@ -1,4 +1,3 @@
-"""One incident workspace; identity, responsibility and outcomes remain separate facts."""
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +13,6 @@ class ReviewConflict(ValueError):
 
 
 def revision(item: dict) -> str:
-    # Presence timestamps change continuously. Human decisions and evidence must not.
     facts = {k: item[k] for k in ('id', 'resident_id', 'confidence', 'lifecycle', 'resolved_at',
                                  'cleaner_id', 'review_pending', 'dishes', 'due_at', 'reason')}
     facts['events'] = [e['id'] for e in item['events']]
@@ -29,12 +27,9 @@ def sequence_signature(manifest: dict) -> str:
 
 
 def confirmed_late(item: dict, decision: dict, sequence: dict) -> bool:
-    """One evidence rule for the feed, resident counts, and outbound late alerts."""
     if (not item['archived_at'] and item['source'] == 'manual' and item['lifecycle'] == 'resolved'
             and item['confidence'] == 'confirmed' and item['resident_id'] is not None
             and item['reason'] not in CAMERA_CLOSED_NOTES and item['overdue_verified']):
-        # An explicitly logged deposit and human-confirmed washing time are direct
-        # testimony. Camera naming or camera sightings alone cannot use this path.
         return True
     return bool(not item['archived_at'] and item['lifecycle'] in ('open', 'resolved', 'cleared')
                 and not item['review_pending'] and item['resident_id'] is not None
@@ -110,7 +105,6 @@ class Incidents:
             review_current = bool(decision.get('reviewed_at') and decision.get('sequence_signature') == sequence_signature(seq)) if seq else False
             late = confirmed_late(item, decision, seq)
             attention = active and later and seq.get('object_localized', False) and not review_current
-            # Newly discovered dishes remain visible as a separate class, not offenses.
             status = 'attention' if attention else 'late' if late else 'out' if active else 'history'
             cards.append({'id': item['id'], 'dishes': json.loads(item['dishes']), 'title': self.store.dish_description(json.loads(item['dishes'])),
                           'created_at': item['created_at'], 'followup_at': item['due_at'], 'due_at': item['due_at'] if item['timing_known'] else None,
@@ -162,7 +156,6 @@ class Incidents:
             cards = [c for c in cards if c['active'] and not c['owner']]
         total = len(cards)
         selected = cards[offset:offset+limit]
-        # Check image availability for this page only, not the entire archive on each poll.
         for card in selected:
             if card['image_url']:
                 card['image_url'] = self.sequences.get(card['id'])['image_url']
@@ -170,7 +163,6 @@ class Incidents:
                 'counts': counts, 'people': sorted(people.values(), key=lambda p: (-p['late'], p['name']))}
 
     def review(self, oid: int, body: dict) -> dict:
-        # All facts commit together. Derived images can retry without losing the answer.
         with self.sequences.lock, self.media.lock, self.store.lock, self.store.conn:
             item = self.store.obligation(oid)
             if body['responsibility'] != 'keep' or body['outcome'] == 'disputed':
@@ -225,7 +217,6 @@ class Incidents:
                 self.store._action_locked(oid, 'resolve', cleaner_id=body['cleaner_id'], note=body['note'],
                                           resolved_at=parse_stamp(body['resolved_at']) if body['resolved_at'] else now, now=now)
             elif body['outcome'] == 'removed':
-                # A removal is not a washing observation, and never creates lateness by itself.
                 when = parse_stamp(body['resolved_at']) if body['resolved_at'] else now
                 if when < parse_stamp(item['created_at']) or when > now:
                     raise ValueError('Removal time must fall between first observation and now.')
@@ -237,7 +228,6 @@ class Incidents:
             elif body['outcome'] == 'out' and item['lifecycle'] != 'open':
                 self.store._action_locked(oid, 'reopen', note=body['note'], now=now)
             current = self.store.obligation(oid)
-            # Recognition alone never creates an offense. A clean item is not a dirty dish.
             if body['condition'] == 'clean' or checks.get('later') is False:
                 self.store.conn.execute('UPDATE obligations SET overdue_verified=0,left_out_at=NULL WHERE id=?', (oid,))
             elif (body['condition'] == 'used' and checks.get('later') is True and manifest['past_deadline']

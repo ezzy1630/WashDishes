@@ -102,6 +102,6 @@ def test_shared_image_names_the_pick_without_repeating_it_in_the_explanation(mon
     board = [{'resident_id': 1, 'name': 'Theo', 'points': 6}, {'resident_id': 2, 'name': 'Wren', 'points': 2}]
     render({'week': league.week_bounds(), 'rules': league.DEFAULT_RULES, 'standings': board,
             'pick': league.pick(board, league.DEFAULT_RULES), 'on_duty': None})
-    assert drawn.count('Theo') == 2  # One standings row, one duty name.
+    assert drawn.count('Theo') == 2
     assert '6 points · 4 ahead' in drawn
     assert not any('Theo' in text and text != 'Theo' for text in drawn)

@@ -77,7 +77,6 @@ def train(args, rows):
     vectors = feature_map(args.features, rows)
     dev = [r for r in rows if r['split'] == 'dev']
     x = np.array([vectors[r['id']] for r in dev])
-    # Uncertain dirtiness does not teach "not a dish". Protect every uncertain view.
     y = np.array([r['label'] != 'non_dish' for r in dev], int)
     held = np.zeros(len(dev))
     for fold in np.array_split(np.arange(len(dev)), 5):
@@ -93,8 +92,6 @@ def train(args, rows):
               'training_split': 'sha256(record ID) integer mod 2 == 0',
               'training_examples': {'protected': int(y.sum()), 'non_dish': int((y == 0).sum())},
               'negative_repeats': 8, 'l2': .001}
-    # These thresholds belong to this calibration, not an automatic adoption gate.
-    # New labels require fresh evaluation; do not overwrite an adopted probe here.
     with args.out.open('x') as file:
         file.write(json.dumps(result, indent=2))
     dirty = [p for r, p in zip(dev, held) if r['label'] == 'dirty']
@@ -103,7 +100,7 @@ def train(args, rows):
 
 
 def measure(args, rows):
-    args.out.mkdir()  # Refuse to overwrite another run or an adopted data root.
+    args.out.mkdir()
     source = sqlite3.connect(f'file:{args.data / "history.db"}?mode=ro', uri=True)
     copied = sqlite3.connect(args.out / 'history.db')
     source.backup(copied)
@@ -127,7 +124,6 @@ def measure(args, rows):
     weeks = args.weeks
     before = {w: house.week(w, None) for w in weeks}
     vectors = feature_map(args.features, rows)
-    # Backfill only the isolated copy, reusing the exact source-photo features.
     with store.conn:
         for oid, vector in vectors.items():
             store.conn.execute('UPDATE dish_samples SET tight_embedding=? WHERE id=(SELECT max(id) FROM dish_samples WHERE obligation_id=?)',

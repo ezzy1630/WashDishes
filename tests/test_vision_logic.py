@@ -1,4 +1,3 @@
-"""Meaningful offline regressions; no cameras, models, or third-party packages."""
 
 import json
 import math

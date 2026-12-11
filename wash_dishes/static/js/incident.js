@@ -1,7 +1,5 @@
-// One dish incident in a side sheet: the photos, what happened, and what you can do about it.
 import { fill, h, icon, api, act, state, emit, now, person, avatar, activeResidents, cap, dishText, incId, when, clock, duration, remaining, decision, isOpen, toast, field, form, openSheet, closeSheet, safeURL, button, pill, ago } from "./core.js";
 
-// How an incident stands, in a few words: the pill used everywhere a dish is listed.
 export function outcome(o) {
   const sat = o.resolved_at ? Date.parse(o.resolved_at) - Date.parse(o.created_at) : null;
   if (o.status === "dismissed") return { text: "Dismissed", tone: "muted" };
@@ -19,7 +17,6 @@ export function outcome(o) {
 }
 export const outcomePill = o => { const x = outcome(o); return pill(x.text, x.tone); };
 
-// Some server event descriptions are written for a log; say them the way a housemate would.
 const single = text => cap(String(text || "").replace(/\b1 (?=([a-z]))/g, (_, c) => "aeiou".includes(c) ? "an " : "a "));
 export function describeEvent(e, o) {
   if (e.event === "camera_moved") return "The camera moved too far to follow. New dishes are paused until it's put back or the view is confirmed in Settings";
@@ -34,7 +31,6 @@ export function describeEvent(e, o) {
   return single(e.description);
 }
 
-// Keep the camera's full scene first. Identity crops supplement the scene.
 export function rankEvidence(list) {
   const rank = e => e.label === "dish story" ? -1 : e.kind === "clip" ? 5 : /^Person handling|^Person near/.test(e.label) ? 0 : /^Dish left|^Already present/.test(e.label) ? 1 : /^Taken from/.test(e.label) ? 2 : /^Who handled/.test(e.label) ? 4 : 3;
   return [...(list || [])].filter(e => !e.expired && e.url).sort((a, b) => rank(a) - rank(b));
@@ -190,7 +186,6 @@ async function busyBtn(event, fn) {
   try { await fn(); } catch (e) { toast(e.message, { error: true }); } finally { if (el.isConnected) el.disabled = false; }
 }
 
-// Secondary decisions open in place under the buttons; no stacked dialogs.
 function inline(wrap, o, action, done) {
   wrap.querySelector(".inline-form")?.remove();
   const titles = { resolve: "Mark washed", start_timer: "Start the timer", reassign: "Change owner", dispute: "Dispute", dismiss: "Dismiss", reopen: "Reopen" };
@@ -222,7 +217,6 @@ function inline(wrap, o, action, done) {
   f.querySelector("select,input,textarea")?.focus();
 }
 
-// Logging dishes by hand, for things the camera missed.
 export function logDishes() {
   const kinds = ["plate", "bowl", "cup", "mug", "glass", "pot", "pan", "griddle", "strainer", "baking tray", "fork", "knife", "spoon", "spatula", "cutlery", "other"];
   const rows = h("div", { class: "dish-rows" });

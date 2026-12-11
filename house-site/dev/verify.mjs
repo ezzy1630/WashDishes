@@ -1,4 +1,3 @@
-// Run with external tooling; see README. All output and browser profiles live in scratch.
 import { createRequire } from "node:module";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
@@ -47,7 +46,6 @@ function observe(page) {
       !m.text().includes("503") &&
       !m.text().includes("400") &&
       !m.text().includes("409") &&
-      // The hiccup and unlinked-account checks provoke these on purpose.
       !m.text().includes("429") &&
       !m.text().includes("403") &&
       !m.location().url.includes("/dev/photos/missing.jpg")
@@ -63,20 +61,16 @@ async function signedIn(page, slug = "ezzy") {
   await page.getByRole("heading", { name: "Dishes", exact: true }).waitFor();
 }
 const wide = (page) => (page.viewportSize()?.width ?? 0) >= 900;
-/** Tabs by their label; the Dishes tab may also carry a count badge. */
 const tabNamed = (page, label) => page.locator(".tab").filter({ has: page.locator(".tab-label", { hasText: new RegExp(`^${label}$`) }) });
-/** The phone header also provides a shortcut to the Me tab. */
 async function openMe(page) {
   if (wide(page)) await tabNamed(page, "Me").click();
   else {
-    // Pushed screens show Back instead of Me, so return to a tab first like a resident would.
     if (!(await page.locator("a.navbar-me").count())) await tabNamed(page, "Dishes").click();
     await page.locator("a.navbar-me").click();
   }
   await page.locator(".mine-page").waitFor();
 }
 async function navigation(page, label) {
-  // Past weeks is pushed from its row on League; the rest are tabs.
   if (label === "Past weeks") {
     await tabNamed(page, "League").click();
     await page.locator("#main h1").waitFor();
@@ -88,7 +82,6 @@ async function navigation(page, label) {
     await openMe(page);
     return;
   }
-  // Naming is pushed from its row on Dishes once something needs a name.
   if (label === "Name dishes") {
     await tabNamed(page, "Dishes").click();
     await page.locator("#main h1").waitFor();
@@ -113,7 +106,6 @@ async function signOutVia(page) {
   await page.getByRole("button", { name: "Sign Out", exact: true }).click();
   await page.getByLabel("Your name").waitFor();
 }
-/** The League sheet is the only place the close time is written. */
 async function howItWorksText(page) {
   await page.getByRole("button", { name: "How It Works", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "How it works" });
@@ -123,14 +115,12 @@ async function howItWorksText(page) {
   await sheet.waitFor({ state: "hidden" });
   return text;
 }
-/** Not a dish, It's clean and Same as another live in one sheet. */
 async function moreAnswer(page, label) {
   await page.getByRole("button", { name: "Something’s Off", exact: true }).click();
   await page.getByRole("button", { name: label, exact: true }).click();
 }
 async function capture(page, name, size, theme) {
   await page.evaluate(() => document.fonts.ready);
-  // Entrances and slides are mid-fade for a moment; check the screen they settle on.
   await page.evaluate(() =>
     Promise.all(
       document
@@ -273,7 +263,6 @@ try {
         await capture(page, "gestures-tabs", "390x844", theme);
         assert.equal(await page.locator(".tab:visible").count(), 4);
 
-        // An outward swipe on Dishes follows with resistance, then snaps home.
         await touch("touchStart", 140, 410);
         await touch("touchMove", 268, 412);
         if (theme === "light") {
@@ -451,7 +440,6 @@ try {
         ["Nov 2 – 8", "Oct 26 – Nov 1", "Dec 28 – Jan 3", "Mar 2 – 8"],
         "exclusive dates across month, year and DST boundaries",
       );
-      // Every housemate is listed, including those still at zero points.
       assert.equal(await page.locator(".rankings li").count(), 10);
       assert.ok((await page.locator(".rankings").innerText()).includes("Theo"));
       for (const mode of ["pick", "override", "disabled"]) {
@@ -473,7 +461,6 @@ try {
           paused ? await page.locator(".next-week").count() : await page.locator(".next-week .row-text").innerText(),
           paused ? 0 : "Wren\nOn track for next week · 7 pts, 4 ahead",
         );
-        // Each way onto duty explains itself from the API's record.
         assert.equal(
           paused ? await page.locator(".duty-reason").count() : await page.locator(".duty-now .duty-reason").innerText(),
           { pick: "Most points the week of Oct 26", override: "Chosen by the house on Nov 2", disabled: 0 }[mode],
@@ -707,7 +694,6 @@ try {
         "arrival grid fills at least the evidence content width",
       );
 
-      // The alternative to confirming still offers every housemate alphabetically.
       await page.getByRole("button", { name: "Someone else", exact: true }).click();
       await page.getByRole("dialog").locator(".row-label").first().waitFor();
       const offered = await page.getByRole("dialog").locator(".row-label").allTextContents();
@@ -1119,7 +1105,6 @@ try {
         await page.getByLabel("What happened?").inputValue(),
         "I carried it to the sink, but didn’t use it.",
       );
-      // A deferred background render must not discard a rejected dispute's draft or error.
       await page.route("**/house/api/week*", async (route) => {
         const response = await route.fetch();
         const data = await response.json();
@@ -1214,7 +1199,6 @@ try {
       await page
         .getByRole("heading", { name: "Dishes", exact: true })
         .waitFor();
-      // Nothing needs a name, so the strip that leads to /name is absent.
       assert.equal(await page.locator(".naming-row").count(), 0);
       await page.goto(`${origin}/name?mock=1`);
       await page
@@ -1292,7 +1276,6 @@ try {
       await page.goto(`${origin}/?mock=1`);
       await page
         .locator(".naming-row")
-        // Two clear visits hold three dishes; the weak visit stays behind the reveal.
         .getByText("3 dishes need a name", { exact: true })
         .waitFor();
       await navigation(page, "Name dishes");

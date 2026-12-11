@@ -1,4 +1,3 @@
-"""Read full-resolution retained footage for presentation; never invent a stage."""
 
 from __future__ import annotations
 
@@ -25,8 +24,6 @@ class SourceFrames:
         if key not in self.cache:
             self.cache[key] = _photo_at(self.segments, at)
         photo = self.cache[key]
-        # Segment mtimes estimate wall clocks. Never borrow across a gap or use a
-        # distant keyframe as the saved stage; retain the original still instead.
         return photo if photo and abs(photo[0] - at) <= 0.75 else None
 
     def best(self, at: float | None, fallback: bytes) -> tuple[bytes, dict]:

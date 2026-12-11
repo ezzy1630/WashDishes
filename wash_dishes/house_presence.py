@@ -1,4 +1,3 @@
-"""Earlier recorded activity near a dish's original sighting."""
 from __future__ import annotations
 
 import hmac
@@ -27,7 +26,6 @@ MAX_MOMENTS = 5
 
 
 def sighting(store, oid):
-    """Read the original spot, even when a cleanup receipt shows a later move."""
     with store.lock:
         item = store.conn.execute(
             'SELECT created_at, box, location FROM obligations WHERE id=? AND archived_at IS NULL', (oid,),
@@ -64,7 +62,6 @@ def sighting(store, oid):
 
 
 def presence_visits(frames, segments, start, end, box, area):
-    """Group nearby detections without adding time for interruptions in observed presence."""
     visits = []
     previous = None
     box = box if valid_camera_box(box) else None
@@ -96,8 +93,6 @@ def presence_visits(frames, segments, start, end, box, area):
 
 
 def representative(samples):
-    # Favor a clear, stable view over the edge of the moment. Journal times and
-    # segment clocks are approximate, especially when someone is moving fast.
     def rank(i):
         at, _, person = samples[i]
         box = person['box']

@@ -1,4 +1,3 @@
-"""Keep existing critical sections intact when workers share a private data root."""
 from __future__ import annotations
 
 import fcntl

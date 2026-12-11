@@ -1,4 +1,3 @@
-"""Regressions for the rejected real-world incident feed, including record 303."""
 import json
 from datetime import timedelta
 
@@ -141,7 +140,6 @@ def test_rack_calibration_keeps_303_counter_object_separate_from_rack():
     counter = {'id': 'counter', 'role': 'dirty', 'box': [.485,.63,.505,.37]}
     assert area_for([.561217,.630342,.023994,.033120], [counter, rack])['id'] == 'counter'
     assert area_for([.635,.605,.041,.11], [counter, rack])['id'] == 'rack'
-    # Beside the rack remains counter; overlap must not swallow a whole countertop.
     assert area_for([.51,.68,.02,.03], [counter, rack])['id'] == 'counter'
 
 
@@ -166,7 +164,7 @@ def test_feed_stats_and_alerts_agree_before_review_and_after_rack_cleanup(store,
     sent = []
     notifier = Notifier(store.root, store, lambda *args: sent.append(args))
     notifier.poll()
-    sent.clear()  # An optional scheduled weekly summary is unrelated to this incident.
+    sent.clear()
     person = store.add_resident('Owner')['id']
     item = store.create_obligation(person, [{'kind':'plate','quantity':1}], source='vision', at=utcnow()-timedelta(hours=3))
     store.record_seen(item['id'])

@@ -1,4 +1,3 @@
-// No build needed. Type-check application JS against official pinned Supabase types.
 import { createRequire } from "node:module";
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";

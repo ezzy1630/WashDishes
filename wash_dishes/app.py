@@ -135,7 +135,6 @@ class CheckAnswer(BaseModel):
 
 
 class BodyLimit:
-    """Also bound chunked uploads, which have no Content-Length header."""
 
     def __init__(self, app, maximum: int = 9 * 1024 * 1024):
         self.app, self.maximum = app, maximum
@@ -207,7 +206,6 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         if request.url.path.startswith("/api"):
-            # Versioned proof pictures set their own caching; everything else is live data.
             response.headers.setdefault("Cache-Control", "no-store")
         elif request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache"
@@ -336,12 +334,9 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
         return Response(image, media_type='image/jpeg', headers={
             'Content-Disposition': f'attachment; filename="dish-{obligation_id}.jpg"', 'Cache-Control': 'no-store'})
 
-    # ---- Send (home) and People: proof pictures, and who has been named on them.
     @app.get("/api/proofs", dependencies=[Depends(authenticated)])
     def proofs(ready_only: bool = False):
-        # The home page reads only this, so it stays small and fast whatever else the dashboard holds.
         learning = store.learning()
-        # The picture is drawn by ledger.picture, so its address (which carries the design version) comes from there too.
         items = [p | {"image_url": ledger.image_url(p["id"], p["resident_id"])} for p in runtime.proofs.items()]
         if ready_only:
             return {"items": items, "people": ledger.tally(store)}
@@ -376,7 +371,6 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
             with runtime.live_lock:
                 analyzed_at = runtime.live.get('analyzed_at') if runtime.live else None
             camera = runtime.camera_status()
-        # Recorder intervals are approximate; gaps must not count as saved footage.
         try:
             intervals = footage_segments(media.buffer)
             seconds = sum(min(10, max(0, end - start)) for start, end, _ in intervals)
@@ -390,25 +384,19 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
 
     @app.get("/api/proofs/{obligation_id}/image", dependencies=[Depends(authenticated)])
     def proof_image(obligation_id: int):
-        # Served while the photos are kept, so a named proof stays on its person's page after the dish
-        # is gone. The URL changes with the name and the design, so a cached copy is never stale.
         return Response(ledger.picture(store, obligation_id), media_type="image/jpeg", headers={
             "Content-Disposition": f'inline; filename="dish-{obligation_id}.jpg"', "Cache-Control": "private, max-age=604800"})
 
     @app.get("/api/proofs/out/{obligation_id}/image", dependencies=[Depends(authenticated)])
     def still_out_image(obligation_id: int):
-        # Served only while the dish is still out. The URL changes with the photo and the name.
         return Response(runtime.proofs.out_image(obligation_id), media_type="image/jpeg", headers={
             "Content-Disposition": f'inline; filename="dish-{obligation_id}.jpg"', "Cache-Control": "private, max-age=604800"})
 
     @app.post("/api/proofs/{obligation_id}/reject", dependencies=[Depends(authenticated)])
     def proof_reject(obligation_id: int, body: ProofReject | None = None):
         reason = (body.reason if body else None) or "wrong_photos"
-        # Proofs.reject remembers the thing's look at that spot so it is never sent again; for
-        # "Not a dish" it also closes the record.
         runtime.proofs.reject(obligation_id, reason)
         if reason == "not_a_dish":
-            # As anywhere else, "Not a dish" also teaches the detector.
             learn_from_review(store.obligation(obligation_id), "dismiss", "Not a dish")
         return {"ok": True}
 
@@ -464,7 +452,6 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
         return store.obligation(item["id"])
 
     def learn_from_review(item: dict, action: str, note: str) -> None:
-        """A person's answer about a camera record becomes a labeled example for the detector."""
         verdict = "dish" if action in ("confirm", "reassign", "resolve") else "not_dish" if action == "dismiss" and note.strip() in NOT_A_DISH_NOTES else None
         if verdict is None or item["source"] != "vision" or not item.get("box"):
             return
@@ -475,7 +462,6 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
             jpeg = media.safe_path(store.evidence(photo["id"])["filename"]).read_bytes()
             runtime.dataset.from_review(item["id"], jpeg, item["box"], item["dishes"][0]["kind"], verdict, observed_at=parse_stamp(photo["created_at"]))
         except (OSError, ValueError):
-            # Training data is a by-product; the answer itself is already saved.
             pass
 
     @app.get("/api/scoreboard", dependencies=[Depends(authenticated)])
@@ -500,8 +486,6 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
         store.set_resident_notify(resident_id, body.notify_url.strip())
         return {"ok": True}
 
-    # Personal pages: a housemate's own records, opened from their link. The token travels in a
-    # header (the link keeps it after '#'), so it never appears in request paths or logs.
     def housemate(x_personal_token: str = Header(default="")) -> dict:
         resident = store.resident_for_link(x_personal_token)
         if not resident:
@@ -588,7 +572,6 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
             return runtime.update_areas(body)
         saved = store.set_settings(body)
         if "areas" in body or "zones" in body:
-            # Zones are drawn on the current snapshot, so that picture becomes the reference view.
             runtime.confirm_view()
         if "camera_enabled" in body:
             runtime.camera.restart()
@@ -632,7 +615,6 @@ def create_app(config: Config | None = None, *, house_tunnel_port: int = 8788) -
 
     @app.get("/api/live/video", dependencies=[Depends(authenticated)])
     def live_video(quality: str = "hd"):
-        """Smooth video from the local relay; the browser never talks to the camera or go2rtc directly."""
         from urllib.request import urlopen
         if config.demo or not runtime.camera.video_available():
             raise HTTPException(503, "Smooth video needs the local go2rtc relay. Frame-by-frame view is still available.")

@@ -512,7 +512,6 @@ export function helpPage(context) {
   return host;
 }
 
-/** One read per few minutes: the row appears on pages that redraw often. */
 let questions = { count: 0, read: 0 };
 /** @param {ScreenContext} context @param {boolean} [always] Show the row even with nothing waiting. */
 export function learningRow(context, always = false) {

@@ -1,9 +1,3 @@
-"""Arrival context for human naming, independent of the strict four-photo proof.
-
-Bodies hiding the spot are useful context here. Neither a person box nor this strip
-confirms ownership. Searches stream the journal; decoding uses a bounded candidate pool in
-single-threaded, niced FFmpeg, on the existing background proof worker.
-"""
 from __future__ import annotations
 
 import fcntl
@@ -30,12 +24,6 @@ USE_LOOKBACK = 6 * 3600
 
 
 def use_frames(frames, box: list[float], anchor: float) -> list[dict]:
-    """Up to three visits near the spot, never a claim of dish use or ownership.
-
-    Merge missed detections less than 90 seconds apart, as in the journal audit.
-    Sustained visits always outrank pass-throughs. Keep a small geometric shortlist
-    per visit for pixel ranking after grouped decoding, rather than decoding hours.
-    """
     visits, current = [], []
     previous_at, previous_near = None, False
     for frame in frames:
@@ -43,9 +31,6 @@ def use_frames(frames, box: list[float], anchor: float) -> list[dict]:
             continue
         people = [d['box'] for d in frame['detections'] if d['kind'] == 'person'
                   and putdown._reach(box, d['box']) < .08]
-        # Count adjacent camera observations, including a slow camera cadence.
-        # Empty observations interrupt supported presence even when a short gap
-        # still joins the visit. A stopped camera cannot establish a long stay.
         covered = frame['at'] - previous_at if previous_near and previous_at is not None else 0
         covered = covered if 0 <= covered < 90 else 0
         previous_at, previous_near = frame['at'], bool(people)
@@ -63,8 +48,6 @@ def use_frames(frames, box: list[float], anchor: float) -> list[dict]:
 
     def rank(visit):
         duration = observed_seconds(visit)
-        # Recency matters within each class; a twenty-minute stay can beat a
-        # one-minute stay a few minutes later, but not one six hours later.
         return (duration >= 60, visit[-1]['at'] + min(duration, 30 * 60))
 
     selected = []
@@ -80,12 +63,8 @@ def use_frames(frames, box: list[float], anchor: float) -> list[dict]:
                 nearby = min(visit[max(0,index-1):index+1], key=lambda f: abs(f['at']-at))
                 if abs(nearby['at']-at) <= 1.5:
                     neighbors.append(nearby)
-            # Receipt/segment times are approximate. A stable person over six
-            # seconds keeps a moving passer-by's old box off the backsplash.
             frame['person_stability'] = min((max(putdown.box_iou(p, q) for q in n['person_boxes'])
                                             for n in neighbors for p in frame['person_boxes']), default=0) if len(neighbors) == 2 else 0
-        # Choose alternate moments across the visit, so a blink/glare in one
-        # frame cannot force the sole displayed view. At most nine use decodes.
         pool = sorted(visit, key=lambda f: use_frame_rank(f, [box]), reverse=True)
         picks = []
         for frame in pool:
@@ -107,14 +86,10 @@ def use_frame_rank(frame: dict, boxes: list) -> tuple:
 
 
 def with_use_context(journal, found: dict, anchor: float, segments) -> dict:
-    """Extend the same plan only when its arrival frames have no nearby person."""
     found = found | {'use_anchor': anchor}
     for frame in found['frames']:
         if not frame.get('person_boxes'):
             continue
-        # A moving person's journal box can outlast them in the decoded view.
-        # Retain ordinary arrivals when any depicted person has support on both
-        # sides; otherwise add nearby-visit context without inventing a put-down.
         surrounding = list(journal.frames(frame['at']-4, frame['at']+4))
         supported = []
         for at in (frame['at']-3, frame['at']+3):
@@ -133,7 +108,6 @@ def with_use_context(journal, found: dict, anchor: float, segments) -> dict:
 
 
 class _Footage(list):
-    """One search owns a bounded decode cache; never retain household pixels globally."""
 
     def __init__(self, segments):
         super().__init__(segments)
@@ -144,12 +118,6 @@ class _Footage(list):
 
 
 def arrival_window(frames, box: list[float], anchor: float, *, family: str | None = None) -> dict | str:
-    """Episode at the logged sighting, from sustained absence through covered frames.
-
-    Detection flicker needs twelve seconds of uncovered absence before it can start
-    a new episode. A gap can never supply an empty-before frame. Unlike the proof
-    finder, several people and long occlusion are retained for a human to inspect.
-    """
     before = first = clear = absent = previous = None
     episode_before = None
     count = 0
@@ -163,7 +131,7 @@ def arrival_window(frames, box: list[float], anchor: float, *, family: str | Non
             count = 0
         previous = at
         present, people = putdown._spot(frame, box, family)
-        covered = bool(people)  # Keep the entire nearby visit, including a body beside the spot.
+        covered = bool(people)
         if present:
             if first is None:
                 first, episode_before = at, before
@@ -178,7 +146,6 @@ def arrival_window(frames, box: list[float], anchor: float, *, family: str | Non
             if absent is None:
                 absent = at
             if first is None or at - absent >= 12:
-                # An overlapping different dish is context, never an empty spot.
                 if not any(putdown._matches(d, box, None) for d in frame['detections']):
                     before = at
                     first = clear = episode_before = None
@@ -191,16 +158,13 @@ def arrival_window(frames, box: list[float], anchor: float, *, family: str | Non
         return 'The journal cannot connect a recent spot change to the first recorded sighting.'
     if candidate['after'] - candidate['before'] > MAX_WINDOW:
         return 'The spot was hidden for more than twenty minutes; the arrival cannot be localized.'
-    # A little approach context avoids six virtually identical frames after a missed person detection.
     candidate['context_start'] = candidate['before'] - 45
     candidate['after'] = max(candidate['after'], candidate['appeared'] + 6)
     return candidate
 
 
 def select_frames(frames, box: list[float], window: dict, *, count: int = 6) -> list[dict]:
-    """Keep before/after plus spread-out views of people within reach of the spot."""
     start, end = window.get('context_start', window['before']), window['after']
-    # Retain at most one candidate per second; a 20-minute window stays tiny.
     candidates = []
     for frame in frames:
         if not start <= frame['at'] <= end:
@@ -246,11 +210,6 @@ def select_frames(frames, box: list[float], window: dict, *, count: int = 6) -> 
 
 
 def _patch_window(buffer: Path, box: list[float], anchor: float, *, deadline: float) -> dict | str:
-    """Bounded fallback when the journal starts after the dish; reuse tiny spot patches.
-
-    Sparse patches only locate a changed spot. The strip says approximate context,
-    and never claims an observed empty view or a proven person-to-dish association.
-    """
     segments = [s for s in footage_segments(buffer) if s[0] <= anchor]
     if not segments or anchor - segments[-1][1] > 60:
         return 'No retained footage covers the first sighting or its arrival.'
@@ -259,7 +218,6 @@ def _patch_window(buffer: Path, box: list[float], anchor: float, *, deadline: fl
         return 'The recording at the first sighting could not be decoded.'
     reference = latest[0]
     previous = reference.at
-    # At most 48 small decodes, spread over the retained 50-hour buffer.
     stride = max(1, len(segments) // 48)
     for segment in reversed(segments[::stride]):
         if time.monotonic() >= deadline:
@@ -289,8 +247,6 @@ def plan(journal, buffer: Path, item: dict, *, deadline: float | None = None) ->
                     raise putdown._SearchTimeout
                 yield frame
     try:
-        # Leave a small reserve for useful missing-arrival context when the
-        # precision search spends its budget on occluded before/after candidates.
         reserve = min(3, max(0, (deadline - time.monotonic()) / 4))
         retained = {}
         try:
@@ -305,17 +261,8 @@ def plan(journal, buffer: Path, item: dict, *, deadline: float | None = None) ->
 
 
 def footage_segments(buffer: Path):
-    """Reuse recorder indexing; recover the first completed file after a copy/gap.
-
-    The strict finder needs a predecessor mtime. Isolated audit windows may lack
-    that file. The fixed recorder segment length supplies its approximate start;
-    it never supplies an empty-before observation across the gap.
-    """
     found=[(max(start,end-10) if path.name.endswith('-000000.ts') else start,end,path)
            for start,end,path in putdown.segments(buffer)]
-    # A recorder restart's first file cannot inherit the previous stream's
-    # mtime: startup gaps would stretch an eight-second video to eighteen seconds.
-    # Use the same nominal ten-second bound as an isolated first segment below.
     indexed={s[2] for s in found}
     for path in buffer.glob('*.ts'):
         if path in indexed or path.is_symlink():
@@ -326,8 +273,6 @@ def footage_segments(buffer: Path):
             continue
         if info.st_mtime>time.time()-30:
             continue
-        # Camera records fixed ten-second segments, also the convention used by
-        # Media.save_recent_clip. Wall times are estimates; decoder PTS stays exact.
         found.append((info.st_mtime-10,info.st_mtime,path))
     return _Footage(sorted(found))
 
@@ -340,9 +285,6 @@ def _photo_at(segments, at: float) -> tuple[float, bytes] | None:
         if deadline is not None:
             putdown._check_deadline(deadline)
         if segment[2].name.endswith('-000000.ts'):
-            # The first segment can be shorter than ten seconds. Probe only a
-            # selected first file (once per search), never every retained file.
-            # A nominal start otherwise leaves its final seconds undecodable.
             durations = getattr(segments, 'durations', {})
             if segment[2] not in durations:
                 duration = 10
@@ -361,8 +303,6 @@ def _photo_at(segments, at: float) -> tuple[float, bytes] | None:
             segment = (segment[1]-durations[segment[2]], segment[1], segment[2])
             if not segment[0] <= at < segment[1]:
                 return None
-        # Decode once per short recorder segment and encode only requested
-        # instants. Encoding all twenty 2-fps JPEGs costs seconds on the Jetson.
         cache = getattr(segments, 'photos', None)
         targets = ([t for t in getattr(segments, 'targets', []) if segment[0] <= t < segment[1]]
                    if segment[1]-segment[0] <= 15 else []) or [at]
@@ -402,11 +342,6 @@ def _visits(frames, box):
 
 
 def _already_visible(before: bytes, reference: bytes, box: list[float]) -> bool:
-    """A small shift/rotation of an existing pan is not a new arrival.
-
-    Search one dish width around the spot; require both shape and colour agreement.
-    This is only an absence veto, never evidence of identity or responsibility.
-    """
     import cv2
     import numpy as np
     first=cv2.imdecode(np.frombuffer(before,np.uint8),cv2.IMREAD_COLOR)
@@ -444,19 +379,12 @@ def _plan(journal, buffer: Path, item: dict, *, deadline: float, retained: dict)
     reference = _photo_at(segments,anchor)
     if reference is None:
         return DECODE_RETRY if any(s[0] <= anchor < s[1] for s in segments) else 'No retained footage covers the first recorded sighting.'
-    # Reuse the already-decoded sighting if the strict arrival search times out.
-    # Re-decoding it can consume the entire reserve before nearby visits are read.
     retained.update(segments=segments, reference=reference)
     reference_patch = putdown._jpeg_patch(reference[1],box)
     end = min(anchor+30,bounds[1]) if bounds else anchor
     candidates = []
     if bounds:
-        # A recent arrival needs a clear view within MAX_WINDOW. Older nearby
-        # visitors cannot establish who placed a dish at this first sighting.
-        # Include a minute of pre-roll for absence/approach continuity.
         start = max(bounds[0], anchor-MAX_WINDOW-60)
-        # The journal locates visits, not guilt. Compare the actual spot before/after
-        # each visit with its first-observed appearance before claiming an arrival.
         visits = _visits(journal.frames(start,end),box)
         candidates = [{'before':a-20,'appeared':a,'after':b+8,'source':'journal_and_footage'}
                       for a,b in reversed(visits) if b-a<=MAX_WINDOW]
@@ -472,9 +400,6 @@ def _plan(journal, buffer: Path, item: dict, *, deadline: float, retained: dict)
     for window in candidates[:12]:
         putdown._check_deadline(deadline)
         if bounds and any(s[0] <= window['before']-.75 and window['before']+.75 < s[1] for s in segments):
-            # These observations lie inside the final twelve-second veto for
-            # every admissible decoded endpoint (+/- .75s). Reject known
-            # occupied/covered spots before spending CPU on two full decodes.
             prior = journal.frames(window['before']-10, window['before']-1)
             if any(putdown._overlap(box, d['box']) > (.15 if d['kind']=='person' else .2)
                    for f in prior for d in f['detections']):
@@ -489,24 +414,18 @@ def _plan(journal, buffer: Path, item: dict, *, deadline: float, retained: dict)
         if bounds:
             if len(nearby)<3 or nearby[-1]['at']-nearby[0]['at']<8:
                 continue
-            # A detector class/size flip cannot establish an empty spot. Any dish
-            # detection over the spot, even an oversized pan, vetoes this before.
             occupied = any(putdown._overlap(box,d['box'])>.2 for f in nearby for d in f['detections'] if d['kind']!='person')
             covered = any(putdown._overlap(box,d['box'])>.15 for f in nearby for d in f['detections'] if d['kind']=='person')
             if occupied or covered:
                 continue
         prior = putdown._distance(putdown._jpeg_patch(before[1],box),reference_patch)
         later = putdown._distance(putdown._jpeg_patch(after[1],box),reference_patch)
-        # A missed detection on an unchanged pan is not an arrival. The post-visit
-        # spot must resemble this dish substantially more than the pre-visit spot.
         if prior >= .55 and later < min(.55,prior*.6) and not _already_visible(before[1],reference[1],box):
             window = window | {'arrival_recorded':True,'before':before[0],'after':after[0]}
             selected = select_frames(journal.frames(window['before'],window['after']),box,window)
             if len(selected)<6:
                 selected = [{'at':window['before']+i*(window['after']-window['before'])/5,'person_boxes':[]} for i in range(6)]
             return with_use_context(journal, {'window':window,'frames':selected,'box':box}, anchor, segments)
-    # Nearby visits are useful context, but cannot supply a put-down. Keep the
-    # original missing-arrival fact in both the image caption and metadata.
     return _missing_plan(journal, buffer, item, deadline=deadline, segments=segments, reference=reference)
 
 
@@ -539,13 +458,8 @@ def _missing_plan(journal, buffer, item, *, deadline, segments=None, reference=N
 
 
 def same_visit(journal, left: dict, right: dict) -> bool:
-    """Nearby spots, nearby times, one continuously present person; empty/gap splits.
-
-    A shared track is stronger than proximity. With no track IDs, one unambiguous
-    overlapping person box must continue through every journal observation.
-    """
     if any(f.get('use_visit') for p in (left, right) for f in p['frames']):
-        return False  # Context from an earlier visit cannot merge naming units.
+        return False
     a, b = left['box'], right['box']
     distance = max(0, max(a[0], b[0]) - min(a[0]+a[2], b[0]+b[2])) + max(0, max(a[1], b[1]) - min(a[1]+a[3], b[1]+b[3]))
     if distance > .20:
@@ -580,19 +494,11 @@ def same_visit(journal, left: dict, right: dict) -> bool:
 
 
 def duplicate_clusters(items: list[dict]) -> list[list[dict]]:
-    """Coexisting overlapping records at one spot share one physical-dish slot.
-
-    Contained rim/sliver boxes can have tiny IoU. Compare intersection to the
-    smaller box too; adjacent non-overlapping dishes remain separate. Preserve
-    every source obligation and box for correction/audit instead of deleting rows.
-    """
     def overlaps(a,b):
         if not a.get('box') or not b.get('box'):
             return False
         coexist = (min(parse_stamp(a['last_seen_at'] or a['created_at']),parse_stamp(b['last_seen_at'] or b['created_at']))-
                    max(parse_stamp(a['created_at']),parse_stamp(b['created_at']))).total_seconds()
-        # Brief overlap can be a transfer or replacement; it cannot deduplicate two
-        # physical objects. The worker runs after the two-hour follow-up.
         if coexist < 30*60 or abs((parse_stamp(a['created_at'])-parse_stamp(b['created_at'])).total_seconds())>3600:
             return False
         if putdown.FAMILIES.get(a['dishes'][0]['kind']) != putdown.FAMILIES.get(b['dishes'][0]['kind']):
@@ -601,7 +507,6 @@ def duplicate_clusters(items: list[dict]) -> list[list[dict]]:
         xx,yy,ww,hh=b['box']
         small = (w,h) if w*h<ww*hh else (ww,hh)
         ratio=max(w*h,ww*hh)/min(w*h,ww*hh)
-        # A small, complete vessel nested beside/in a much larger pan is not a rim.
         if (ratio>4 or ratio>2.5 and a['dishes'][0]['kind']!=b['dishes'][0]['kind']) and .4<=small[0]/small[1]<=2:
             return False
         intersection=max(0,min(x+w,xx+ww)-max(x,xx))*max(0,min(y+h,yy+hh)-max(y,yy))
@@ -629,8 +534,6 @@ def render(item: dict, frames: list[dict], *, boxes: list[list[float]] | None = 
     last = arrival_frames[-1]
     panels = [{'jpeg':last['jpeg'],'label':'Dish detail' if len(boxes) == 1 else 'Dish details',
                'time':clock(last['at']),'boxes':boxes,'at':last['at']}]
-    # Compare the same crop before/after. An already-present window never earns
-    # a before label, and duplicate pixels do not earn another panel.
     if already_at is None and not approximate and arrival_frames[0]['jpeg'] != last['jpeg']:
         panels.insert(0,{'jpeg':arrival_frames[0]['jpeg'],'label':'Earlier view · check this spot',
                         'time':clock(arrival_frames[0]['at']),'at':arrival_frames[0]['at'],'boxes':boxes,'expected':True,
@@ -648,15 +551,12 @@ def render(item: dict, frames: list[dict], *, boxes: list[list[float]] | None = 
                        'at':frame['at'], 'boxes':boxes, 'person_boxes':heads, 'people':True})
     if already_at is None and not use:
         for frame in visual.distinct_people([f for f in frames if not f.get('use_visit')]):
-            # A journal box can lag behind somebody leaving. Do not give an
-            # unchanged patch of counter a "Who was at the counter" panel.
             if not any(any(putdown.box_iou(p, q) >= .15 for q in last.get('person_boxes', []))
                        or visual.person_changed(frame['jpeg'], last['jpeg'], p) for p in frame['person_boxes']):
                 continue
             heads = [[x,y,w,min(h,max(w,h*.6))] for x,y,w,h in frame['person_boxes']]
             panels.append({'jpeg':frame['jpeg'],'label':'Who was at the counter',
                            'time':clock(frame['at']),'at':frame['at'],'boxes':heads,'people':True})
-    # Tell the visit in the order it happened: before, who was there, then the dish left behind.
     panels.sort(key=lambda panel: panel['at'])
     notes = ['Times are approximate.']
     if already_at is not None:
@@ -673,33 +573,21 @@ def render(item: dict, frames: list[dict], *, boxes: list[list[float]] | None = 
 
 
 def display_frames(journal, buffer: Path, found: dict, boxes: list, *, deadline: float, _segments=None) -> list[dict]:
-    """Decode a bounded pool throughout the arrival, then rank pixels, not times.
-
-    Keep the original endpoints, plus explicitly labeled nearby-visit context.
-    Visit membership and identity teaching never follow a proximity guess.
-    """
     segments = _segments if _segments is not None else footage_segments(buffer)
     if isinstance(segments, _Footage):
         segments.deadline = deadline
     candidates = list(found['frames'])
     window = found['window']
-    # When planning used most of the budget, keep the six original views.
-    # Extra ranking candidates must not displace those endpoint/visitor views.
     if window.get('arrival_recorded',True) and deadline-time.monotonic() > 15:
         x = min(b[0] for b in boxes)
         y = min(b[1] for b in boxes)
         union = [x,y,max(b[0]+b[2] for b in boxes)-x,max(b[1]+b[3] for b in boxes)-y]
         candidates += select_frames(journal.frames(window['before'],window['after']),union,window,count=12)
-    # Saved endpoints define the visit. context_start is approach pre-roll for
-    # initial planning; applying it again must not expand an existing filmstrip.
     endpoints = [f for f in found['frames'] if not f.get('use_visit')]
     first, last = endpoints[0]['at'], endpoints[-1]['at']
     candidates = sorted({f['at']: f for f in candidates if f.get('use_visit') or first <= f['at'] <= last}.values(), key=lambda f: f['at'])
-    # Decode endpoints first, so interior ranking cannot consume their budget.
     use = [f for f in candidates if f.get('use_visit') and f['at'] not in (first,last)]
     if use:
-        # One good frame of each ranked visit before spending on alternatives.
-        # Missing-arrival interior detail frames add nothing to the two endpoints.
         use.sort(key=lambda f: (f.get('use_order', 0), f['use_visit'].get('priority', 0)))
         candidates = [endpoints[0], endpoints[-1], *use]
     else:
@@ -729,9 +617,6 @@ def display_frames(journal, buffer: Path, found: dict, boxes: list, *, deadline:
     selected = _select_display_frames(journal, frames, boxes)
     if ('use_anchor' in found and not any(f.get('use_visit') for f in found['frames'])
             and not any(f['person_boxes'] for f in selected) and time.monotonic() < deadline):
-        # Journal boxes can survive after somebody leaves. Once decoded pixels
-        # veto every arrival person, spend only the remaining budget on earlier
-        # visits. Reuse the endpoint decode cache and the same segment grouping.
         empty = found | {'frames': [f | {'person_boxes': []} for f in found['frames']]}
         earlier = with_use_context(journal, empty, found['use_anchor'], segments)
         if any(f.get('use_visit') for f in earlier['frames']):
@@ -740,7 +625,6 @@ def display_frames(journal, buffer: Path, found: dict, boxes: list, *, deadline:
 
 
 def _select_display_frames(journal, frames: list[dict], boxes: list) -> list[dict]:
-    """Rank decoded pixels, also reusable when re-rendering archived sources."""
     from .evidence_image import distinct_people
     arrival_frames = [f for f in frames if not f.get('use_visit')]
     from .evidence_image import person_changed, person_quality
@@ -765,12 +649,6 @@ def _select_display_frames(journal, frames: list[dict], boxes: list) -> list[dic
 
 
 def identity_frame(journal, frames: list[dict], boxes: list[list[float]], *, arrival_recorded: bool) -> dict | None:
-    """One depicted, continuously tracked visitor, for later HUMAN identity teaching.
-
-    Inspect every journal observation, not just the six displayed frames. Missing
-    tracks, handoffs, gaps or an already-present dish supply no teaching capture.
-    This does not attribute responsibility or relax any automatic proof check.
-    """
     if not arrival_recorded or not frames or any(f.get('use_visit') for f in frames):
         return None
     observations = list(journal.frames(frames[0]['at'] - .75, frames[-1]['at'] + .75))
@@ -817,8 +695,6 @@ class Filmstrips:
                 attempted_at TEXT NOT NULL, reason TEXT, evidence_id TEXT REFERENCES evidence(id))""")
 
     def generate(self, obligation_id: int, *, now: datetime | None = None) -> dict:
-        # Cross-process claim shared by the service and the recovery CLI. A crash
-        # releases it automatically; never wait behind another footage search.
         with (self.store.root / '.filmstrip.lock').open('a') as claim:
             try:
                 fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -861,8 +737,6 @@ class Filmstrips:
                 else:
                     item = canonical
                     member_plans = [found]
-            # Other physical dishes can share the same naming unit only through a
-            # continuous, unambiguous person visit. Duplicate aliases need no new name.
             for other in others:
                 if reason or other in members or time.monotonic()>=deadline-15:
                     continue
@@ -922,14 +796,10 @@ class Filmstrips:
                         try:
                             captured = self.identify(item['id'], anchor, metadata) if self.identify else None
                         except Exception:
-                            # Identity model failure must not discard usable human context.
                             captured = None
                         if captured:
                             metadata['identity_evidence_id'] = captured
                         else:
-                            # CLI recovery does not load a second set of models.
-                            # Let the running worker extract cues from this exact
-                            # validated depicted frame, never a later visitor.
                             metadata['identity_pending_id'] = self.media.save_snapshot(item['id'], anchor['jpeg'], 'Arrival identity pending',
                                 at=datetime.fromtimestamp(anchor['at'], timezone.utc),
                                 capture={'identity_source': 'arrival_visit_pending', 'visit_id': visit_id, 'person_box': anchor['person_box']})
@@ -967,8 +837,6 @@ class Filmstrips:
         if not self.identify:
             return None
         with self.store.lock:
-            # Start from visits awaiting identification. Starting from the expiry
-            # index scans every visit once per retained photo under the shared lock.
             row = self.store.conn.execute("""SELECT v.* FROM arrival_visits v CROSS JOIN evidence e ON e.id=v.evidence_id
                 WHERE e.expired=0 AND e.expires_at>? AND json_extract(v.metadata,'$.identity_pending_id') IS NOT NULL
                 AND COALESCE(json_extract(v.metadata,'$.identity_attempted_at'),'')<=? ORDER BY v.created_at LIMIT 1""",

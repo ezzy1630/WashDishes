@@ -18,7 +18,6 @@ HIDDEN = [.35, .3, .3, .6]
 
 
 def scene(colour, box=BOX):
-    """A grey kitchen where only `box` has this colour, so the dish's surroundings stay put."""
     image = Image.new("RGB", (640, 360), (90, 90, 90))
     x, y, w, h = box
     image.paste(colour, (int(x * 640), int(y * 360), int((x + w) * 640), int((y + h) * 360)))
@@ -29,7 +28,7 @@ def scene(colour, box=BOX):
 
 BEFORE, PUTTING, LEFT, LATE = [scene(c) for c in ((0, 0, 200), (0, 200, 0), (200, 0, 0), (160, 0, 0))]
 FOUND = {k: {"jpeg": raw, "at": at} for k, raw, at in zip(("before", "putting", "left"), (BEFORE, PUTTING, LEFT), (10, 20, 30))}
-SHADED = scene((170, 0, 30))  # crop change .31 from LEFT: the same spot, a little different
+SHADED = scene((170, 0, 30))
 
 
 class Verifier:
@@ -109,7 +108,6 @@ def test_a_pan_is_proof_only_where_it_was_put_on_to_cook(checker):
     check.negatives = lambda _: {"label": "soda can", "margin": -.1, "looks_like": "frying pan"}
     check.drying_areas = lambda: [sink]
     assert "moved there after cooking" in run(check)
-    # Already there at this moment: the search must go on for its real arrival.
     assert run(check, found=FOUND | {"before": {"at": 10, "jpeg": LEFT}}) == "dish already there in the before picture"
     check.drying_areas = lambda: [stove]
     assert isinstance(run(check), dict)
@@ -156,7 +154,6 @@ def test_drying_area_outline_does_not_exclude_neighboring_sink(checker):
 
 
 def test_before_dish_vetoes_unless_the_spot_changed_a_lot(checker):
-    # A pan set down on a bowl already in the sink is a new arrival; the same bowl in new light is not.
     check, detections, _ = checker
     detections[BEFORE] = detections[SHADED] = [{"kind": "bowl", "box": BOX}]
     assert isinstance(run(check), dict)
@@ -164,13 +161,11 @@ def test_before_dish_vetoes_unless_the_spot_changed_a_lot(checker):
 
 
 def test_a_pan_held_over_the_spot_is_not_a_clear_before(checker):
-    # Held over a bowl already there, the pan changes the spot as much as a new arrival does.
     check, detections, _ = checker
     detections[BEFORE] = [{"kind": "pot", "box": BOX}, {"kind": "person", "box": PERSON}]
     assert run(check) == "someone is handling something over the spot in the before picture"
     detections[BEFORE] = [{"kind": "person", "box": PERSON}]
     assert isinstance(run(check), dict)
-    # Someone at the spot and only a moderate change: they may just be moving what is there.
     detections[SHADED] = [{"kind": "person", "box": PERSON}]
     assert (run(check, found=FOUND | {"before": {"at": 10, "jpeg": SHADED}})
             == "someone is handling something over the spot in the before picture")
@@ -238,7 +233,6 @@ def test_two_possible_handlers_are_not_arbitrarily_assigned(checker):
 
 def test_shoulder_edge_requires_visible_dish_and_can_be_rescued_by_candidate(checker):
     check, detections, _ = checker
-    # Outside the central torso estimate, but entirely inside the person's rectangle.
     person = [.39, .2, .5, .7]
     detections[PUTTING] = [{"kind": "person", "box": person}]
     assert "no picture shows a person" in run(check)

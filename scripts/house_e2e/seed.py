@@ -1,4 +1,3 @@
-"""Synthetic, repeatable store fixture; no cameras, private DBs or household images."""
 from __future__ import annotations
 
 import json
@@ -63,11 +62,7 @@ def seed(app) -> dict:
     residents = {name: store.add_resident(name.title())["id"] for name in NAMES}
     now = datetime.now(ZoneInfo("America/Los_Angeles"))
     monday = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
-    # Model a league that began two weeks ago; history must never rely on backfill
-    # before the league's first run.
     league.close_weeks(store, now=monday - timedelta(days=14))
-    # Current-week times remain in the past, even on Monday morning. A short
-    # fixture deadline avoids a wall-clock freeze or product test-only clock.
     store.set_settings({"deadline_minutes": 1})
     at = min(monday + timedelta(hours=14), now - timedelta(minutes=5))
     if at < monday:
@@ -91,8 +86,6 @@ def seed(app) -> dict:
             if full_at <= now:
                 store.record_seen(oid, full_at)
             else:
-                # Before Monday has six hours of footage, a late wash by a
-                # different housemate supplies the same full-weight fixture.
                 store.record_seen(oid, when + timedelta(minutes=2))
                 with store.conn:
                     store.conn.execute('INSERT INTO house_cleanup_reports VALUES(?,?,?)',
@@ -116,7 +109,6 @@ def seed(app) -> dict:
                            capture=capture | {"visit_id": visit_id, "obligation_ids": ids})
         visits.append({"id": visit_id, "dish_ids": ids, "points": sum(2 if k in ("pot", "pan") else 1 for k in kinds),
                        "evidence_id": evidence_id, "closed": index == 3})
-    # Separate older appearance labels, threshold selection and more recent holdout visits.
     from wash_dishes.house_suggestions import refresh
 
     for index, name in enumerate(("theo", "milo")):

@@ -1,4 +1,3 @@
-// Local preflight only: read public config and sync the CSP origins.
 import { readFile, writeFile } from "node:fs/promises";
 import {
   SUPABASE_URL,

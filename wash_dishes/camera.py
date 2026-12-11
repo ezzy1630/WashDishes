@@ -19,13 +19,6 @@ from .video_frames import passthrough_option, source_frame_filter
 
 
 class Camera:
-    """One camera connection, with compressed recording and a JPEG analysis pipe.
-
-    role "both" does everything in one process. On the Jetson the recorder runs as
-    its own service (role "record": go2rtc relay plus segments, nothing else) so app
-    restarts and crashes never cut the footage. Analysis and the API preview
-    read frames from that recorder's loopback relay.
-    """
 
     def __init__(self, root: Path, store: Store, media: Media, callback=None, role: str = "both"):
         if role not in ("both", "record", "analyze", "preview"):
@@ -57,7 +50,6 @@ class Camera:
         self.resolved_host = None
 
     def _load_discovery(self, camera: dict) -> None:
-        # Bind enrollment to the exact configured camera, without saving credentials.
         identity_fields = {key: camera.get(key) for key in ('host', 'username', 'stream')}
         self.discovery_key = hashlib.sha256(json.dumps(identity_fields, sort_keys=True).encode()).hexdigest()
         self.discovery_identity, self.discovery_mac, self.resolved_host = None, None, None
@@ -76,7 +68,6 @@ class Camera:
         self.discovery_next = time.monotonic() + 60
         found = discover()
         if connected and not self.discovery_identity:
-            # A fresh authenticated frame establishes which discovered device to enroll.
             ids = {identity for identity, host in found if host == camera['host']}
             mac = neighbour_mac(camera['host']) if len(ids) == 1 else None
             if mac:
@@ -125,18 +116,11 @@ class Camera:
             self.stream_generation = uuid.uuid4().hex
 
     def _recording(self) -> bool:
-        """True while this recorder writes fresh segments and still splits them on time.
-
-        A camera timestamp collapse once left ffmpeg appending to one segment for 95
-        minutes: the file stayed fresh, but no new 10 s segment ever started.
-        """
         previous_index = self.segment_index
         while (self.media.buffer / f"{self.segment_prefix}-{self.segment_index + 1:06d}.ts").exists():
             self.segment_index += 1
             self.segment_started = time.monotonic()
         if self.segment_index > 0 and self.segment_index != previous_index:
-            # Report the last closed nonempty file. A stalled writer can keep the
-            # current file's modification time fresh without producing footage.
             try:
                 closed = (self.media.buffer / f"{self.segment_prefix}-{self.segment_index - 1:06d}.ts").stat()
                 if closed.st_size:
@@ -146,7 +130,7 @@ class Camera:
                     os.utime(temporary, ns=(closed.st_mtime_ns, closed.st_mtime_ns))
                     temporary.replace(marker)
             except OSError:
-                pass  # A failed diagnostic write cannot interrupt the recorder.
+                pass
         if self.segment_index >= 0 and time.monotonic() - self.segment_started > 30:
             return False
         try:
@@ -203,7 +187,6 @@ class Camera:
                     self.frame, self.frame_time = frame, stamp()
                     observed_at = self.frame_time
                     self.message = "Camera connected. Recording locally." + ("" if self.relayed else " Install go2rtc for smooth live video and to keep the camera password out of the process list.")
-                # Vision runs independently; a slow detector cannot block the recording pipe.
                 if self.callback:
                     self.callback(frame, generation, observed_at)
 
@@ -261,7 +244,6 @@ class Camera:
             if self.resolved_host:
                 camera = camera | {'host': self.resolved_host}
             if self.role in ("analyze", "preview"):
-                # The recorder service owns the camera connection; read its loopback relay.
                 self.relayed, url = True, self.relay.rtsp()
             else:
                 try:

@@ -48,7 +48,6 @@ def test_recovered_activity_photo_does_not_inherit_another_photos_name(authentic
     rt.sequences.refresh()
     assert rt.sequences.get(item['id'])['visible_person'] is None
     assert c.get(url).json()['identified_person_id'] is None
-    # An unrelated refresh must not restore the stale name.
     store.event('observation_gap', 'Test gap', item['id'])
     rt.sequences.refresh()
     assert rt.sequences.get(item['id'])['visible_person'] is None

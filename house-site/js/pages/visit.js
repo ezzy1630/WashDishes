@@ -26,7 +26,7 @@ export function verdictText(visit) {
   };
   return `${labels[visit.verdict.kind]} by ${visit.verdict.by?.name || "Ezzy"}`;
 }
-/** The shared footage link, drawn as a list row. @param {Visit} visit @param {ScreenContext} context @param {'name'|'mine'} from @param {Parameters<typeof watchFootage>[3]} [proof] */
+/** @param {Visit} visit @param {ScreenContext} context @param {'name'|'mine'} from @param {Parameters<typeof watchFootage>[3]} [proof] */
 export function footageRow(visit, context, from, proof) {
   const link = watchFootage(visit, context, from, proof);
   link.className = "row watch-footage";
@@ -88,7 +88,7 @@ function disputeSheet(dish, context) {
   openSheet(`That wasn’t me: ${dish.title}`, form);
   note.focus();
 }
-/** The one picture a record leads with: the first saved moment, else the later photo, else the arrival strip. @param {Visit} dish @param {Week} data */
+/** @param {Visit} dish @param {Week} data */
 function leadPicture(dish, data) {
   const claim = claimsFor(dish, data).find((c) => imageURL(c.image_url));
   if (claim) return { kind: "claim", node: photo(claim.image_url, claim.label, false, true) };
@@ -106,7 +106,6 @@ const disputeLabel = (dispute) =>
       ? "Settled · it was them"
       : "Settled · not them";
 /**
- * One dish case on Me: the evidence, who's on the record, and what you can do about it.
  * @param {Visit} dish @param {boolean} settle @param {ScreenContext} context
  */
 export function record(dish, settle, context) {

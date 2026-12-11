@@ -8,18 +8,14 @@ import threading
 import time
 from pathlib import Path
 
-# Long enough that nobody is asked for the key again on their own laptop; the dashboard is only
-# reachable inside the household's tailnet. Logging out still ends a session immediately.
 SESSION_SECONDS = 365 * 24 * 3600
 
 
 def _key(token: str) -> str:
-    # Only token hashes are written to disk, so a copied sessions file cannot sign anyone in.
     return hashlib.sha256(token.encode()).hexdigest()
 
 
 class Access:
-    """Random, expiring sessions that survive restarts; the household key never travels in a cookie."""
 
     def __init__(self, root: Path, password: str | None = None, demo: bool = False):
         self.root = root

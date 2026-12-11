@@ -1,10 +1,3 @@
-"""Retrain the kitchen dish detector and switch to it only when it does better on recorded truth.
-
-Run weekly with live analysis stopped (training does not fit beside it on the Orin Nano). The
-candidate and the detector in use both replay the same hand-labeled footage; the candidate replaces
-it only if it finds at least as many left-out dishes and scores a higher F1, which with equal or
-better recall means fewer false alarms. The replaced model is kept for one-step rollback.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -18,17 +11,14 @@ from .store import Store, stamp
 
 KITCHEN, PREVIOUS = "dishes-kitchen.pt", "dishes-kitchen.prev.pt"
 STATE, HISTORY = "improve-state.json", "improve-history.jsonl"
-# Fewer new labels than this rarely changes a model; skip the run rather than burn a night on it.
 MIN_NEW_LABELS = 20
 
 
 def summary(report: dict) -> dict:
-    """Left-out-dish scores from an evaluation report, without the per-change lists."""
     return {k: v for k, v in report["left_out"].items() if k not in ("missed", "extra")}
 
 
 def combine(reports: list[dict]) -> dict:
-    """One report from several recorded periods: left-out dishes pooled, then scored once."""
     parts = [r["left_out"] for r in reports]
     truth, matched, predicted = (sum(p[k] for p in parts) for k in ("truth", "matched", "predicted"))
     precision = matched / predicted if predicted else None
@@ -65,10 +55,6 @@ def history(root: Path, limit: int = 12) -> list[dict]:
 
 def improve(root: Path, store: Store, labeled: int, *, train: Callable[[], Path], evaluate: Callable[[Path | None], dict], force: bool = False,
             truth_id: str = "", evaluate_stills: Callable[[Path | None], dict] | None = None) -> dict:
-    """train() returns a candidate model path; evaluate(path or None for the model in use) returns a report.
-
-    truth_id names the recorded truth used; the cached score of the model in use is reused only for the same truth.
-    """
     models = Path(root) / "models"
     state_path = models / STATE
     try:

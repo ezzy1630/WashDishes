@@ -1,4 +1,3 @@
-"""Resident-directed, local searches of the same retained footage used by playback."""
 from __future__ import annotations
 
 import logging
@@ -66,8 +65,6 @@ def _direction_samples(at):
     nearby = list(range(2, 18, 2))
     middle = list(range(20, 360, 20))
     far = list(range(360, HORIZON + 1, 180))
-    # A stalled search should still have reached both the nearby activity and
-    # coarse points throughout the retained window.
     orders = (nearby, (middle[i] for i in scan_order(len(middle))),
               (far[i] for i in scan_order(len(far))))
     for round_ in zip_longest(*orders):
@@ -215,8 +212,6 @@ def _scan(footage, anchor, journal, areas, *, deadline):
             for _, a, b in sorted(changes, key=lambda c: (min(abs(c[1]-at), abs(c[2]-at)), c[0]))[:4]:
                 if time.monotonic() >= deadline:
                     break
-                # Track densely from a visible end. Wide intervals also get
-                # coarser samples to locate a possible new place.
                 step = max(2, math.ceil((b-a)/7))
                 from_left = bool(observations[a][1])
                 origin = a if from_left else b
@@ -249,7 +244,6 @@ def _scan(footage, anchor, journal, areas, *, deadline):
     segments = [anchor]
     observations_by_time = {}
     previous = None
-    # An unseen or ambiguous frame breaks a track, even when later pixels resemble the selection.
     in_order = [*observations.values(), (at, anchor | {'actor': None, 'alternatives': [], 'area': None})]
     for sample_at, view in sorted(in_order, key=lambda sample: sample[0]):
         if view is None:

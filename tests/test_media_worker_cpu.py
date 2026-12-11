@@ -1,4 +1,3 @@
-"""Worker optimizations retain filesystem boundaries, recovery, and cleanup audit facts."""
 import json
 import os
 from datetime import timedelta
@@ -45,7 +44,6 @@ def test_recovery_rechecks_changed_labels_and_missing_originals(store, media, mo
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
     if remove_photo:
         dataset.image(frame_id).unlink()
-    # New capture changes the dataset version, and this record's retry interval has elapsed.
     dataset.save(jpeg('green'), {'detections': []}, 'new capture', observed_at=at+timedelta(seconds=10))
     version, _ = recovery.attempts[item['id']]
     recovery.attempts[item['id']] = (version, float('-inf'))

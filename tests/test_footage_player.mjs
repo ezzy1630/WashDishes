@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-// Exercise the controller's browser boundary with explicit media events. No
-// decoding/network timing is involved in checking recovery after a failed load.
 class Element extends EventTarget {
   constructor(tag) {
     super(); this.tagName = tag; this.children = []; this.attributes = new Map();
@@ -130,12 +128,9 @@ test('an expired Camera link opens on the most recent day with video', async () 
     { key: '2026-12-01', enabled: true },
     { key: '2026-12-02', enabled: false },
   ];
-  // Requested time is older than anything kept, or newer than what has been saved.
   assert.equal(openingDay(days, '', '2026-11-03'), '2026-12-01');
   assert.equal(openingDay(days, '', '2026-12-02'), '2026-12-01');
-  // A requested day with video wins; a refresh keeps the day already showing.
   assert.equal(openingDay(days, '', '2026-11-30'), '2026-11-30');
   assert.equal(openingDay(days, '2026-11-30', '2026-12-01'), '2026-11-30');
-  // With no video at all there is nothing better than the request.
   assert.equal(openingDay([{ key: '2026-12-02', enabled: false }], '', '2026-11-03'), '2026-11-03');
 });

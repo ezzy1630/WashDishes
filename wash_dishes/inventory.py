@@ -1,15 +1,3 @@
-"""Dish inventory built from what changed while someone was at each area.
-
-Dishes only move when a person handles them. So rather than re-identifying every dish in every
-frame, each area is compared before and after it is used: once the area is clear and still again,
-its picture is compared with the last settled one, and only the parts that changed are examined
-by the dish detector. A dish nobody touched keeps its identity however the detector labels or
-boxes it, and a dish taken from one area and put down in another within a short time is the same
-dish, carrying its open item with it.
-
-Settled areas are also re-detected every minute so an initial miss can recover.
-Those discoveries have unknown deposit time and ownership.
-"""
 from __future__ import annotations
 
 import uuid
@@ -24,45 +12,26 @@ from .media import Media
 from .store import CARRY_WINDOW, Store, parse_stamp, stamp
 from .vision import box_iou, merge_detections, partial_box, same_dish_family
 
-# An area is settled once nobody has been in it and nothing has moved for this long.
 QUIET_SECONDS = 3.0
-# Texture difference (in units of the area's own typical edge strength) that marks a changed pixel.
-# Measured on this kitchen (99th percentile pixel per frame): still areas stay below 0.9; a hand or dish moving reaches 2 to 20.
 CHANGE_LEVEL = 1.5
-# Brightness relative to the area's median. Over 111 pairs of empty frames 30 s apart on
-# 2026-10-09, 90% of pairs changed no pixel above 0.15 in any area.
 SHADE_LEVEL = 0.15
-# Frame-to-frame changed fraction meaning a hand, a pan being stirred, or a person the detector missed.
 MOTION_FRACTION = 0.015
-# Settled-to-settled changed fraction: below the first nothing was moved; above the second the
-# light (or the whole view) changed, which says nothing about dishes.
 MIN_CHANGED = 0.004
-# The largest changes between those empty frames covered 73-89% of an area at once, the size of a
-# light switching; a big pan covers about 10% of the stove.
 LIGHTING_CHANGED = 0.45
-# Fraction of a dish's box that must have changed for it to count as put down or picked up.
 TOUCHED = 0.3
 START_SCORE = 0.35
 KEEP_SCORE = 0.2
-# A dish picked up and put down elsewhere within this time is the same dish.
 MOVE_WINDOW = CARRY_WINDOW
 ASSOCIATION_WINDOW = timedelta(seconds=90)
 TRANSFER_FRAME_GAP = timedelta(seconds=2)
 TRANSFER_APPEARANCE_DISTANCE = .3
 SEEN_INTERVAL = 60
-# After a gap the detector can miss a dish that never moved (glasses on the table, 2026-10-12), so a
-# saved dish not found on the first look is re-checked every SEEN_INTERVAL and only flagged as gone
-# once it has stayed unseen for UNSEEN_GRACE.
 PUT_DOWN_CLIP = "Putting the dish down"
-# A put-down clip covers the whole visit, up to this long.
 CLIP_MAX_SECONDS = 120
 UNSEEN_GRACE = timedelta(minutes=10)
-# A dish still out after its deadline gets a fresh photo this often while it is seen there.
 OUT_PHOTO_EVERY = timedelta(hours=1)
 MAX_ITEMS = 128
 TEXTURE_WIDTH = 240
-# A normalized view of the dish's own spot survives exposure changes. It only vetoes a
-# disappearance; it cannot supply a fresh sighting or after-deadline evidence.
 APPEARANCE_DISTANCE = .4
 ROLES = ("storage", "clean", "sink", "dirty")
 
@@ -90,13 +59,6 @@ def same_appearance(reference: list, image: Any, box: list[float], limit: float)
 
 
 def texture(image: Any, box: list[float]) -> Any:
-    """Two views of one area at a fixed small size: fine edges, and brightness.
-
-    Edges alone miss a smooth white plate on speckled granite: on 2026-10-09 a plate served onto
-    the left counter changed 0.4% of the edge view and was never counted. Brightness catches it;
-    edges catch a dark pan on a dark stove. Both are divided by the area's median, so dusk and
-    lamplight do not look like change.
-    """
     import cv2
     import numpy as np
     height, width = image.shape[:2]
@@ -107,7 +69,6 @@ def texture(image: Any, box: list[float]) -> Any:
     rows = max(8, round(TEXTURE_WIDTH * grey.shape[0] / max(1, grey.shape[1])))
     grey = cv2.GaussianBlur(cv2.resize(grey, (TEXTURE_WIDTH, rows), interpolation=cv2.INTER_AREA), (3, 3), 0)
     detail = grey - cv2.GaussianBlur(grey, (0, 0), 6)
-    # The median, unlike the mean, barely moves when one new high-contrast dish appears.
     shade = cv2.GaussianBlur(grey, (0, 0), 1.5) / (float(np.median(grey)) + 1.0)
     return np.stack([detail / (float(np.median(np.abs(detail))) + 2.0), shade])
 
@@ -117,20 +78,10 @@ def changed(before: Any, after: Any) -> Any:
     import numpy as np
     difference = np.abs(after - before)
     mask = ((difference[0] > CHANGE_LEVEL) | (difference[1] > SHADE_LEVEL)).astype(np.uint8)
-    # Isolated pixels are sensor noise and compression; a moved dish changes a solid patch.
     return cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
 
 
 def moving(before: Any, after: Any) -> bool:
-    """Something is moving in an area between consecutive frames: its edges changed.
-
-    This is the stillness the kitchen check waits for, not the busy/settled state tracking uses.
-    In daylight this camera's encoder pulses brightness at each keyframe, about every two
-    seconds. In the empty kitchen on 2026-10-13 that changed 10-25% of the sink's brightness view
-    and almost none of its edges, so with brightness counted the 7 AM check found no still minute
-    in three hours. Tracking keeps brightness: replayed over the labelled daylight morning,
-    edge-only motion found no more left-out dishes and logged 39% more false changes.
-    """
     import cv2
     import numpy as np
     mask = (np.abs(after[0] - before[0]) > CHANGE_LEVEL).astype(np.uint8)
@@ -138,7 +89,6 @@ def moving(before: Any, after: Any) -> bool:
 
 
 def overlap(a: list[float], b: list[float]) -> float:
-    """Intersection over the smaller box: 1.0 when one box sits inside the other."""
     w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
     h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
     smaller = min(a[2] * a[3], b[2] * b[3])
@@ -157,20 +107,14 @@ def inside(point: tuple[float, float], polygon: list[list[float]]) -> bool:
 def rests_in(box: list[float], area: dict) -> bool:
     if area['role'] == 'clean' and covered_fraction(box, area) >= .3:
         return True
-    # A dish rests near the bottom of its box. The camera looks down at an angle, so the center of
-    # a plate standing in a rack is above the rack, and that of a tall pot is behind its burner.
     x, y = box[0] + box[2] / 2, box[1] + 0.8 * box[3]
     ax, ay, aw, ah = area["box"]
     if not (ax <= x <= ax + aw and ay <= y <= ay + ah):
         return False
-    # The counter's front edge runs diagonally across the picture, so a rectangle drawn over a counter
-    # also covers the cabinet doors below it. On 2026-10-13 an empty door and a jar in an open
-    # cabinet were held as dishes left out past the deadline. An outline trims the area to the counter top.
     return "outline" not in area or inside((x, y), area["outline"])
 
 
 def covered_fraction(box: list[float], area: dict) -> float:
-    """Clip the area's polygon to the dish rectangle and measure covered dish area."""
     x, y, w, h = box
     if w <= 0 or h <= 0:
         return 0.0
@@ -192,8 +136,6 @@ def covered_fraction(box: list[float], area: dict) -> float:
 
 
 def area_for(box: list[float], areas: list[dict]) -> dict | None:
-    # Prefer the most specific area within a role too: a stove can sit inside a
-    # larger counter rectangle. Configuration order must not change its location.
     return min((a for a in areas if rests_in(box, a)),
                key=lambda a: (ROLES.index(a["role"]), a["box"][2] * a["box"][3], a["id"]), default=None)
 
@@ -207,7 +149,6 @@ def in_area(person: list[float], area: list[float]) -> bool:
 
 
 def pair(items: list[dict], detections: list[dict]) -> tuple[list[tuple[dict, dict]], list[dict], list[dict]]:
-    """Match a distinct position and scale; ties between adjacent dishes remain unresolved."""
     scored = sorted(((max(box_iou(i["box"], d["box"]), 0.8 * overlap(i["box"], d["box"])), n, m)
                      for n, i in enumerate(items) for m, d in enumerate(detections)
                      if .4 <= d['box'][2]*d['box'][3]/max(i['box'][2]*i['box'][3], 1e-9) <= 2.5), reverse=True)
@@ -237,17 +178,14 @@ class Zone:
     initialized: bool = False
     checked_at: datetime | None = None
     recheck: bool = False
-    # The latest frame with nobody in the area, and, frozen when a visit begins, the one from just before it.
     quiet_jpeg: bytes | None = None
     quiet_at: datetime | None = None
     visit_started: datetime | None = None
     visit_before: bytes | None = None
     visit_before_at: datetime | None = None
     visit_before_image: Any = None
-    # Person track -> the latest frame showing them in this area: who handled what was put down.
     visitors: dict = field(default_factory=dict)
     handling_history: list = field(default_factory=list)
-    # Since when nobody has been in the area and none of its edges have moved (see moving()).
     calm_since: datetime | None = None
 
 
@@ -258,7 +196,6 @@ class Inventory:
         self.items: dict[str, dict] = {item["key"]: item for item in store.load_scene() if item.get("area_id") and item.get("box")}
         for item in self.items.values():
             if not item.get('obligation_id') and not item.get('ignored') and item.get('dish_score') is None:
-                # Older scenes could save a proposal without a verifier result before opening it.
                 item['verification_pending'] = True
         self.zones: dict[str, Zone] = {}
         self.in_hand: list[dict] = []
@@ -267,33 +204,25 @@ class Inventory:
         self.transfer_arrivals: dict[str, dict] = {}
         self.transfer_ambiguous: dict[str, datetime] = {}
         self.return_candidates: deque[dict] = deque(maxlen=128)
-        # Working frames; localized handling originals are also journaled immediately.
         self.evidence: dict[str, dict] = {}
         self.generation: str | None = None
-        # When this unbroken stretch of watching began: a dish seen since then and now gone was taken while watched.
         self.watching_since: datetime | None = None
-        # Identity hooks: (frame, person box) -> (cues, crop), and enrolled face vectors per housemate.
         self.describe: Callable | None = None
         self.enrolled_faces: Callable[[], dict] = dict
-        # Second look at a brand-new box: (frame, box) -> {"dish", "score", "sample"}, or None when not ready.
         self.verify: Callable[[Any, list[float]], dict | None] | None = None
         self.notable: str | None = None
         self.capacity_warning = False
         self.next_due_check: datetime | None = None
         self.next_handling_check: datetime | None = None
         self.handling_checked: dict[str, datetime] = {}
-        # Every dish put down or picked up, for evaluation against hand-labeled footage.
         self.changes: deque[dict] = deque(maxlen=2000)
-        # Dishes already there when watching began that have since gone: nobody can say whose they were.
         linked = {item.get("obligation_id") for item in self.items.values()}
         for obligation_id in store.unclaimed():
             if obligation_id not in linked:
                 store.close_unclaimed(obligation_id)
 
-    # Lifecycle
 
     def reset(self) -> None:
-        """After a gap, every area is checked against the saved inventory before anything new is believed."""
         self.generation = None
         self.zones.clear()
         self.sink_visits.clear()
@@ -306,7 +235,6 @@ class Inventory:
         self.evidence.clear()
 
     def shift(self, dx: float, dy: float) -> None:
-        """The camera was nudged: dishes moved on screen with it, and every area needs a fresh baseline."""
         for item in [*self.items.values(), *self.return_candidates]:
             item["box"] = shift_box(item["box"], dx, dy)
             if item.get('appearance_box'):
@@ -320,7 +248,6 @@ class Inventory:
         self._save()
 
     def _scene(self) -> list[dict]:
-        # The last observed sink position survives even if tracking stops mid-pickup.
         return [*self.items.values(), *(e["item"] for e in self.in_hand if e["item"].get("sink_tracked"))]
 
     def _save(self) -> None:
@@ -331,12 +258,10 @@ class Inventory:
                 and not item.get('verification_pending')]
 
     def quiet_since(self) -> datetime | None:
-        """Since when every area has been still with nobody in it; None while any is in use or unchecked."""
         if not self.zones or any(zone.calm_since is None or not zone.initialized for zone in self.zones.values()):
             return None
         return max(zone.calm_since for zone in self.zones.values())
 
-    # Frames
 
     def zone_states(self) -> dict[str, str]:
         return {key: "settled" if zone.settled_since else "busy" for key, zone in self.zones.items()}
@@ -356,13 +281,9 @@ class Inventory:
                     item.pop("stationary_seen_at", None)
                     item.setdefault("unseen_since", stamp(observed_at))
                     self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
-        # Correct saved inventory after a zone edit without inventing physical
-        # movement, changing ownership, or opening another incident.
         relocated = False
         for item in self.items.values():
             if item.get("sink_tracked"):
-                # A zone edit does not move a dish. A disappeared zone leaves its last
-                # observed name intact and disables geometric matching there.
                 current = next((a for a in areas if a["id"] == item["area_id"] and a["role"] == item["role"]), None)
                 if current is None or (area_for(item["box"], areas) or {}).get("id") != item["area_id"]:
                     item.setdefault("unseen_since", stamp(observed_at))
@@ -387,8 +308,6 @@ class Inventory:
                                            a['box'][2]*a['box'][3]), default=None)
         handling_detections = analysis.get('detections', [])
         if handling_area and (self.next_handling_check is None or observed_at >= self.next_handling_check):
-            # Small cookware is often missed in the full-room pass while someone
-            # uses it. One detailed area pass every five seconds captures that stage.
             handling_detections = merge_detections([*handling_detections, *detect(handling_area)])
             self.handling_checked[handling_area['id']] = observed_at
             self.next_handling_check = observed_at + timedelta(seconds=5)
@@ -401,8 +320,6 @@ class Inventory:
                                 and self._matches_tracked_location(item, d, image) for d in handling_detections)):
                 item["unseen_since"] = stamp(observed_at)
                 self.store.tracked_visibility(item["obligation_id"], "last_seen", at=observed_at)
-        # Journal person IDs survive brief dish occlusion. Keep only uniquely observed
-        # sink visits; proximity is used for abstention, never for ownership or a clean label.
         self.sink_visits = {k: v for k, v in self.sink_visits.items() if observed_at-v[-1]['end'] <= timedelta(minutes=30)}
         for sink in (a for a in areas if a['role'] == 'sink'):
             visitors = [p for p in people if in_area(p['box'], sink['box']) and p.get('track_id') is not None]
@@ -446,8 +363,6 @@ class Inventory:
                     visitor = {"frame": jpeg, "box": person["box"], "at": observed_at, "track": track,
                                "dishes": [d for d in handling_detections if d["kind"] != "person"
                                           and (area_for(d['box'], areas) or {}).get('id') == area['id']]}
-                    # The last view often loses the dish behind a hand or body.
-                    # Keep a bounded set of actual earlier dish/person frames.
                     samples = [s for s in zone.visitors.get(track, {}).get('samples', [])
                                if track is not None and observed_at - s['at'] <= ASSOCIATION_WINDOW]
                     if any(overlap(d['box'], person['box']) > 0 for d in visitor['dishes']):
@@ -480,8 +395,6 @@ class Inventory:
                 zone.settled_since = observed_at
                 settling.append(zone)
             elif zone.checked_at is None or (observed_at - zone.checked_at).total_seconds() >= SEEN_INTERVAL:
-                # Still pixels cannot establish which objects are present. An
-                # initial miss must recover even if nobody touches the area again.
                 zone.recheck = True
                 settling.append(zone)
         if settling:
@@ -498,7 +411,6 @@ class Inventory:
 
     def _observe_transfers(self, detections: list[dict], people: list[dict], image: Any, jpeg: bytes,
                            areas: list[dict], at: datetime) -> None:
-        """Follow the dish itself across adjacent pictures while the destination is busy."""
         self.transfer_tracks = {k: r for k, r in self.transfer_tracks.items() if at-r["at"] <= TRANSFER_FRAME_GAP}
         self.transfer_arrivals = {k: r for k, r in self.transfer_arrivals.items() if at-r["at"] <= ASSOCIATION_WINDOW}
         self.transfer_ambiguous = {k: t for k, t in self.transfer_ambiguous.items() if at-t <= ASSOCIATION_WINDOW}
@@ -574,7 +486,6 @@ class Inventory:
                 continue
             area = arrival["area"]
             if area["role"] in ("clean", "storage") and not arrival.get("visible"):
-                # Carrying an object past the rack is not evidence that it was put there.
                 matches = [d for d in settled if (area_for(d["box"], areas) or {}).get("id") == area["id"]
                            and self._matches_tracked_location(arrival | {"kind": item["kind"]}, d, image)]
                 if len(matches) != 1:
@@ -610,7 +521,6 @@ class Inventory:
                    "box": list(box), "box_kind": "candidate_item"}
         label = (f"Possible clean destination: {area['name']}; washing unverified"
                  if area["role"] in ("clean", "storage") else f"Dish last seen at {area['name']} during a move")
-        # A saved JPEG can outlive an interrupted DB update. Reuse it on the same observation.
         evidence_id = next((e["id"] for e in record["evidence"]
                             if e["created_at"] == stamp(at) and e["capture"] == capture and not e["expired"]), None)
         if evidence_id is None:
@@ -626,7 +536,6 @@ class Inventory:
                 self._record_seen(item, jpeg, at)
 
     def _record_seen(self, item: dict, jpeg: bytes, observed_at: datetime) -> None:
-        """Only a matched detection can refresh presence or support deadline evidence."""
         if not item.get("obligation_id") or item.get("ignored") or item.get('verification_pending') or item.get('clean_return') or item["role"] not in ("dirty", "sink"):
             return
         record = self.store.obligation(item["obligation_id"], now=observed_at)
@@ -656,15 +565,10 @@ class Inventory:
             self.media.request_event_clip(item["obligation_id"], "Around the after-deadline observation", at=observed_at, seconds=15)
             item["followup_saved_at"] = record["followup_at"]
         elif late and observed_at - max(late) >= OUT_PHOTO_EVERY:
-            # The Send page shows a dish still out by its newest photo; the deadline photo alone made a
-            # bowl out for a day read "still there 2 hours later". Only a settled look gets here once
-            # the deadline photo is saved, so whoever was in the way has gone.
             self.media.save_snapshot(item["obligation_id"], jpeg, "Matching dish still visible after the deadline; still out", at=observed_at,
                                      capture={"stage": "later", "box": item["box"], "box_kind": "candidate_item"})
 
     def _capture_due(self, jpeg: bytes, observed_at: datetime, detect: Callable) -> None:
-        # Deadline photos must not wait for an entire zone to become motionless.
-        # Re-detect the actual item; cached inventory and a timer alone are insufficient.
         if self.next_due_check and observed_at < self.next_due_check:
             return
         self.next_due_check = observed_at + timedelta(seconds=5)
@@ -716,13 +620,9 @@ class Inventory:
             zone.baseline, zone.touched, zone.checked_at = current, False, observed_at
         if not work:
             return
-        # A combined cabinet-to-floor crop made small, nested sink dishes vanish.
-        # Look at each area with context, then remove cross-area duplicate boxes.
         found = merge_detections([d for zone, _ in work for d in detect(zone.area)
                                   if d["kind"] != "person" and d.get("score", 0) >= KEEP_SCORE
                                   and (not d.get("detail_area") or d["detail_area"] == (area_for(d["box"], areas) or {}).get("id"))])
-        # A high-confidence rim can arrive on a later scan without the whole box.
-        # Keep the physical item, but never promote a fragment to fresh presence evidence.
         found = [d for d in found if not any(partial_box(d, old) and self._unchanged(old, image)
                                            for old in self.items.values())]
         arrivals = []
@@ -737,8 +637,6 @@ class Inventory:
                 self._refresh(zone, here)
             else:
                 arrivals.extend((zone, d) for d in self._compare(zone, here, mask, observed_at, image=image, jpeg=jpeg))
-        # Register every pickup before matching arrivals. Area configuration order must
-        # not decide whether a sink-to-rack transfer keeps the dish's history.
         self._keep_transfer_arrivals(areas, observed_at, settled=found, image=image, jpeg=jpeg)
         for zone, detection in arrivals:
             if not any(i.get("sink_tracked") and box_iou(i["box"], detection["box"]) >= .35
@@ -748,15 +646,8 @@ class Inventory:
             zone.visitors.clear()
         self._save()
 
-    # What changed
 
     def _initialize(self, zone: Zone, detections: list[dict], jpeg: bytes, observed_at: datetime, *, image: Any = None) -> None:
-        """First look after a start or gap: reconcile with the saved inventory; anything else was already there.
-
-        A saved dish not found stays, unconfirmed, while its spot looks unchanged. Otherwise it
-        is looked for again until UNSEEN_GRACE. Newly discovered objects have unknown deposit time and
-        no handler; periodic discovery is not evidence of a new dirty deposit.
-        """
         zone.initialized = True
         pairs, missing, extra = self._match(zone, detections, observed_at, image)
         for item, detection in pairs:
@@ -777,7 +668,6 @@ class Inventory:
                 item.pop('unseen_since', None)
                 continue
             if item.get('background') or item.get('ignored'):
-                # A detector miss is not an observed removal of a background object.
                 since = parse_stamp(item.setdefault('unseen_since', stamp(observed_at)))
                 if item.get('obligation_id') and observed_at - since >= UNSEEN_GRACE:
                     self.store.note_missing(item['obligation_id'], zone.area['name'])
@@ -795,7 +685,6 @@ class Inventory:
                                          checked_at=observed_at, box=item["box"], area_id=zone.area["id"],
                                          areas=[current.area for current in self.zones.values()])
                 else:
-                    # It may have sat out unseen through the gap; only a person can say.
                     self.store.note_missing(item["obligation_id"], zone.area["name"])
             del self.items[item["key"]]
         for detection in extra:
@@ -804,7 +693,6 @@ class Inventory:
                             and same_dish_family(e["item"]["kind"], detection["kind"])
                             and box_iou(e["item"]["box"], detection["box"]) >= .3]
             if carried_here:
-                # A recheck can see a tracked dish return before any new settled visit.
                 if (len(carried_here) == 1 and observed_at-carried_here[0]["at"] <= ASSOCIATION_WINDOW
                         and self._matches_tracked_location(carried_here[0]["item"], detection, image)):
                     source = self._same_spot(zone, detection, observed_at, image)
@@ -813,9 +701,9 @@ class Inventory:
                 continue
             if any(a["area"]["id"] == zone.area["id"] and box_iou(a["box"], detection["box"]) >= .3
                    for a in self.transfer_arrivals.values()):
-                continue  # The source area still needs to settle before this can become a move.
+                continue
             if any(box_iou(detection['box'], old['box']) >= .3 for old in missing):
-                continue  # An ambiguous match does not establish a second dish.
+                continue
             if detection["score"] >= START_SCORE:
                 verdict = self._verify_new(image, detection['box'])
                 self._add(zone, detection, observed_at, jpeg, placed_at=None,
@@ -823,11 +711,6 @@ class Inventory:
                           verdict=verdict, image=image)
 
     def _match(self, zone: Zone, detections: list[dict], observed_at: datetime, image: Any) -> tuple[list[tuple[dict, dict]], list[dict], list[dict]]:
-        """Use an accepted visual anchor to recover a box that drifted onto a neighbor.
-
-        Resolve before saving sightings: a newly detected whole dish must not get a
-        second obligation while its old track is following one of its fragments.
-        """
         items = self._items_in(zone)
         pairs, missing, extra = pair(items, detections)
         for item, detection in pairs[:]:
@@ -865,9 +748,6 @@ class Inventory:
             if sum(i['key'] == item['key'] for i, _, _ in choices) != 1:
                 continue
             if not improves:
-                # Two overlapping outlines on an unchanged accepted view do not
-                # establish two dishes. Preserve the ambiguous match; do not invent
-                # either a second obligation or a confident identity reassignment.
                 extra = [d for d in extra if d is not detection]
                 self.store.event('dish_proposal_deferred', 'Overlapping outline on an unchanged accepted dish; no evidence of a second dish', item['obligation_id'],
                                  {'at': stamp(observed_at), 'box': detection['box']})
@@ -879,8 +759,6 @@ class Inventory:
             extra = [d for d in extra if d is not detection]
             if old is not None:
                 if box_iou(item['identity_anchor']['box'], old['box']) >= .3:
-                    # Recovering the whole view must not turn its displaced outline
-                    # into a new dish on the same unchanged pixels.
                     self.store.event('dish_proposal_deferred', 'Displaced overlapping outline on an unchanged accepted dish', item['obligation_id'],
                                      {'at': stamp(observed_at), 'box': old['box']})
                 else:
@@ -890,7 +768,6 @@ class Inventory:
         return pairs, missing, extra
 
     def _refresh(self, zone: Zone, detections: list[dict]) -> None:
-        """The light or the view changed: follow dishes that are clearly still there, believe nothing new."""
         pairs, _, _ = pair(self._items_in(zone), detections)
         for item, detection in pairs:
             if not item.get("sink_tracked"):
@@ -899,8 +776,6 @@ class Inventory:
     def _compare(self, zone: Zone, detections: list[dict], mask: Any, observed_at: datetime, *, image: Any = None, jpeg: bytes | None = None) -> list[dict]:
         existing = self._items_in(zone)
         for item in existing:
-            # A physical change in a long-empty background spot can be a new dish.
-            # Keep ordinary periodic rechecks quiet, but do not absorb this arrival.
             if (not item.get('sink_tracked') and (item.get('background') or item.get('ignored')) and item.get('unseen_since')
                     and observed_at - parse_stamp(item['unseen_since']) >= UNSEEN_GRACE
                     and self._touched(zone, mask, item['box']) >= TOUCHED):
@@ -957,7 +832,6 @@ class Inventory:
     @staticmethod
     def _remember(item: dict, image: Any) -> None:
         if image is not None and (patch := appearance(image, item['box'])) is not None:
-            # Saved with the scene so a restart does not turn detector flicker into a new clock.
             item['appearance'] = patch.round(3).tolist()
             item['appearance_box'] = list(item['box'])
             if item.get('key') and item.get('last_seen_at'):
@@ -983,10 +857,7 @@ class Inventory:
                 and overlap(d['box'], visitor['box']) >= .75 and box_iou(d['box'], box) >= .35]
 
     def _handler(self, zone: Zone, box: list[float], kind: str | None = None) -> dict | None:
-        """Keep one plausible visitor; overlapping visitors leave identity unresolved."""
         visitors = list(zone.visitors.values())
-        # A cooking visit can span many brief departures. Preserve localized
-        # handling across settled scans; never substitute a merely nearby person.
         end = zone.quiet_at or zone.active_at
         localized = [v for v in zone.handling_history if kind and (end is None or end-v['at'] <= timedelta(minutes=30))
                      and len(self._handling_dishes(v, box, kind)) == 1]
@@ -1015,7 +886,6 @@ class Inventory:
     def _log(self, change: str, zone: Zone, kind: str, observed_at: datetime, dish_score: float | None = None) -> None:
         entry = {"at": stamp(zone.active_at or observed_at), "area": zone.area["id"], "change": change, "kind": kind}
         if dish_score is not None:
-            # Kept with replays' changes so a threshold can be tuned without replaying again.
             entry["dish_score"] = dish_score
         self.changes.append(entry)
         self.store.log_change(entry)
@@ -1043,7 +913,6 @@ class Inventory:
         handler = self._handler(zone, detection["box"], detection['kind'])
         source = source or self._same_spot(zone, detection, observed_at, image) or self._carried(zone, detection, handler, observed_at, image)
         if source is None:
-            # Only a brand-new box gets a second look; a dish seen being carried here is already known.
             verdict = self._verify_new(image, detection['box'])
             if verdict['dish'] is not True:
                 self._add(zone, detection, observed_at, jpeg, placed_at=None, ignored=verdict if verdict['dish'] is False else None, verdict=verdict, image=image)
@@ -1082,12 +951,10 @@ class Inventory:
                     self._record_seen(item, jpeg, observed_at)
             return
         if self._rinsed_return(source, handler, detection, observed_at, image) and linked is None:
-            # This is an abstention about dirty state, not a claim that washing was complete.
             item.update(clean_return=True, returned_at=stamp(observed_at), background=True, timing_known=False, placed_at=None)
             self.store.event('clean_return_deferred', 'Sink-to-surface return after localized sink handling; dirty state requires fresh evidence',
                              data={'track_key': item['key'], 'from': origin['id'], 'to': zone.area['id'], 'handler_track': handler['track']})
         elif origin["role"] in ("clean", "storage") and zone.area["role"] in ("dirty", "sink") and linked is None:
-            # A clean dish taken out and put down is a new use, with a photo of where it came from.
             item.update(placed_at=stamp(zone.active_at or observed_at), timing_known=True, sink_seen=zone.area["role"] == "sink")
             self.evidence[item["key"]] = {"handler": handler, "taken": source.get("handler"), "taken_from": origin["name"], "taken_at": source["at"], "frame": jpeg, "frame_at": observed_at, **self._visit(zone)}
         elif zone.area["role"] == "sink":
@@ -1132,7 +999,6 @@ class Inventory:
             item['rejection_reason'] = verdict.get('reason', 'The dish checker rejected this proposal')
             self.store.event('dish_rejected', item['rejection_reason'], data={'box': item['box'], 'score': item['dish_score']})
         else:
-            # Confirmation now cannot establish that the earlier unverified box held this dish.
             item.update(first_seen_at=stamp(observed_at), placed_at=None, timing_known=False, background=True)
             item.pop('identity_anchor', None)
             self._remember(item, image)
@@ -1149,13 +1015,11 @@ class Inventory:
             item.pop('ignored', None)
 
     def _same_spot(self, zone: Zone, detection: dict, observed_at: datetime, image: Any) -> dict | None:
-        """Recover the physical track before creating a UUID; require geometry AND appearance."""
         candidates = [e for e in self.in_hand if e['from']['id'] == zone.area['id']
                       and timedelta(0) <= observed_at-e['at'] <= ASSOCIATION_WINDOW
                       and same_dish_family(e['item']['kind'], detection['kind'])
                       and box_iou(e['item']['box'], detection['box']) >= .55
                       and self._unchanged(e['item'], image)]
-        # A second overlapping live item or two missing candidates makes identity ambiguous.
         if len(candidates) != 1 or any(box_iou(i['box'], detection['box']) >= .3 for i in self._items_in(zone)):
             return None
         chosen = candidates[0]
@@ -1173,7 +1037,6 @@ class Inventory:
             x, y, w, h = dish['box']
             px, py, pw, ph = visitor['box']
             reach = max(px-x-w/2, 0, x+w/2-px-pw) + max(py-y-h/2, 0, y+h/2-py-ph)
-            # An outstretched hand need not fall inside the detector's torso box (#1643).
             others = [v for v in zone.visitors.values() if v.get('track') != visitor.get('track')
                       and observed_at-v['at'] <= timedelta(seconds=3)]
             if reach > .05 or others or not self._changed_since_before(zone, dish['box'], image):
@@ -1184,7 +1047,6 @@ class Inventory:
                 self.return_candidates.append(candidate)
 
     def _resume_dirty_tracking(self, item: dict, observed_at: datetime) -> None:
-        # Later use cannot inherit the earlier clean-return frame or its clock.
         item.pop('clean_return', None)
         item.pop('returned_at', None)
         item.update(first_seen_at=stamp(observed_at), placed_at=stamp(observed_at), timing_known=True, background=False)
@@ -1192,14 +1054,12 @@ class Inventory:
 
     @staticmethod
     def _changed_since_before(zone: Zone, box: list[float], image: Any) -> bool:
-        """Sink proximity cannot turn an already stationary dish into a clean return."""
         if not zone.visit_before or image is None:
             return False
         import cv2
         import numpy as np
         if zone.visit_before_image is None:
             try:
-                # Decode once per visit, rather than once per dish/person frame.
                 zone.visit_before_image = cv2.imdecode(np.frombuffer(zone.visit_before, np.uint8), cv2.IMREAD_GRAYSCALE)
             except cv2.error:
                 return False
@@ -1226,11 +1086,6 @@ class Inventory:
                    for sink in self.sink_visits.get(handler.get('track'), []))
 
     def _rinsed_return(self, source: dict, handler: dict | None, detection: dict, observed_at: datetime, image: Any) -> bool:
-        """A short return after repeated, uniquely localized sink handling by the same track.
-
-        Neither proximity nor sink residence alone is washing evidence. Keep this narrow
-        abstention separate from human clean labels and from cleanup of an existing record.
-        """
         import numpy as np
         if source['from']['role'] not in ('sink', 'clean') or not handler or handler.get('track') is None:
             return False
@@ -1245,7 +1100,6 @@ class Inventory:
         return len(samples) >= 2 and max(v['at'] for v in samples)-min(v['at'] for v in samples) >= timedelta(seconds=4)
 
     def _carried(self, zone: Zone, detection: dict, handler: dict | None, observed_at: datetime, image: Any) -> dict | None:
-        """A short, unambiguous transfer by the same observed handler; kind alone is insufficient."""
         if not handler or handler.get('track') is None:
             return None
         candidates = [e for e in self.in_hand
@@ -1280,7 +1134,6 @@ class Inventory:
                            "sink_seen": zone.area["role"] == "sink", "last_seen_at": stamp(observed_at), "first_seen_at": stamp(observed_at)}
         self._remember(self.items[key], image)
         if ignored:
-            # Judged not a dish: remembered where it sits, so the same thing isn't "new" at every look.
             reason = ignored.get('reason', 'The dish checker rejected this proposal')
             self.items[key].update(ignored=True, dish_score=ignored["score"], rejection_reason=reason)
             self.store.event('dish_rejected', reason, data={'box': detection['box'], 'score': ignored['score']})
@@ -1297,12 +1150,9 @@ class Inventory:
 
     @staticmethod
     def _visit(zone: Zone) -> dict:
-        """When the visit that left a dish began, and the area just before it: the start of its clip and its before photo."""
         return {"before": zone.visit_before, "before_at": zone.visit_before_at, "visit_started": zone.visit_started}
 
     def _forget_in_hand(self, observed_at: datetime) -> None:
-        # Carried off camera (a dishwasher, another room): the open item stays open; nothing is assumed,
-        # except that a dish nobody was ever named for is closed.
         gone = [e for e in self.in_hand if observed_at - e["at"] > MOVE_WINDOW]
         self.in_hand = [e for e in self.in_hand if observed_at - e["at"] <= MOVE_WINDOW]
         for entry in gone:
@@ -1312,7 +1162,6 @@ class Inventory:
             elif item.get("obligation_id"):
                 self.store.close_unclaimed(item["obligation_id"], at=observed_at)
 
-    # Open items
 
     def _open_waiting(self, observed_at: datetime) -> None:
         opened = False
@@ -1330,26 +1179,19 @@ class Inventory:
             self._save()
 
     def _open(self, item: dict, zone: Zone, observed_at: datetime) -> None:
-        """Turn a dish left unattended into a review entry with the evidence a person needs to decide whose it is."""
         evidence = self.evidence.pop(item["key"], {})
         frame, handler = evidence.get("frame"), evidence.get("handler")
         handler = self._handler(zone, item["box"], item["kind"]) or handler
         if handler and handler.get("before_at") and (not evidence.get("before_at") or evidence["before_at"] >= handler["at"]):
             evidence.update(before=handler.get("before"), before_at=handler["before_at"])
-        # The deposit frame can still contain the handler. Use the actual settled
-        # view at opening for departure, and preserve its own capture timestamp.
         departure = zone.quiet_jpeg if zone.quiet_at and zone.quiet_at <= observed_at else None
         departure_at = zone.quiet_at if departure else evidence.get('frame_at') or observed_at
         frame = departure or frame
-        # The proposal can change boxes before it settles. Bind identity recovery
-        # to the exact rectangle and original a reviewer will see on the record.
         self._anchor_opening(item, frame, departure_at)
         baseline = not item.get("timing_known")
         self.notable = "Dish left unattended"
         handler_key = f"{self.generation}:{handler['track']}" if handler and handler.get("track") is not None else None
         placed_at = departure_at if not baseline else parse_stamp(item.get("first_seen_at") or stamp(observed_at))
-        # Each dish owns its evidence and outcome. Putting one plate away must not
-        # close another dish that the same person left during this visit.
         reason = ("First observed here. Deposit time and ownership are unknown." if baseline
                   else "Possible unattended dish. Confirm it is used/dirty and who is responsible; presence alone does not prove either.")
         record = self.store.track_obligation(item["key"]) or self.store.create_obligation(
@@ -1368,7 +1210,6 @@ class Inventory:
             if evidence.get("before") and evidence.get("before_at"):
                 self.media.save_snapshot(record["id"], evidence["before"], "Before it was put down", at=evidence["before_at"],
                                          capture={"stage": "before", "box": item["box"], "box_kind": "expected_position", "recovered": baseline})
-            # The whole visit, from arriving to the area going still: that's when the dish was put down.
             span = min(CLIP_MAX_SECONDS, (placed_at - started).total_seconds() + 15)
             self.media.request_event_clip(record["id"], PUT_DOWN_CLIP, at=placed_at + timedelta(seconds=5), seconds=int(span))
         if handler:
@@ -1396,7 +1237,6 @@ class Inventory:
                 if patch is not None:
                     anchor = {'box': list(item['box']), 'appearance': patch.round(3).tolist(), 'at': stamp(at)}
             except Exception:
-                # Missing/unreadable media cannot establish an identity anchor.
                 pass
         if anchor is None and item.get('appearance_box') == item['box'] and item.get('appearance') is not None:
             anchor = {'box': list(item['box']), 'appearance': item['appearance'], 'at': item['last_seen_at']}
@@ -1418,5 +1258,4 @@ class Inventory:
                 if seen.get("face", 0) >= 0.5:
                     self.store.hint_samples(obligation_id, resident)
         except Exception:
-            # Appearance is a convenience; the entry and its evidence stand without it.
             pass

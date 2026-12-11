@@ -19,7 +19,7 @@ export function howItWorks(data) {
     h("p", {}, `Weeks run Monday to Sunday. Naming stays open a little past the end of the week; this one closes ${closeTime(data)}. After that the result is final.`),
   ];
 }
-/** A person row: monogram, name, and a line or two about them. @param {string} name @param {string} detail @param {boolean} you @param {string|null} [why] */
+/** @param {string} name @param {string} detail @param {boolean} you @param {string|null} [why] */
 function personRow(name, detail, you, why = null) {
   return h("div", { class: "row row-static duty-row" },
     avatar(name),
@@ -36,7 +36,7 @@ function noteRow(label, detail) {
       h("span", { class: "row-label" }, label),
       h("span", { class: "row-detail" }, detail)));
 }
-/** Who's on duty now and who's heading for it next week. @param {Week} data @param {string|number|undefined} viewer */
+/** @param {Week} data @param {string|number|undefined} viewer */
 function dutyRows(data, viewer) {
   if (!data.rules.enabled) return [noteRow("Kitchen duty is paused", "Points still count.")];
   const mine = (/** @type {string|number|null|undefined} */ id) => id != null && String(id) === String(viewer);
@@ -62,7 +62,6 @@ export function weekPage(context) {
     viewer = state.me?.resident.id;
   const duty = group("Kitchen duty", dutyRows(data, viewer));
   duty.classList.add("league-duty");
-  // Marks the viewer's own duty for tests and assistive tech; the row already says "You".
   if (data.rules.enabled && data.on_duty && String(data.on_duty.resident_id) === String(viewer))
     duty.classList.add("personal-duty");
   return h(

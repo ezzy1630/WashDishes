@@ -1,4 +1,3 @@
-"""Trace a checked set-down back to the surface the dish was picked up from."""
 from __future__ import annotations
 
 import math
@@ -29,7 +28,6 @@ class MoveOrigin:
 
 
 def previous_surface(observations, box, areas, arrival_window, vacant):
-    """Use only the continuous backwards track, ending at a sustained rest on another surface."""
     destination = area_for(box, areas)
     if destination is None:
         return None
@@ -48,14 +46,9 @@ def previous_surface(observations, box, areas, arrival_window, vacant):
                 [previous[0] + previous[2] / 2, previous[1] + previous[3] / 2]) > .09:
             break
         area_ratio = current[2] * current[3] / (box[2] * box[3])
-        # A lid or hand can join the mask while the dish is still on the
-        # destination. Require the mask to resolve at that same spot within one
-        # second before looking for a carry.
         if area_ratio > 3.30 and departed is None and _coverage(box, current) >= .80:
             joined_mask = True
             continue
-        # Perspective shrinks a dish farther from the camera, and a hand can
-        # hide part of it during the carry. A stable source still needs a clear mask.
         if not .15 <= area_ratio <= 3.30:
             break
         last_at, previous = at, current
@@ -88,7 +81,6 @@ def previous_surface(observations, box, areas, arrival_window, vacant):
 
 
 def find_origin(buffer, tracker, areas, data, before_jpeg, left_jpeg):
-    """Track from the settled destination view and verify the origin actually emptied."""
     anchor = data["left_at"]
 
     def frames():
@@ -116,7 +108,6 @@ def find_origin(buffer, tracker, areas, data, before_jpeg, left_jpeg):
 
 
 def prior_arrival(segments, journal, origin):
-    """Bracket a previous set-down with the last steady different view and the current dish."""
     deadline = time.monotonic() + 45
     box = origin.box
     reference = _crop(_image(origin.jpeg), box)

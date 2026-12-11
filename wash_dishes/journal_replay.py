@@ -1,4 +1,3 @@
-"""Re-detect bounded journal gaps from original recorder frames for proof searches."""
 from __future__ import annotations
 
 import re
@@ -8,8 +7,6 @@ from .putdown import JOURNAL_SAMPLE_GAP, decoded_photos
 from .tracing import recording_gaps, retained_segments
 
 LOOKBACK = 15 * 60
-# At one real frame per second allow for segment clock jitter. Longer holes
-# are not evidence of continuity, even when file modification times are regular.
 FRAME_GAP = 2
 
 
@@ -25,7 +22,6 @@ class ProofJournal:
 
 
 def recover(journal, buffer, start, end, detect, *, deadline=None):
-    """Replay holes between existing observations, newest first, within the search budget."""
     deadline = time.monotonic() + 180 if deadline is None else deadline
     timeline = [frame["at"] for frame in ProofJournal(journal).frames(start, end)]
     gaps = [(a, b) for a, b in zip(timeline, timeline[1:]) if b - a > JOURNAL_SAMPLE_GAP]
@@ -63,7 +59,7 @@ def _observe(segments, lo, hi, detect, deadline):
             if not 0 < at - previous <= FRAME_GAP or time.monotonic() >= deadline:
                 return []
             detections = detect(picture)
-            if detections is None:  # Live analysis used the remaining inference budget.
+            if detections is None:
                 return []
             frames.append((at, detections))
             previous = at

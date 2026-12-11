@@ -1,7 +1,3 @@
-"""Shared, phone-sized presentation of retained camera pixels.
-
-Visual ranking never supplies identity, responsibility, or evidence admission.
-"""
 
 from __future__ import annotations
 
@@ -20,8 +16,6 @@ MAX_BYTES = 350_000
 
 @cache
 def font(size: int, bold: bool = False):
-    # Static faces have consistent metrics on both Pillow/FreeType builds. The
-    # Jetson's variable WOFF2 rendering can overlap glyphs despite valid metrics.
     for name in (
         f"/usr/share/fonts/truetype/dejavu/DejaVuSans{'-Bold' if bold else ''}.ttf",
         f"/System/Library/Fonts/Supplemental/Arial{' Bold' if bold else ''}.ttf",
@@ -37,7 +31,6 @@ def wrap(draw, text: str, size=40, *, bold=False, width=1000) -> list[str]:
         if rows and draw.textlength(rows[-1] + " " + word, font=font(size, bold)) <= width:
             rows[-1] += " " + word
         else:
-            # Long names/locations are still contained without shrinking the type.
             while draw.textlength(word, font=font(size, bold)) > width:
                 end = len(word) - 1
                 while end > 1 and draw.textlength(word[:end] + "–", font=font(size, bold)) > width:
@@ -60,7 +53,6 @@ def jpeg(canvas: Image.Image) -> bytes:
 
 
 def region(boxes: list, picture: bytes, *, people=False, display_aspect=(WIDTH - 2 * MARGIN) / PHOTO_H) -> tuple:
-    """Tight context around all actual boxes; include the whole head/torso for people."""
     with Image.open(io.BytesIO(picture)) as src:
         aspect = display_aspect * src.height / src.width
     if not boxes:
@@ -70,7 +62,6 @@ def region(boxes: list, picture: bytes, *, people=False, display_aspect=(WIDTH -
     pad = 0.04 if people else 0.025
     w = max(0.12, x1 - x0 + 2 * pad, (y1 - y0 + 2 * pad) * aspect)
     h = w / aspect
-    # Expand, never shrink the required union when an edge meets the frame.
     if w >= 1 or h >= 1:
         return (max(0.0, x0 - pad), max(0.0, y0 - pad), min(1.0, x1 + pad), min(1.0, y1 + pad))
     x = min(max(0.0, (x0 + x1 - w) / 2), 1 - w)
@@ -93,11 +84,6 @@ def crop(picture: bytes, bounds: tuple) -> Image.Image:
 
 
 def render(title: str, subtitle: str, panels: list[dict], notes: list[str] = ()) -> bytes:
-    """Stack only available photos, with 40px (14.4px at 390px) minimum text.
-
-    Each panel: jpeg, label, time, boxes, optional region/people/expected. A shared
-    region for dish stages lets the reader compare changes without reframing.
-    """
     if not panels:
         raise ValueError("No retained photos to render.")
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
@@ -125,7 +111,6 @@ def render(title: str, subtitle: str, panels: list[dict], notes: list[str] = ())
         person_boxes = panel.get('person_boxes', [])
         bounds = panel.get("region") or region([*boxes, *person_boxes], panel["jpeg"], people=panel.get("people", False))
         photo = crop(panel["jpeg"], bounds)
-        # Contain edge crops so no source pixels needed for the evidence are cut.
         photo = ImageOps.contain(photo, (WIDTH - 2 * MARGIN, PHOTO_H), Image.Resampling.LANCZOS)
         px, py = (WIDTH - photo.width) // 2, y + (PHOTO_H - photo.height) // 2
         canvas.paste(photo, (px, py))
@@ -162,7 +147,6 @@ def _signature(frame: dict) -> list[int]:
 
 
 def person_quality(frame: dict) -> float:
-    """Prefer visible frontal faces, then large, detailed head crops. No identities."""
     score = 0.0
     for x, y, w, h in frame.get("person_boxes", []):
         patch = crop(frame["jpeg"], (max(0, x), max(0, y), min(1, x + w), min(1, y + min(h, w * 1.5))))
@@ -195,13 +179,6 @@ def person_quality(frame: dict) -> float:
 
 
 def person_changed(picture: bytes, reference: bytes, box: list) -> bool:
-    """Reject a journal person box that only depicts the unchanged background.
-
-    The reference must have no journal person over this box. This is only a stale
-    box veto, never a new person detection. Compare structure as well as raw
-    brightness so day/night exposure changes cannot turn the counter into a
-    person. A blown-out head patch is not readable naming context.
-    """
     x, y, w, h = box
     head = crop(picture, (x, y, min(1, x+w), min(1, y+min(h,w*.8)))).convert('L').resize((24, 24))
     if sum(v > 230 for v in head.tobytes()) > .25 * 24 * 24:
@@ -235,10 +212,8 @@ def _face_cascade():
 
 
 def distinct_people(frames: list[dict], *, count=2) -> list[dict]:
-    """Rank within a known arrival window and drop visually near-identical views."""
     chosen, signatures = [], []
     ranked = sorted((f for f in frames if f.get("person_boxes")), key=person_quality, reverse=True)
-    # Do not let a large foreground visitor erase simultaneous people in reach.
     group = max(ranked, key=lambda f: len(f["person_boxes"]), default=None)
     if group and len(group["person_boxes"]) > 1:
         ranked.remove(group)

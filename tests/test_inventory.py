@@ -19,21 +19,17 @@ HEIGHT, WIDTH = 360, 640
 
 
 class Kitchen:
-    """A synthetic camera: a textured counter, drawn dishes, and a detector that sees them."""
 
     def __init__(self, store, media, *, settle=30):
         self.store = store
         self.inventory = Inventory(store, media, settle_seconds=settle)
-        # This camera knows its drawn objects are dishes. Real cameras must supply a verdict.
         self.inventory.verify = lambda image, box: {'dish': True, 'score': .9}
         noise = np.random.default_rng(1).integers(60, 200, (HEIGHT, WIDTH), dtype=np.uint8)
         self.background = cv2.GaussianBlur(noise, (0, 0), 2)
         self.dishes: dict[str, tuple[str, list[float]]] = {}
         self.light = 1.0
-        # A brightness field the camera's encoder applies on every other frame, as at each keyframe in daylight.
         self.pulse = None
         self.steps = 0
-        # Drawn dishes have a dark rim; a real white plate has a soft edge and a smooth face.
         self.rims = True
         self.at = utcnow() - timedelta(hours=3)
         self.relabel: dict[str, str] = {}
@@ -75,7 +71,6 @@ class Kitchen:
             self.step()
 
     def visit(self, area, *, track=7, change=None, seconds=6):
-        """Someone stands at an area; whatever they do happens halfway through."""
         box = next(a["box"] for a in AREAS if a["id"] == area)
         person = [box[0], 0.2, box[2], 0.65]
         for second in range(seconds):
@@ -110,8 +105,6 @@ def test_handling_photo_survives_later_frame_without_visible_dish(kitchen):
     dish = kitchen.detect(AREAS[0])[0]
     kitchen.inventory.process({'detections': [person, dish]}, kitchen.image(), JPEG, AREAS,
                               'camera-1', kitchen.at, kitchen.detect)
-    # The last frame of the person has an occluded dish. It must not erase the
-    # earlier retained moment where both the person and target dish were visible.
     kitchen.step([(7, person['box'])])
     kitchen.wait(40)
     [item] = kitchen.items()
@@ -126,10 +119,9 @@ def test_handling_photos_are_saved_before_departure_and_survive_restart(kitchen,
     from wash_dishes.store import Store
 
     kitchen.visit('counter', change=kitchen.put('cup', 'cup', 'counter'), seconds=12)
-    assert kitchen.items() == []  # Still in use, not yet an unattended-dish record.
+    assert kitchen.items() == []
     saved = list(media.media.glob('activity-*.jpg'))
     assert saved, 'Handling photos must reach disk while the person is still there'
-    # Reopen both persistence layers, without retaining the old tracker or its bytes.
     reopened = Store(kitchen.store.root)
     try:
         kitchen.inventory = Inventory(reopened, Media(reopened.root, reopened))
@@ -140,7 +132,7 @@ def test_handling_photos_are_saved_before_departure_and_survive_restart(kitchen,
         assert {'before', 'using', 'leaving'} <= stages.keys()
         assert stages['using']['created_at'] < stages['leaving']['created_at']
         assert record['resident_id'] is None
-        assert not record['timing_known']  # A restart must not invent a witnessed deposit.
+        assert not record['timing_known']
         saved_evidence = reopened.evidence(stages['using']['id'])
         assert media.safe_path(saved_evidence['filename']).read_bytes() == JPEG
     finally:
@@ -165,7 +157,7 @@ def test_activity_capture_checks_each_busy_area_and_new_dish_without_waiting(kit
         kitchen.step(person)
     rows = kitchen.store.conn.execute('SELECT area_id,count(*) FROM activity_photos GROUP BY area_id').fetchall()
     assert {r[0] for r in rows} == {'counter', 'sink'}
-    assert all(r[1] == 1 for r in rows)  # Stable handling does not write every frame.
+    assert all(r[1] == 1 for r in rows)
     kitchen.put('plate', 'plate', 'counter', dx=.15)()
     for _ in range(10):
         kitchen.step(person)
@@ -218,7 +210,7 @@ def test_dish_left_by_a_person_opens_one_item_with_who_handled_it(kitchen):
     assert item["created_at"] == leaving["created_at"]
     assert parse_stamp(item["created_at"]) >= left_at.replace(microsecond=0)
     assert any(e['capture'].get('stage') == 'using' for e in item['evidence'])
-    assert item["resident_id"] is None  # Capturing handling does not assign responsibility.
+    assert item["resident_id"] is None
 
 
 def test_a_dish_left_comes_with_a_before_photo_and_a_clip_of_the_whole_visit(kitchen, media):
@@ -241,7 +233,6 @@ def test_a_smooth_plate_on_a_speckled_counter_is_noticed(kitchen):
 
 
 def test_a_plate_standing_in_a_rack_belongs_to_the_rack():
-    # Its box reaches far above the rack; its center is above the rack's top edge.
     assert area_for([0.55, 0.3, 0.05, 0.3], AREAS)["id"] == "rack"
 
 
@@ -286,7 +277,6 @@ def test_unchanged_pixels_cannot_supply_deadline_evidence_when_the_dish_is_no_lo
 
 
 def test_an_outlined_counter_does_not_claim_the_cabinet_doors_below_it():
-    # The counter's front edge runs diagonally from (0, 0.75) to (0.3, 0.6); below it are cabinet doors.
     counter = {**AREAS[0], "outline": [[0.0, 0.5], [0.3, 0.5], [0.3, 0.6], [0.0, 0.75]]}
     assert area_for([0.04, 0.6, 0.04, 0.05], [counter])["id"] == "counter"
     assert area_for([0.24, 0.66, 0.02, 0.05], [counter]) is None
@@ -294,8 +284,6 @@ def test_an_outlined_counter_does_not_claim_the_cabinet_doors_below_it():
 
 @pytest.mark.parametrize("already_there", [False, True])
 def test_drying_mat_inside_counter_does_not_open_dirty_record(store, media, monkeypatch, already_there):
-    # The cloth beside the rack overlaps the broad counter zone. Its clean
-    # polygon must win both at startup and after someone places cookware there.
     mat = {"id": "mat", "name": "Drying cloth", "role": "clean",
            "box": [0.16, 0.62, 0.14, 0.18],
            "outline": [[0.16, 0.64], [0.3, 0.62], [0.3, 0.8], [0.16, 0.8]]}
@@ -316,7 +304,6 @@ def test_drying_mat_inside_counter_does_not_open_dirty_record(store, media, monk
 def test_untouched_dish_keeps_one_item_however_the_detector_names_it(kitchen):
     kitchen.visit("counter", change=kitchen.put("pot", "pot", "counter"))
     kitchen.wait(40)
-    # Next to it, a second dish arrives while the detector now calls the first one a bowl.
     kitchen.relabel["pot"] = "bowl"
     kitchen.visit("counter", change=kitchen.put("cup", "cup", "counter", dx=0.18, size=(0.04, 0.06)))
     kitchen.wait(40)
@@ -326,7 +313,6 @@ def test_untouched_dish_keeps_one_item_however_the_detector_names_it(kitchen):
 def test_detector_mistakes_away_from_what_changed_are_ignored(kitchen):
     kitchen.visit("counter", change=kitchen.put("plate", "plate", "counter"))
     kitchen.wait(40)
-    # While a cup is put down at the far end, the detector misses the plate and imagines a bowl.
     kitchen.hidden.add("plate")
     kitchen.phantoms.append({"kind": "bowl", "score": 0.7, "box": [0.12, 0.7, 0.05, 0.06]})
     kitchen.visit("counter", change=kitchen.put("cup", "cup", "counter", dx=0.22, dy=0.02, size=(0.04, 0.06)))
@@ -337,7 +323,6 @@ def test_detector_mistakes_away_from_what_changed_are_ignored(kitchen):
 
 def test_walking_past_uses_bounded_handling_checks_without_new_records(kitchen):
     kitchen.visit("counter", change=kitchen.put("plate", "plate", "counter"))
-    # Let the scheduled presence rescan finish before observing short visits.
     kitchen.wait(70)
     passes = kitchen.detections
     for _ in range(3):
@@ -366,7 +351,6 @@ def test_counter_to_sink_to_rack_proposes_cleanup_of_the_same_item(kitchen):
 
 
 def test_transfer_keeps_the_item_when_destination_is_processed_before_origin(kitchen):
-    # Clean/storage areas can precede the sink in the configured area list.
     kitchen.visit("sink", change=kitchen.put("plate", "plate", "sink"))
     kitchen.wait(40)
     [item] = kitchen.items()
@@ -460,16 +444,13 @@ def test_dish_gone_after_a_restart_needs_review_and_is_not_cleaned(kitchen, stor
     restarted.at = kitchen.at
     restarted.wait(5 * 60)
     [item] = restarted.items()
-    assert not item["review_pending"]  # not yet: it may only have been missed
+    assert not item["review_pending"]
     restarted.wait(6 * 60)
     [item] = restarted.items()
     assert item["lifecycle"] == "open" and item["review_pending"]
 
 
 def test_dish_swapped_out_while_watched_is_taken_away_not_left_for_review(kitchen):
-    # 2026-10-23: stove pans that left without a seen pickup were only found missing on a later
-    # recheck, then waited a day for a review. A pot swapped for a much bigger pan is one such case:
-    # the pairing reads it as neither a pickup nor a put-down.
     kitchen.visit("counter", change=kitchen.put("plate", "plate", "counter"))
     kitchen.wait(40)
     [item] = kitchen.items()
@@ -489,7 +470,7 @@ def test_background_detector_miss_keeps_one_record_without_training_labels(store
     kitchen.wait(40)
     restarted = Kitchen(store, media)
     restarted.dishes = kitchen.dishes
-    restarted.hidden = {'plate'}  # Pixels stay put; only the detector misses the dish.
+    restarted.hidden = {'plate'}
     restarted.at = kitchen.at
     restarted.wait(11 * 60)
     assert len(restarted.items()) == 1
@@ -525,7 +506,7 @@ def test_dish_the_detector_misses_right_after_a_restart_is_found_again_quietly(s
     restarted = Kitchen(store, media)
     restarted.dishes = kitchen.dishes
     restarted.at = kitchen.at
-    restarted.hidden = {"glass"}  # missed on the first look after the restart
+    restarted.hidden = {"glass"}
     restarted.wait(20)
     restarted.hidden = set()
     restarted.wait(15 * 60)
@@ -556,7 +537,6 @@ def test_stationary_dish_keeps_clock_through_long_detector_dropout(kitchen, stor
         kitchen = resumed
     kitchen.hidden.add('plate')
     kitchen.light = .65
-    # Many settled rechecks, well beyond both disappearance timeouts.
     for _ in range(70):
         kitchen.step(seconds=60)
     kitchen.hidden.clear()
@@ -656,7 +636,7 @@ def test_a_late_dish_taken_away_stops_being_out_but_stays_late(kitchen):
     done = kitchen.store.obligation(item["id"])
     assert done["status"] == "resolved" and done["closed_by_camera"] and done["overdue_verified"]
     [stats] = [s for s in kitchen.store.statistics() if s["resident_id"] == owner]
-    assert stats["overdue"] == 0 and stats["dishes_unwashed"] == 0  # Camera sightings alone are not confirmed dirty incidents.
+    assert stats["overdue"] == 0 and stats["dishes_unwashed"] == 0
 
 
 def test_a_dish_washed_through_the_sink_before_its_deadline_was_taken_away_in_time(kitchen):
@@ -699,7 +679,7 @@ def test_naming_the_owner_of_a_dish_photographed_after_its_deadline_makes_it_lat
     assert not kitchen.store.obligation(item["id"])["overdue_verified"]
     named = kitchen.store.action(item["id"], "confirm", resident_id=kitchen.store.add_resident("Owner")["id"], now=kitchen.at)
     assert named["overdue_verified"]
-    assert not kitchen.store.confirmed_late_ids()  # Identity confirmation alone is not a dirty-dish verdict.
+    assert not kitchen.store.confirmed_late_ids()
 
 
 def test_naming_the_owner_of_a_dish_gone_by_its_deadline_does_not_make_it_late(kitchen):

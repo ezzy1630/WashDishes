@@ -99,7 +99,6 @@ def test_stale_named_archived_and_backlog_close_without_inventing_lateness(store
         assert saved['left_out_at'] is None and not saved['overdue_verified']
         assert outcome(saved) == 'unknown'
         assert saved['evidence_timeline']['stages'][-1]['state'] == 'missing'
-    # Naming an unknown outcome later cannot manufacture a late washing time.
     named = store.action(items[1]['id'], 'confirm', resident_id=resident)
     assert not named['overdue_verified'] and named['reason'] == MISSING_NOTE
     assert store.cleaned_today() == 0

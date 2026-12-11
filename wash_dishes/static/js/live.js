@@ -1,6 +1,3 @@
-// Live kitchen view: relay video underneath, analyzed detections drawn on a canvas above.
-// Detections arrive at the analysis rate (~3-4 fps); boxes glide between frames and the draw
-// loop stops as soon as nothing is moving, so an idle feed costs no repaints.
 import { fill, h, api, state, person, remaining, decision, duration } from "./core.js";
 
 export const ROLE_COLORS = { dirty: "#d9a04a", sink: "#5b8ff0", clean: "#45b383", storage: "#9282e0" };
@@ -8,8 +5,6 @@ const FONT = '"Mona Sans", system-ui, sans-serif';
 const FOCUS = "#ffffff", PERSON = "#e8ebee", LATE = "#ef5f55", WARN = "#e0a548";
 const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 
-// Stable identity for a detection across frames. Inventory dishes have no track id but hold
-// still, so their rounded box identifies them; people without a track id are not followed.
 export function detKey(d) {
   if (d.scene_key) return `d:${d.scene_key}`;
   if (d.track_id != null) return `${d.kind === "person" ? "p" : "d"}:${d.track_id}`;
@@ -29,7 +24,6 @@ function avcCodec(bytes) {
 export class LiveView {
   constructor({ onSelect = () => {}, onUpdate = () => {} } = {}) {
     this.onSelect = onSelect; this.onUpdate = onUpdate;
-    // Low-confidence boxes and walking trails are debugging aids; the page offers no switch for them.
     this.layers = { zones: true, dishes: true, people: true, ...JSON.parse(localStorage.getItem("dw-layers") || "{}"), lowconf: false, trails: false };
     this.quality = localStorage.getItem("dw-video") === "sd" ? "sd" : "hd";
     this.items = new Map(); this.trails = new Map(); this.focusId = null; this.hoverId = null;
@@ -86,7 +80,6 @@ export class LiveView {
     return "offline";
   }
 
-  // ---- Polling. One request in flight at a time, paced to the analysis rate.
   async tick() {
     clearTimeout(this.timer);
     if (!this.alive) return;
@@ -162,7 +155,6 @@ export class LiveView {
       };
       buffer.addEventListener("updateend", () => {
         const range = buffer.buffered;
-        // Stay at the live edge; a backgrounded tab must not resume minutes behind.
         if (range.length && range.end(range.length - 1) - el.currentTime > 1.5) el.currentTime = range.end(range.length - 1) - 0.3;
         if (el.paused) el.play().catch(() => {});
         pump();
@@ -205,7 +197,6 @@ export class LiveView {
       ["offline", "noVision"].includes(this.mode) && state.data?.mode !== "demo" ? h("a", { href: "#/setup/camera", class: "link" }, "Open Settings") : null);
   }
 
-  // ---- Detection bookkeeping
   ingest(detections) {
     const seen = new Set(), t = performance.now();
     detections.forEach((d, i) => {
@@ -214,7 +205,7 @@ export class LiveView {
       let item = this.items.get(key);
       if (!item) { item = { cur: [...d.box], alpha: 0, born: t, firstSeen: Date.now() }; this.items.set(key, item); }
       item.target = d.box; item.d = d; item.dying = false;
-      if (!this.video.ok) item.cur = [...d.box]; // frame mode: boxes belong to this exact still
+      if (!this.video.ok) item.cur = [...d.box];
       if (d.kind === "person" && d.counted && d.track_id != null) {
         const trail = this.trails.get(d.track_id) || [];
         trail.push([d.box[0] + d.box[2] / 2, d.box[1] + d.box[3], Date.now()]);
@@ -226,7 +217,6 @@ export class LiveView {
     this.kick();
   }
 
-  // The smallest box under the pointer wins; labels count as part of their box.
   hit(event) {
     const r = this.canvas.getBoundingClientRect();
     const px = event.clientX - r.left, py = event.clientY - r.top, x = px / r.width, y = py / r.height;
@@ -274,7 +264,6 @@ export class LiveView {
     if (moving) this.raf = requestAnimationFrame(n => this.frame(n));
   }
 
-  // ---- Drawing
   draw() {
     const { ctx } = this;
     if (!this.W) this.fit();
@@ -296,7 +285,6 @@ export class LiveView {
         ctx.restore();
         const n = live?.by_area?.[a.id];
         const lines = [[{ dot: ROLE_COLORS[a.role] || "#888" }, { text: a.name, color: "rgba(232,234,237,.85)" }, n ? { text: String(n), color: "#fff", weight: 650 } : null]];
-        // Overlapping area labels step down inside their own area; one that still collides is left off.
         const size = this.measure(lines), cx = Math.min(x + 3, W - size.w - 3);
         let cy = y + 3;
         for (let i = 0; i < 3 && placed.some(r => overlap(r, { x: cx, y: cy, w: size.w, h: size.h })); i++) cy += size.h + 2;
@@ -324,7 +312,6 @@ export class LiveView {
       const [x, y, w, hh] = P(item.cur), focused = key === this.focusId || key === this.hoverId;
       const isPerson = d.kind === "person", low = !d.counted;
       const o = open.get(d.obligation_id), left = o ? remaining(o) : null, late = left !== null && left <= 0;
-      // A dish someone left out is drawn in the state colour; everything else in its area's colour.
       const color = focused ? FOCUS : o ? (late ? LATE : WARN) : isPerson ? PERSON : ROLE_COLORS[d.role] || "#9aa3ab";
       ctx.save(); ctx.globalAlpha = item.alpha * (low && !focused ? .55 : 1);
       ctx.strokeStyle = rgba(color, focused ? .95 : o ? .9 : isPerson ? .45 : .7); ctx.lineWidth = o || focused ? 1.75 : 1.25;
@@ -343,7 +330,6 @@ export class LiveView {
       labels.push({ key, x, y, w, hh, lines, focused, z: o ? 2 : isPerson ? 1 : 0 });
     }
 
-    // Labels sit above their box, stepping up past earlier labels, flipping below at the top edge.
     labels.sort((a, b) => a.z - b.z || a.y - b.y || a.x - b.x);
     for (const l of labels) {
       const size = this.measure(l.lines);

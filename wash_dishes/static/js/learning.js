@@ -1,6 +1,5 @@
 import { api, h, fill, toast } from "./core.js";
 
-// Plain words for the operator; raw codes stay in the API.
 const MODEL = {
   probe: "Dish check",
   identity: "Person matching",
@@ -27,7 +26,6 @@ const when = (stamp, timeZone) =>
     minute: "2-digit",
   });
 
-// A self-contained additive panel; Setup owns its placement.
 export function learningPanel() {
   const panel = h(
     "section",

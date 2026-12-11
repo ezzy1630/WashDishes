@@ -9,7 +9,6 @@ from .store import Store, utcnow
 
 
 def evidence(store: Store, media: Media, item: dict, label: str = "Illustrative demo evidence") -> None:
-    """Synthetic illustrations are never mixed into the live camera data root."""
     name = html.escape(item["resident_name"] or "Unknown")
     kinds = html.escape(store.dish_description(item["dishes"]))
     svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720">

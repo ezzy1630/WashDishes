@@ -23,9 +23,7 @@ def test_faces_added_to_old_sightings_carry_their_names_into_later_days(store):
         faces[f"{evidence}.jpg"] = face
 
     assert add_faces(store, lambda path: faces[path.name])["faces_added"] == 2
-    # Today: new clothes, but the face matches the sighting already named Alex.
     assert store.suggest_identity({"outfit": unit(0, 0, 0, 1), "face": unit(1, 0.12, 0, 0)}, at=utcnow())[0] == alex
-    # Running again adds nothing twice.
     assert add_faces(store, lambda path: faces[path.name])["faces_added"] == 0
 
 
@@ -42,7 +40,6 @@ def test_an_unanchored_put_down_clip_does_not_name_the_person_in_a_crop(store):
     store.add_person_sample(other["id"], unit(0, 0, 1, 0), at=yesterday, cue="face", context="sink")
     store.action(other["id"], "confirm", resident_id=sam)
 
-    # A face somewhere in the visit cannot establish whose body was labelled.
     first = add_faces(store, lambda path: None, lambda path: unit(1, 0.1, 0, 0))
     assert first["clip_faces_merged"] == 0
     assert store.suggest_identity({"outfit": unit(0, 0, 0, 1), "face": unit(1, 0.12, 0, 0)}, at=utcnow())[0] is None

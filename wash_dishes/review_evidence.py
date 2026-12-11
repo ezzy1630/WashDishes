@@ -1,4 +1,3 @@
-"""Review priority, never responsibility or scoring. Uses retained metadata/features only."""
 from __future__ import annotations
 
 import json
@@ -11,11 +10,6 @@ from .remembered import EMBEDDING_SIZE, SIMILARITY_THRESHOLD, saved_embedding, s
 
 def rate(capture: dict, *, has_filmstrip: bool, has_photo: bool, dish_confident: bool,
          remembered_near_match: bool, non_dish: bool = False, dish_likely: bool = False) -> dict:
-    """Pure visit rating. One useful signal earns fair; strong needs all safeguards.
-
-    person_boxes in a saved filmstrip are already filtered to people in reach by
-    the filmstrip worker. A person here is context, never proof of responsibility.
-    """
     arrival = capture.get('window', {}).get('arrival_recorded') is True
     person = any(frame.get('person_boxes') for frame in capture.get('frames', []))
     if non_dish:
@@ -36,7 +30,6 @@ def rate(capture: dict, *, has_filmstrip: bool, has_photo: bool, dish_confident:
 
 @lru_cache(maxsize=4)
 def _probe(data: bytes) -> dict | None:
-    # Keyed on content: an in-place rewrite can keep the same size and mtime tick.
     try:
         value = json.loads(data)
         weights, bias = value['weights'], value['bias']
@@ -51,7 +44,6 @@ def _probe(data: bytes) -> dict | None:
 
 
 def kitchen_probe(root: Path) -> dict | None:
-    """Read the adopted probe without importing/loading image inference libraries."""
     path = root / 'models' / 'dish-probe-kitchen.json'
     try:
         return _probe(path.read_bytes())
@@ -60,14 +52,12 @@ def kitchen_probe(root: Path) -> dict | None:
 
 
 def signals(embedding: str | None, probe: dict | None, memories: list[dict], area: dict | None) -> dict:
-    """Pure scoring of saved features with the existing probe and recurrence cutoff."""
     try:
         vector = saved_embedding(embedding) if embedding else None
     except (ValueError, TypeError):
         vector = None
     if vector is None:
         return {'dish_confident': False, 'remembered_near_match': False}
-    # sigmoid(logit) >= threshold, without overflow or a numpy/model dependency.
     confident = False
     if probe:
         logit = similarity(vector, probe['weights']) + probe['bias']

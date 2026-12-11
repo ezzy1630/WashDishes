@@ -13,19 +13,17 @@ import { openNamingSuggestion, priorPresence } from "./attribution.js";
 const CLEARED = new Set(["verified", "confirmed", "washed_verified", "verified_removed"]);
 const REPORTED = new Set(["reported", "pending", "wash_reported", "reported_washed"]);
 
-/** Proof JPEGs survive the 60-second refresh, so opening the share sheet never waits. */
 /** @type {Map<string, Promise<File>>} */
 const files = new Map();
 /** @type {Map<string|number, string>} Which layout each dish shows (two or four photos). */
 const layouts = new Map();
 
-/** Drop every cached proof, so the next resident never sees the last one's photos. */
 export function clearProofs() {
   files.clear();
   layouts.clear();
 }
 
-/** Anything that changes what a proof picture shows: a new name, new evidence or new sightings. @param {Item} item @param {Dish|undefined} dish */
+/** @param {Item} item @param {Dish|undefined} dish */
 function version(item, dish) {
   return JSON.stringify([item.resident_name || "", item.evidence_id || "", dish?.verified_proof || null,
     item.handling_at || "", item.sightings.map((s) => s.id)]);
@@ -42,7 +40,7 @@ function cached(key, load, name) {
   return file;
 }
 
-/** Every picture the house has for this dish, strongest evidence first. @param {Item} item @param {Dish|undefined} dish @returns {Proof[]} */
+/** @param {Item} item @param {Dish|undefined} dish @returns {Proof[]} */
 function proofsFor(item, dish) {
   const layout = layouts.get(item.id);
   const v = version(item, dish);
@@ -107,18 +105,18 @@ function state(item) {
 /** @param {Item} item */
 const isOut = (item) => !CLEARED.has(item.cleanup_status) && !REPORTED.has(item.cleanup_status);
 
-/** Overdue dishes first, then the ones closest to their deadline. @param {Item} a @param {Item} b */
+/** @param {Item} a @param {Item} b */
 function byUrgency(a, b) {
   const due = (/** @type {Item} */ item) => item.due_at ? Date.parse(item.due_at) : Infinity;
   return due(a) - due(b) || Number(a.id) - Number(b.id);
 }
 
-/** Dishes the camera found that still count against the house, for the tab badge. @param {Week} data */
+/** @param {Week} data */
 export function overdueCount(data) {
   return data.cleanup_items.filter((item) => isOut(item) && state(item).overdue).length;
 }
 
-/** What the time-dependent text on Dishes says right now; a change means the page is stale. @param {Week} data */
+/** @param {Week} data */
 export function clockKey(data) {
   return data.cleanup_items.filter(isOut).map((item) => state(item).short).join("|");
 }
@@ -152,7 +150,7 @@ function since(item, data) {
   return at ? when(at, data.week.timezone).replace(/^Today /, "") : "";
 }
 
-/** A dish row: photo, what and where, and how long it has left. @param {ScreenContext} context @param {Week} data @param {Item} item */
+/** @param {ScreenContext} context @param {Week} data @param {Item} item */
 function dishRow(context, data, item) {
   const dish = dishOf(data, item.id);
   const now = state(item);
@@ -180,12 +178,11 @@ function dishRow(context, data, item) {
 /** @param {string} src */
 function thumbnail(src) {
   const url = new URL(src, location.origin);
-  // The media route serves one thumbnail size and rejects any other width (house.py media()).
   if (url.pathname.startsWith("/house/media/")) url.searchParams.set("w", "640");
   return url.href;
 }
 
-/** Dishes still waiting for a name. Clear ones lead; hard-to-see ones stay reachable once nothing clear is left. @param {ScreenContext} context @param {Week} data */
+/** @param {ScreenContext} context @param {Week} data */
 function namingRow(context, data) {
   const { state: app } = context;
   if (data.week.closed) return null;
@@ -207,7 +204,6 @@ function namingRow(context, data) {
     run: (event) => { event.preventDefault(); context.navigate("/name"); },
   });
   open.classList.add("naming-row");
-  // The count repeats the label's number; screen readers hear it once.
   open.querySelector(".row-value")?.setAttribute("aria-hidden", "true");
   return group("", open);
 }
@@ -246,7 +242,7 @@ export function nowPage(context) {
   );
 }
 
-/** One dish, pushed from the list: the proof, the send button, then the details and what you can do. @param {ScreenContext} context */
+/** @param {ScreenContext} context */
 export function dishPage(context) {
   const data = /** @type {Week} */ (context.state.data);
   const id = new URLSearchParams(location.search).get("id") || "";
@@ -339,13 +335,11 @@ export function dishPage(context) {
   const actions = [
     out ? wash : null,
     naming && !item.resident_name ? row({ label: "Name Who Used It", leading: "person", tile: "blue",
-      // A confident suggestion opens as a one-tap sheet; otherwise the full naming page.
       run: () => void openNamingSuggestion(naming, data, context, () => context.navigate(casePath("name", naming.id, item.id))) }) : null,
     item.handling_at ? watch("Watch Clip", item.handling_at) : null,
     ...item.sightings.map(({ at }, index) => watch(
       `${index ? "Still There" : "When the Camera Noticed It"} · ${when(at, zone).replace(/^Today /, "")}`,
       Date.parse(at) / 1000)),
-    // Weaker evidence stays one tap away behind the strongest picture.
     ...others.map((other) => row({ label: other.key.startsWith("evidence-") ? "See Cleanup Photo"
       : other.key.startsWith("sightings-") ? "See Sighting Photos" : "See Kitchen Photos", leading: "expand", tile: "gray",
       run: () => void other.load().then((file) => enlarge(other.label, file, status))

@@ -1,4 +1,3 @@
-// Run against mock.mjs on loopback. Uses the site, recorded player, API fixtures and real browser controls.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -21,7 +20,6 @@ const browser = await chromium.launch({
 });
 const checks = [];
 
-/** @param {object} state */
 async function control(state) {
   const response = await fetch(`${origin}/dev/control`, {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -126,7 +124,6 @@ try {
     await audit(page, `${size}-cleanup-receipt`, false);
     await receipt.getByRole("button", { name: "Close" }).click();
     const washed = page.getByRole("button", { name: "I Washed It", exact: true });
-    // A slow week read keeps the confirmation on screen; the write's own refresh must not eat it.
     let delayWeek = true;
     await page.route("**/house/api/week*", async (route) => {
       if (delayWeek) await new Promise((resolve) => setTimeout(resolve, 400));
@@ -141,7 +138,6 @@ try {
     await page.locator(".dish-status").getByText("Wash reported", { exact: true }).waitFor();
     assert.equal((await week()).cleanup_items[0].cleanup_status, "reported_washed");
 
-    // A confident suggestion opens as a one-tap sheet straight from the dish screen.
     await page.getByRole("button", { name: "Name Who Used It", exact: true }).click();
     const quickName = page.getByRole("dialog", { name: "Looks like Wren" });
     await quickName.getByRole("button", { name: "Confirm", exact: true }).waitFor();
@@ -229,7 +225,6 @@ try {
       const named = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
       const wren = await named.newPage();
       await signIn(wren, "wren");
-      // Me is the header button on phones.
       await wren.locator("a.navbar-me").click();
       const pan = wren.locator('article[data-dish-id="dish-101"]');
       await pan.getByRole("button", { name: "That wasn’t me" }).click();
@@ -240,7 +235,6 @@ try {
       assert.equal(dispute.dishes.find((dish) => dish.id === 102).dispute, null);
       assert.equal(dispute.standings.find((row) => row.name === "Nico").points,
         after.standings.find((row) => row.name === "Nico").points);
-      // The timeline sits behind its own row on a dish case.
       await pan.getByText("See the Case Timeline", { exact: true }).click();
       await pan.getByRole("link", { name: "Watch footage before: Possible use at the stove" }).click();
       await wren.getByRole("link", { name: "Back to this case" }).click();

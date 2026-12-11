@@ -37,7 +37,6 @@ class _NoActivityPhotos:
 
 
 class _NoMedia:
-    """Replays keep no evidence files."""
 
     activity = _NoActivityPhotos()
 
@@ -49,12 +48,10 @@ class _NoMedia:
 
 
 def frames(folder: Path, start: datetime, end: datetime, fps: float) -> Iterator[tuple[datetime, bytes]]:
-    """Full-resolution JPEG frames with capture times; a segment's mtime is when it finished."""
     found = sorted((datetime.fromtimestamp(p.stat().st_mtime, timezone.utc), p) for p in Path(folder).glob("*.ts"))
     for ended, path in found:
         if not start - timedelta(seconds=10) <= ended <= end + timedelta(seconds=10):
             continue
-        # A short first segment and a stalled camera both invalidate the frame-count clock.
         probed = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
                                  "-show_entries", "stream=duration", "-of", "csv=p=0", str(path)],
                                 check=True, capture_output=True, timeout=10)
@@ -74,11 +71,6 @@ def frames(folder: Path, start: datetime, end: datetime, fps: float) -> Iterator
 
 def replay(footage: Path, root: Path, areas: list[dict], start: datetime, end: datetime, *, fps: float = 2.0,
            detector: Path | None = None, dish_detector: Path | None = None, verify: bool = True, verify_threshold: float | None = None) -> list[dict]:
-    """Dish changes the current pipeline finds in the footage, using an isolated scratch database.
-
-    The second look runs as it does live, when its model is adopted; verify_threshold 0 scores
-    every change without dropping any, so thresholds can be compared on one replay.
-    """
     vision = LocalVision(root, detector, dish_detector)
     with tempfile.TemporaryDirectory() as scratch:
         config = Config(Path(scratch) / "live")
@@ -95,7 +87,6 @@ def replay(footage: Path, root: Path, areas: list[dict], start: datetime, end: d
                 from .verifier import DishVerifier, store_hook
                 inventory.verify = store_hook(DishVerifier(root), store, threshold=verify_threshold)
             else:
-                # Explicit diagnostic opt-out; production inventory always requires a verdict.
                 inventory.verify = lambda image, box: {'dish': True, 'score': None}
             aligned_at = None
             for at, jpeg in frames(footage, start, end, fps):
@@ -129,7 +120,6 @@ def score(predicted: list[dict], truth: dict, areas: list[dict], *, roles: tuple
     if roles:
         expected = [e for e in expected if role.get(e["area"]) in roles]
         found = [p for p in found if role.get(p["area"]) in roles]
-    # Within the tolerance, prefer pairings that agree on kind and area, then the closest in time.
     pairs = sorted((e["kind"] != p["kind"], e["area"] != p["area"], gap, n, m)
                    for n, e in enumerate(expected) for m, p in enumerate(found)
                    if e["change"] == p["change"] and _related(e["area"], p["area"], areas)
@@ -153,17 +143,11 @@ def score(predicted: list[dict], truth: dict, areas: list[dict], *, roles: tuple
 def evaluate(config: Config, store: Store, truth_path: Path, footage: Path | None, *, fps: float = 2.0, detector: Path | None = None,
              dish_detector: Path | None = None, reuse: Path | None = None, out: Path | None = None, verify: bool = True,
              verify_threshold: float | None = None) -> dict:
-    """Replay and score; with reuse, score a previous report's predictions again (after correcting the truth).
-
-    A replay takes about half the footage's length, so its predictions are written to out before
-    scoring; a later failure can then be rescored with reuse.
-    """
     truth = json.loads(Path(truth_path).read_text())
     start, end = parse_stamp(truth["from"]), parse_stamp(truth["to"])
     areas = monitoring_areas(store.settings())
     if reuse:
         previous = json.loads(Path(reuse).read_text())
-        # An earlier report may cover a longer window; score only what falls in this one.
         predicted = [c for c in previous["predicted"] if start <= parse_stamp(c["at"]) <= end]
         detector = previous["detector"]
     else:
@@ -178,17 +162,11 @@ def evaluate(config: Config, store: Store, truth_path: Path, footage: Path | Non
     return {"window": [truth["from"], truth["to"]], "detector": str(detector or "current"),
             "changes": score(predicted, truth, areas),
             "left_out": score(predicted, truth, areas, roles=left_out),
-            # What the running system itself saw, from its change log; None before that log existed.
             "deployed_left_out": None if deployed is None else score(deployed, truth, areas, roles=left_out),
             "predicted": predicted}
 
 
 def evaluate_frames(root: Path, store: Store, *, dish_detector: Path | None = None) -> dict:
-    """Score a detector candidate on reserved, fully human-corrected stills.
-
-    Runs offline with watching stopped, as the existing improvement command does.
-    Both models use the same area/full-frame adapter and second-look verifier.
-    """
     import hashlib
 
     from .dataset import Dataset, frame_scores

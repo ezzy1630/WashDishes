@@ -10,8 +10,6 @@ from wash_dishes.store import utcnow
                         datetime(2026, 11, 3, 8, 30, tzinfo=timezone.utc)],
                 ids=['before-local-midnight', 'after-local-midnight'])
 def pinned_midnight_clock(request, monkeypatch):
-    # Capture dates are independent of review time. Naming old footage must not
-    # change just because review crosses the kitchen's local midnight.
     monkeypatch.setenv('WASHDISHES_TIMEZONE', 'America/Los_Angeles')
     monkeypatch.setattr('wash_dishes.store.utcnow', lambda: request.param)
     return request.param
@@ -50,9 +48,7 @@ def test_tomorrows_outfit_needs_a_lasting_cue(store):
     sighting(store, alex, yesterday, outfit=RED_SHIRT, head=CURLY)
     sighting(store, sam, yesterday, outfit=BLUE_SHIRT, head=STRAIGHT)
     now = utcnow()
-    # Same red shirt a day later is weak evidence on its own.
     assert store.suggest_identity({"outfit": RED_SHIRT}, at=now)[0] is None
-    # A new outfit, but the same hair from above.
     resident, _, _, cues = store.suggest_identity({"outfit": GREEN_SHIRT, "head": unit(1, 0.12, 0, 0)}, at=now)
     assert resident == alex and "head" in cues
 
@@ -100,7 +96,6 @@ def test_confirming_a_person_also_updates_older_waiting_camera_suggestions(store
     assert updated["suggested_resident_id"] == alex
     assert updated["resident_id"] is None and updated["confidence"] == "candidate"
     assert not updated["overdue_verified"]
-    # Correcting the teaching example must remove a suggestion it no longer supports.
     store.action(first["id"], "dismiss")
     assert store.obligation(older["id"])["suggested_resident_id"] is None
 
@@ -165,7 +160,6 @@ def test_identical_whole_visit_clip_faces_cannot_bias_different_dishes(store):
     at = utcnow()
     item = sighting(store, alex, at, outfit=BLUE_SHIRT)
     store.add_evidence(item['id'], 'wholevisit', 'same.mp4', 'clip', 'Putting the dish down', at=at)
-    # Historical rows are retained, but never used as a query or teaching face.
     store.conn.execute("INSERT INTO person_samples(obligation_id,resident_id,created_at,embedding,evidence_id,cue) VALUES(?,?,?,?,?,'face')",
                        (item['id'], alex, at.isoformat(), '[1,0,0,0]', 'wholevisit'))
     store.conn.commit()
@@ -177,8 +171,6 @@ def test_identical_whole_visit_clip_faces_cannot_bias_different_dishes(store):
 
 def test_matching_pose_cannot_outweigh_different_clothing_colours(store):
     alex = store.add_resident('Alex')['id']
-    # Real descriptor layout: 512 deep features and 80 colour bins. Deep features are identical;
-    # the colour match is only .91, producing a deceptively high combined similarity of .96.
     deep = [.75] + [0.0] * 511
     first = unit(*(deep + [.66] + [0.0] * 79))
     different = unit(*(deep + [.66 * .91, .66 * math.sqrt(1 - .91 ** 2)] + [0.0] * 78))

@@ -73,8 +73,6 @@ def candidate(track: Track, start: float, end: float, deadline: int) -> dict | N
     late = [h for h in track.hits if due <= h[0] <= due + POST_DEADLINE]
     if len(early) < 3 or len(late) < 3:
         return None
-    # Recompute from only the sightings relevant to the claim. Later detector jitter
-    # must not change the id, kind or continuity for this evidence.
     kind = Counter(h[1] for h in early).most_common(1)[0][0]
     area = track.area["id"]
     signature = json.dumps([area, track.first, track.anchor], separators=(",", ":"))
@@ -254,7 +252,6 @@ class Recordings:
         }
 
     def probe(self, at: float) -> list[str]:
-        # Mtime is a lookup hint. Inspect the camera overlay for the actual time.
         return [s.name for s in self.at(at - 3, at + 3)]
 
 
@@ -273,8 +270,6 @@ def decorate(case: dict, history: dict, recordings: Recordings, end: float) -> d
 
 
 def write_queue(path: Path, payload: dict) -> None:
-    # Opening this connection never opens the production database. Stable keys and a
-    # transaction make repeat runs converge and preserve the last complete queue on error.
     if path.is_symlink() or path.exists() and not path.is_file():
         raise ValueError("Queue must be a regular file.")
     with closing(sqlite3.connect(path)) as connection, connection:
@@ -338,8 +333,6 @@ def apply_reviews(payload: dict, reviews: dict, recordings: Recordings, out: Pat
             source = recordings.by_name.get(witness["segment"])
             at = parse_at(witness["at"])
             offset = witness["offset"]
-            # The operator reads the actual camera clock. The manifest provides
-            # an independent coarse check, including for unexpectedly long segments.
             if source is None or not 0 <= offset <= SEGMENT_GAP or not -SEGMENT_GAP <= at - source.end <= 5:
                 raise ValueError(f"{case['id']} {panel} does not match the source segment timestamp.")
             if (path := recordings.file(source)) is None:

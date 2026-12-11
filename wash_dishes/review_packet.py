@@ -1,4 +1,3 @@
-"""Local validation answers, kept separate from the live ledger and training data."""
 from __future__ import annotations
 
 import hashlib
@@ -47,7 +46,6 @@ def validate_answer(packet: dict, answer: dict) -> dict:
 
 
 def create_review_app(root: Path) -> FastAPI:
-    """Serve only the selected site/media, with authenticated local answer writes."""
     site = root / "site"
     packet = json.loads((site / "packet.json").read_text())
     digest = packet_digest(packet)

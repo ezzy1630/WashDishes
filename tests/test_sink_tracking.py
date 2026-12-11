@@ -10,7 +10,6 @@ from wash_dishes.store import Store, parse_stamp, stamp, utcnow
 
 
 class TransferKitchen(Kitchen):
-    """Drive the inventory with the live detector's full-view and area inputs."""
 
     def frame(self, person=None, *, seconds=1, areas=AREAS, generation="camera-1"):
         self.at += timedelta(seconds=seconds)
@@ -113,7 +112,6 @@ def test_unnamed_baseline_survives_store_restart_zone_rename_and_carry_timeout(k
         assert case['last_seen_at'] == stamp(into_sink_at)
 
         league.start_week(restarted_store, now=parse_stamp(first['created_at']))
-        # A resident can still report after the separate scoring week closes.
         monkeypatch.setattr(house_cleanup, 'utcnow', lambda: into_sink_at + timedelta(days=9))
         resident = restarted_store.add_resident('A resident')
         receipt = house_cleanup.report(restarted_store, first['id'], resident['id'])
@@ -131,7 +129,7 @@ def test_visible_sink_dish_keeps_real_deadline_cleanup_photo_and_linked_rack_rec
     kitchen.store.set_settings({"deadline_minutes": 5})
     first = deposit(kitchen)
     move_into_sink(kitchen, hide=False)
-    kitchen.frame(seconds=310)  # settled recheck after the original deadline
+    kitchen.frame(seconds=310)
     [case] = house_cleanup.items(kitchen.store, kitchen.at)
     assert case['location'] == 'Sink' and 'visibility' not in case
     evidence = kitchen.store.evidence(case['evidence_id'])
@@ -162,7 +160,6 @@ def test_upgrade_retains_a_legacy_sink_location_without_creating_a_move_receipt(
     track.update(area_id='sink', role='sink', sink_seen=True, box=[.32, .58, .06, .08])
     store.save_scene([track])
     store.event('dish_moved', 'Plate moved from Counter to Sink', original['id'])
-    # Reopen the pre-change schema with the same legacy event and persisted scene.
     with store.lock, store.conn:
         store.conn.execute('ALTER TABLE obligations DROP COLUMN location_context')
         store.conn.execute('PRAGMA user_version=8')

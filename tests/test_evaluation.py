@@ -20,15 +20,14 @@ def change(at, area, direction, kind):
 
 
 def test_dishes_match_by_direction_place_and_time_and_kind_is_scored_apart():
-    predicted = [change("19:10:40", "sink", "added", "bowl"),      # overlapping area, wrong kind: still found
+    predicted = [change("19:10:40", "sink", "added", "bowl"),
                  change("19:10:20", "counter", "added", "cup"),
-                 change("19:30:10", "rack", "added", "bowl"),      # wrong direction
-                 change("19:45:00", "counter", "added", "plate")]  # nothing happened then
+                 change("19:30:10", "rack", "added", "bowl"),
+                 change("19:45:00", "counter", "added", "plate")]
     result = score(predicted, TRUTH, AREAS)
     assert (result["truth"], result["predicted"], result["matched"]) == (3, 4, 2)
     assert result["kind_accuracy"] == 0.5 and result["area_accuracy"] == 0.5
     assert [m["change"] for m in result["missed"]] == ["removed"]
-    # A long visit: whatever the pipeline stamps inside it is on time.
     visit = {**TRUTH, "changes": [{"start": "2026-10-09T19:05:00-07:00", **TRUTH["changes"][0]}]}
     assert score([change("19:06:00", "counter", "added", "plate")], visit, AREAS)["matched"] == 1
     assert score([change("19:06:00", "counter", "added", "plate")], TRUTH, AREAS)["matched"] == 0

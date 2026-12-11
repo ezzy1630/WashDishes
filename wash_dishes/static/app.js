@@ -1,5 +1,3 @@
-// Dish Watch dashboard entry: session, shell, routing and the shared refresh loop.
-// Plain ES modules served straight from the Jetson; there is no build step.
 import { fill, h, s, icon, api, state, subscribe, emit, needsYou, isOpen, dishText, incId, person, activeResidents, toast, field, form, closeSheet, sheetOpen, when } from "./js/core.js";
 import { openIncident, logDishes } from "./js/incident.js";
 import { kitchenPage } from "./js/pages/kitchen.js";
@@ -15,10 +13,6 @@ import { modelPage } from "./js/pages/model.js";
 import { setupPage } from "./js/pages/setup.js";
 
 
-// `tab` names the nav item a page lives under; Train sits inside Settings. `hidden` pages stay
-// reachable from the menu, search and old links but are not in the top bar: phones get Send, People
-// and Live, and the older photo and review pages confused more than they helped.
-// `standalone` pages load their own data and open without waiting for /api/dashboard.
 const PAGES = {
   proof: { label: "Send", mount: proofPage, standalone: true },
   people: { label: "People", mount: ledgerPage, standalone: true },
@@ -35,14 +29,10 @@ const PAGES = {
   model: { label: "Train the detector", mount: modelPage, tab: "setup" },
 };
 const DASHBOARD_MS = 8000, HISTORY_MS = 60000, QUIET_MS = 60000;
-// Send and People load their own small data. There the dashboard summary only feeds the top bar,
-// and the full history (over a megabyte) only other pages and search, so a phone left on Send
-// does not pull both every few seconds.
 const lean = () => Boolean(PAGES[state.route.page]?.standalone);
 const app = document.querySelector("#app");
 let page = null, timers = [], refreshing = null, refreshingFull = false, historyToken = 0;
 
-// ---- Brand mark: a plate seen from above with one dish-coloured dot waiting on it.
 function brandMark(size = 22) {
   return s("svg", { viewBox: "0 0 24 24", width: size, height: size, fill: "none", "aria-hidden": "true", class: "brand-mark" },
     s("circle", { cx: 12, cy: 12, r: 10, stroke: "currentColor", "stroke-width": 1.6 }),
@@ -50,7 +40,6 @@ function brandMark(size = 22) {
     s("circle", { cx: 12, cy: 12, r: 2.1, fill: "var(--out)" }));
 }
 
-// ---- Session
 async function boot() {
   app.setAttribute("aria-busy", "true");
   try {
@@ -89,14 +78,11 @@ function showLogin(message = "") {
 
 async function enter() {
   buildShell();
-  // Send and People open at once and the summary follows their own data; other pages open when
-  // the summary arrives (route asks for it). History is never waited for.
   route();
   startLoops();
   if (lean()) setTimeout(refresh, 1200);
 }
 
-// ---- Shell
 const shell = {};
 function buildShell() {
   shell.nav = h("nav", { class: "nav", "aria-label": "Pages" }, Object.entries(PAGES).filter(([, p]) => !p.tab && !p.hidden).map(([key, p]) =>
@@ -140,7 +126,6 @@ function renderHeader() {
   renderStatus();
 }
 
-// One plain status in the top bar: is the kitchen being watched right now?
 function renderStatus() {
   if (!shell.status || !state.data) return;
   const cam = state.data.camera || {}, set = state.data.settings || {}, lv = state.live?.live;
@@ -159,7 +144,6 @@ function renderStatus() {
   fill(shell.status, h("i"), text);
 }
 
-// ---- Data
 async function refresh(full = false) {
   if (refreshing) return full && !refreshingFull ? refreshing.then(() => refresh(true)) : refreshing;
   const statusOnly = !full && lean();
@@ -216,7 +200,6 @@ subscribe(kind => {
   else if (kind === "unauthorized" && state.session?.authenticated) { state.session.authenticated = false; showLogin("Your session ended. Sign in again to continue."); }
 });
 
-// ---- Routing: #/page/sub?query
 function parseHash() {
   const [path, query = ""] = location.hash.replace(/^#\/?/, "").split("?");
   const [name, sub] = path.split("/");
@@ -255,7 +238,6 @@ function route() {
 }
 addEventListener("hashchange", route);
 
-// ---- Command palette (⌘K): pages, actions, people and incidents in one list.
 const palette = document.querySelector("#palette");
 let paletteItems = [], paletteIndex = 0;
 function commands(q) {
@@ -306,11 +288,10 @@ document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); if (palette.open) palette.close(); else if (!sheetOpen()) openPalette(); }
 });
 
-// ---- An open tab keeps old code after a deploy; reload once the server serves a different build.
 const build = document.querySelector('script[src*="app.js"]')?.src.match(/v=([\w-]+)/)?.[1];
 setInterval(async () => {
   if (document.hidden || sheetOpen() || palette.open || !build) return;
-  try { const served = (await (await fetch("/", { cache: "no-store" })).text()).match(/app\.js\?v=([\w-]+)/)?.[1]; if (served && served !== build) location.reload(); } catch { /* offline; try later */ }
+  try { const served = (await (await fetch("/", { cache: "no-store" })).text()).match(/app\.js\?v=([\w-]+)/)?.[1]; if (served && served !== build) location.reload(); } catch {  }
 }, 60000);
 
 boot();

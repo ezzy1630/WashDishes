@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Exercise prepared local models with all Python network connections forbidden."""
 import argparse
 import json
 import socket

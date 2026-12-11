@@ -19,9 +19,6 @@ export class HouseError extends Error {
 }
 /** @param {string} path @param {RequestOptions} [options] @returns {Promise<unknown>} */
 async function request(path, options = {}) {
-  // A cold sign-in check or a busy moment on the kitchen computer usually clears
-  // in a second or two; reads ride that out instead of showing a false outage.
-  // Writes never repeat here: the caller decides whether one is safe to resend.
   const started = Date.now();
   for (let attempt = 0; ; attempt++) {
     try {
@@ -194,7 +191,6 @@ export async function investigateDish(at, box, signal, searching) {
   return result;
 }
 
-/** Teaching responses are isolated from the league payload. */
 export const getLearning = () => parsed(request("/learning"), learningFeed);
 /** @param {number} id @param {string} answer @param {{box: import('./learning-contracts.js').LearningBox, kind:string}|null} value @param {string} [visit_id] */
 export const answerLearning = (id, answer, value, visit_id) =>

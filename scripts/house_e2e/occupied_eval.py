@@ -34,7 +34,6 @@ def tsv(path: str):
 
 
 def sample(config: dict) -> dict:
-    """Draw one covered occupied interval per date/position stratum using only activity logs."""
     positions: dict[str, str] = {}
     days: dict[str, str] = {}
     picked = []
@@ -75,7 +74,6 @@ def sample(config: dict) -> dict:
 
 
 def sheets(cohort: dict, output: Path, *, fps: float) -> None:
-    """Expose every reviewed sample and uncovered interval so coverage can be audited."""
     if not 1 <= fps <= 10:
         raise ValueError("Dense sheets require 1–10 frames per second")
     output.mkdir(parents=True, exist_ok=False)
@@ -115,7 +113,6 @@ def sheets(cohort: dict, output: Path, *, fps: float) -> None:
 
 
 def score(cohort: dict, truth: dict, predictions: dict, review: dict) -> dict:
-    """Compare exact-object links audited against footage; nearby detections alone do not match."""
     windows = {window["id"]: window for window in cohort["windows"]}
     if set(truth["coverage"]) != set(windows) or any(not basis.strip() for basis in truth["coverage"].values()):
         raise ValueError("Require a review receipt for every sampled window, including zero-event windows")

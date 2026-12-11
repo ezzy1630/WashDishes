@@ -11,9 +11,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wash_dishes.config import Config  # noqa: E402
-from wash_dishes.identity_fit import evaluate, observations, refit  # noqa: E402
-from wash_dishes.store import IDENTITY_WEIGHTS_FILE, Store  # noqa: E402
+from wash_dishes.config import Config
+from wash_dishes.identity_fit import evaluate, observations, refit
+from wash_dishes.store import IDENTITY_WEIGHTS_FILE, Store
 
 
 def backup(source: Path, target: Path) -> None:
@@ -27,7 +27,6 @@ def replay(snapshot: Path, output: Path) -> dict:
     root = output / 'replay'
     Config(root).prepare()
     backup(snapshot / 'history.db', root / 'history.db')
-    # Score the installed model separately; a cold-start replay cannot inherit future labels in its weights.
     weights = snapshot / IDENTITY_WEIGHTS_FILE
     if weights.exists():
         (root / IDENTITY_WEIGHTS_FILE).write_bytes(weights.read_bytes())

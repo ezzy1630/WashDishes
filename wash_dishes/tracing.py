@@ -1,8 +1,3 @@
-"""Bounded CPU-only searches of retained video for activity near a current dish.
-
-A regional scene change is a review candidate, never an object match or an owner.
-Search snapshots are temporary; keeping a candidate copies it into incident evidence.
-"""
 from __future__ import annotations
 
 import json
@@ -111,7 +106,6 @@ class TraceSearch:
         self.thread.start()
 
     def enqueue_missing(self, sequences) -> dict | None:
-        """At most one bounded look-back; never turn scene changes into ownership."""
         from .config import monitoring_areas
         with self.lock:
             jobs = self.recent(limit=None)
@@ -190,8 +184,6 @@ class TraceSearch:
                                'from': stamp(datetime.fromtimestamp(segments[0][1] - 10, timezone.utc)) if segments else None,
                                'to': stamp(datetime.fromtimestamp(segments[-1][1], timezone.utc)) if segments else None,
                                'timestamp_estimated': True, 'continuous': False}
-            # A 24h request may contain only 6h of retained video. Base sampling
-            # on the available span so it does not unnecessarily widen clips.
             sample_limit = 48 if job.get('automatic') else MAX_SAMPLES
             interval = max(30, (segments[-1][1] - segments[0][1]) / sample_limit) if segments else 30
             selected, previous_at = [], -math.inf
@@ -199,16 +191,15 @@ class TraceSearch:
                 if at - previous_at >= interval:
                     selected.append((path, at))
                     previous_at = at
-            # Keep only a small set of distinct visits and their source frames in memory.
             best, previous = [], None
             for index, (path, ended) in enumerate(selected):
                 if self.stopped.is_set():
-                    return  # Persisted running job resumes on next service start.
+                    return
                 jpeg = self._frame(path)
                 if not jpeg:
                     job['coverage']['unreadable'] += 1
                     continue
-                at = ended - 10  # Segment completion time; camera overlay is the original time reference.
+                at = ended - 10
                 sig = region_signature(jpeg, job['area']['box'])
                 job['coverage']['sampled'] += 1
                 if previous is not None:
@@ -259,9 +250,6 @@ class TraceSearch:
             raise ValueError("Unknown activity candidate.")
         row = job['candidates'][index]
         target = self._path(job_id) / f'{index}.mp4'
-        # Clip work must not hold the media lock while FFmpeg runs: inference
-        # saves snapshots through that same lock. Short-lived hardlinks survive
-        # buffer rotation without copying or pinning the whole search window.
         with self.lock, self.clip_lock:
             job['accessed_at'] = stamp()
             self._write(job)
@@ -305,7 +293,7 @@ class TraceSearch:
                 return job
             if job['obligation_id'] is None:
                 raise ValueError("Select a tracked dish with a record before attaching historical evidence.")
-            clip = self.clip(job_id, index)  # Do not claim success if source footage has expired.
+            clip = self.clip(job_id, index)
             obligation = job['obligation_id']
             for side, at in (('before', row['from']), ('after', row['to'])):
                 self.media.save_snapshot(obligation, self.picture(job_id, index, side).read_bytes(),
@@ -328,7 +316,7 @@ class TraceSearch:
                 if job['status'] in ('queued', 'running'):
                     continue
                 if job.get('accessed_at') and parse_stamp(job['accessed_at']) > utcnow() - timedelta(minutes=1):
-                    continue  # Let FileResponse open a clip before cache reclamation.
+                    continue
                 if len(jobs) <= 8 and used <= CACHE_BYTES and parse_stamp(job['created_at']) > utcnow() - timedelta(days=7):
                     continue
                 folder = self._path(job['id'])
@@ -339,7 +327,6 @@ class TraceSearch:
 
 
 def recorded_detections(path: Path):
-    """Read-only journal access for historical searches, including when analysis is stopped."""
     import sqlite3
     from contextlib import closing
 
@@ -354,7 +341,6 @@ def recorded_frames(connection, start: float, end: float):
 
 
 def retained_segments(buffer: Path):
-    """Conservative bounds for closed recorder segments, with write gaps left open."""
     entries = []
     for path in buffer.glob('*.ts'):
         try:
@@ -383,7 +369,6 @@ def recording_gaps(segments, start: float, end: float, *, tolerance: float = 2.0
 
 
 def recorded_photos(segments, times, *, deadline: float) -> dict:
-    """Group requested pictures by segment and keep their estimated source clocks."""
     from bisect import bisect_left
 
     from .putdown import decoded_photos
@@ -407,7 +392,6 @@ def recorded_photos(segments, times, *, deadline: float) -> dict:
 
 
 class ObjectAppearance:
-    """Compare a drawn box at several scales anywhere in the same camera view."""
 
     def __init__(self, jpeg: bytes, box: list[float]):
         import cv2
@@ -423,7 +407,6 @@ class ObjectAppearance:
                 tw, th = round(self.patch.shape[1] * scale), round(self.patch.shape[0] * scale)
                 if 6 <= tw < w and 6 <= th < h:
                     self.templates.append(cv2.resize(self.patch, (tw, th)))
-        # Textureless or undersized selections offer no reliable re-identification.
         self.usable = bool(self.templates)
 
     @staticmethod
@@ -437,7 +420,6 @@ class ObjectAppearance:
         h, w = image.shape
         if w > 960:
             image = cv2.resize(image, (960, round(h * 960 / w)), interpolation=cv2.INTER_AREA)
-        # Remove broad exposure changes while preserving rims, handles and texture.
         return image.astype(np.float32) - cv2.GaussianBlur(image, (0, 0), 2).astype(np.float32)
 
     def candidates(self, jpeg: bytes) -> list[dict]:
@@ -469,7 +451,6 @@ class ObjectAppearance:
 
 
 def follow_object(before: bytes, after: bytes, box: list[float]) -> list[float] | None:
-    """Short motion link. Require an agreeing group of features tracked both ways."""
     import cv2
     import numpy as np
 
@@ -510,7 +491,6 @@ def follow_object(before: bytes, after: bytes, box: list[float]) -> list[float] 
 
 
 def alternate_times(connection, box: list[float], start: float, end: float, *, require_journal_gap: bool = False):
-    """Schedule clear Before, contact, and After views from an earlier journal window."""
     from .proof_checks import _body, _coverage
     from .putdown import JOURNAL_SAMPLE_GAP, _matches, _reach
 
@@ -518,7 +498,6 @@ def alternate_times(connection, box: list[float], start: float, end: float, *, r
     previous_at = None
     for frame in recorded_frames(connection, start - 120, end + 8):
         at, detections = frame['at'], frame['detections']
-        # Cap dense decoding at 30 seconds per episode.
         gap = ((previous_at, at) if require_journal_gap and clear and previous_at == clear[-1]
                and JOURNAL_SAMPLE_GAP < at - previous_at <= 30 else None)
         previous_at = at
@@ -538,13 +517,11 @@ def alternate_times(connection, box: list[float], start: float, end: float, *, r
                 continue
             if before is not None and (not episodes or at - episodes[-1][0] > 25):
                 episodes.append((at, before, touches, gap))
-    # Spread the bounded decoding over the window so a busy sink cannot use the entire budget.
     from .story_use import scan_order
 
     for i in scan_order(len(episodes))[:5]:
         left_at, before_at, touches, gap = episodes[i]
         putting_times = touches[-4:] or ([] if gap else [left_at - 1])
-        # Try the nearest clear view and older clear views from the same interval.
         before_times = [before_at]
         for age in (12, 30, 60):
             earlier = next((t for t in reversed(clear) if left_at - 120 <= t <= before_at - age), None)
@@ -554,12 +531,10 @@ def alternate_times(connection, box: list[float], start: float, end: float, *, r
 
 
 def _arrival_during_journal_gap(segments, gap, box, left, *, deadline):
-    """Find stable before views and a contact window missed by the journal."""
     from .proof_checks import Thresholds, _crop, _image, crop_change
     from .putdown import decoded_photos
 
     start, end = gap
-    # A journal blind spot is recoverable only when the intervening video exists.
     if recording_gaps(segments, start, end):
         return [], []
     reference = _crop(_image(left['jpeg']), box)
@@ -573,9 +548,6 @@ def _arrival_during_journal_gap(segments, gap, box, left, *, deadline):
         frames.extend(decoded_photos(segment, fps=4, t0=start, t1=end, deadline=deadline))
     if not frames or frames[-1][0] < end - 1:
         return [], []
-    # Walk back from the settled dish, never from the first detection alone.
-    # Stop at a different look or an undecodable stretch. The exact-frame
-    # ProofChecker still judges the actor, Before, and later dish identity.
     settled = left['at']
     changed = False
     for at, jpeg in reversed(frames):
@@ -590,8 +562,6 @@ def _arrival_during_journal_gap(segments, gap, box, left, *, deadline):
     if not changed or left['at'] - settled < .5:
         return [], []
     contact = [{'at': at, 'jpeg': jpeg} for at, jpeg in frames if settled - 2 <= at <= settled + .5]
-    # Journal timestamps can land on a moving person. Offer a few other steady
-    # views from before the release so the checker can test them for occlusion.
     before = []
     earlier = [(at, jpeg) for at, jpeg in frames if at <= settled - 5]
     for (prev_at, prev), (at, jpeg) in zip(reversed(earlier[:-1]), reversed(earlier[1:])):
@@ -608,7 +578,6 @@ def _arrival_during_journal_gap(segments, gap, box, left, *, deadline):
 
 def alternate_arrival(connection, segments, box: list[float], start: float, end: float, *, deadline: float,
                       require_journal_gap: bool = False):
-    """Decode independent proposals, to be judged by the existing exact-frame checker."""
     from .proof_checks import Thresholds, _crop, _image, crop_change
 
     minimum_change = Thresholds().before_change

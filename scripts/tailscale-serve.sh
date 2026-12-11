@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Run on the Jetson after it is enrolled in your tailnet and live mode is running.
 if ! command -v tailscale >/dev/null 2>&1; then
   printf '%s\n' 'Install Tailscale using its official Linux instructions, then sign in.' >&2
   exit 1

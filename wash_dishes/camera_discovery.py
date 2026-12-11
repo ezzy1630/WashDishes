@@ -1,4 +1,3 @@
-"""Find an already enrolled ONVIF camera when its LAN address changes."""
 from __future__ import annotations
 
 import ipaddress

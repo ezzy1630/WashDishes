@@ -1,16 +1,3 @@
-"""Before/after crops of everything that changed in the monitored areas, for hand-labeling evaluation truth.
-
-Activity and change are plain frame differencing, not the dish detector, so the truth does not
-inherit the detector's blind spots. With --people, someone the person detector sees in an area also
-counts as activity, so a person standing still doesn't end a visit and before/after frames are
-empty views. Activity anywhere in the areas groups seconds into visits; each
-visit's before and after frames are compared, and every solid patch of change becomes one row,
-assigned to an area with the same priority the inventory uses. Run on the device holding the footage:
-
-    python scripts/truth_sheets.py FOOTAGE_DIR AREAS_JSON OUT_DIR --from ISO --to ISO [--offset DX DY] [--people DATA_ROOT]
-
-Only keyframes are decoded (about one every two seconds), which is plenty to find visits.
-"""
 from __future__ import annotations
 
 import argparse
@@ -26,10 +13,10 @@ from wash_dishes.inventory import area_for, in_area
 from wash_dishes.video_frames import passthrough_option
 
 WIDTH, HEIGHT = 768, 432
-ACTIVE_LEVEL = 25       # grey levels a pixel must move to count
-ACTIVE_FRACTION = 0.01  # of the monitored pixels, to call a moment active
-MERGE_GAP = 10          # seconds of quiet that still belong to the same visit
-MIN_PATCH = 80          # pixels (at 768 wide) for a patch of change worth a look
+ACTIVE_LEVEL = 25
+ACTIVE_FRACTION = 0.01
+MERGE_GAP = 10
+MIN_PATCH = 80
 
 
 def keyframes(folder: Path, start: datetime, end: datetime):
@@ -72,7 +59,6 @@ def main() -> None:
         monitored[max(0, int(y * HEIGHT)):int((y + h) * HEIGHT), max(0, int(x * WIDTH)):int((x + w) * WIDTH)] = True
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    # Kept as JPEG: hours of raw frames would not fit in memory.
     frames: list[tuple[datetime, bytes]] = []
     active: list[datetime] = []
     previous = None

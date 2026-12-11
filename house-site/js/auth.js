@@ -1,7 +1,6 @@
 import { createClient } from "../vendor/supabase-js-2.118.0.js";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "../config.js";
 
-// The deploy excludes /dev. A query string alone can never turn auth off.
 const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(
   location.hostname,
 );
@@ -33,8 +32,6 @@ const client =
       })
     : null;
 
-// Matches the server's NFKD -> ASCII slug base; already-returned join slugs
-// (including collision suffixes) pass through unchanged.
 /** @param {string} name */
 export function loginSlug(name) {
   return (

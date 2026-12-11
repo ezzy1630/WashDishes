@@ -1,4 +1,3 @@
-// History: every dish that was left out, grouped by day, with whose it was and how it ended.
 import { fill, h, icon, state, now, person, avatar, dishText, clock, duration, isOpen, isLate, decision, empty, placeholder, startOfDay, quantile, segmented } from "../core.js";
 import { openIncident, outcomePill, thumb, logDishes } from "../incident.js";
 import { allIncidents, sat } from "../metrics.js";
@@ -34,7 +33,6 @@ export function incidentsPage(main, route) {
     resolved: o => o.status === "resolved", dismissed: o => o.status === "dismissed", cleared: o => o.status === "cleared",
   };
 
-  // One sentence about the last 30 days instead of a row of number tiles.
   let ledeSig = "";
   function renderLede() {
     if (!state.history) { lede.textContent = "Loading…"; return; }
@@ -64,7 +62,6 @@ export function incidentsPage(main, route) {
       if (text && ![dishText(o), o.location, o.note, o.reason, String(o.id), person(o.resident_id)?.name].join(" ").toLowerCase().includes(text)) return false;
       return match[filter](o);
     });
-    // The dashboard refreshes every 8 s; rebuilding unchanged rows would refetch every thumbnail.
     const sig = JSON.stringify([filter, who, day, text, rows.slice(0, LIMIT).map(o => [o.id, o.status, o.resident_id, o.confidence, o.resolved_at, o.overdue_verified, (o.evidence || []).length]), Math.floor(now() / 60000)]);
     if (sig === lastSig) return;
     lastSig = sig;

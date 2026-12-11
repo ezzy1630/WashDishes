@@ -1,4 +1,3 @@
-"""A finished photo is a presentation of observations, never an automatic accusation."""
 from __future__ import annotations
 
 from .store import parse_stamp

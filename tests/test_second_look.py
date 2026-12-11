@@ -16,11 +16,10 @@ from wash_dishes.verifier import (
 )
 
 pytest.importorskip("cv2")
-from test_inventory import Kitchen  # noqa: E402
+from test_inventory import Kitchen
 
 
 def separable(n, rng, *, overlap=0.0):
-    """Dishes point one way in feature space and mistakes another, with some noise."""
     direction = rng.normal(size=16)
     y = rng.integers(0, 2, n).astype(float)
     X = rng.normal(size=(n, 16)) + np.outer(np.where(y == 1, 1.0, -1.0) * (1 - overlap), direction)
@@ -50,7 +49,6 @@ def test_a_box_the_second_look_rejects_opens_nothing_and_is_not_new_again(store,
     kitchen.wait(40)
     assert kitchen.items() == [] and len(looked) == 1
     assert not any(c["change"] == "added" for c in kitchen.inventory.changes)
-    # Someone works at the same counter again: the bottle is still known, not a new dish.
     kitchen.visit("counter", change=kitchen.put("plate", "plate", "counter", dx=0.15))
     kitchen.wait(40)
     assert len(looked) == 2
@@ -129,5 +127,4 @@ def test_the_kitchen_probe_only_narrows_what_the_general_probe_accepts(tmp_path)
     assert verifier.score(dish)[1] and verifier.score(bottle)[1] and verifier.proof(dish) is None
     save(KITCHEN_PROBE_NAME, [0.0, 1.0], 0.5, proof=0.95)
     assert verifier.score(dish)[1] and not verifier.score(bottle)[1]
-    # 0.88 clears the kitchen probe's counter bar but not its bar for a picture.
     assert not verifier.proof(dish) and verifier.proof(dish * 2)

@@ -66,7 +66,7 @@ def test_departure_review_searches_original_absence_window_and_stops_at_later_vi
 
     def sample(segment, box, *, deadline):
         begin, end, _ = segment
-        assert begin < 25  # A later visitor is inside the confirmation grace period.
+        assert begin < 25
         return [Sample(at, np.full((4, 4), float(at >= 14))) for at in range(begin, end, 2)]
 
     source = [(10*i, 10*i+10, tmp_path/f'1-{i}.ts') for i in range(65)]

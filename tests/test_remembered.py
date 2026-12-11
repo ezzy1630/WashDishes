@@ -32,7 +32,6 @@ def test_correction_remembers_immediately_persists_and_undo_removes(store, verdi
     assert memory['by'] == 'resident:1' and memory['created_at'] and memory['area_id'] == 'table'
     assert store.remembered_match(VECTOR, AREA)['id'] == memory['id']
     assert store.labeled_dish_samples()[0]['label'] == label
-    # Idempotent repeated answer doesn't grow memory.
     getattr(store, 'mark_' + verdict)([item['id']], 'resident:1')
     assert len(store.remembered_objects()) == 1
     store.undo_dish_correction(item['id'], 'operator')

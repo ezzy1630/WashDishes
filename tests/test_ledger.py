@@ -25,7 +25,7 @@ def test_only_named_proofs_count_and_washing_later_does_not_undo_them(store, med
     sam, kai = store.add_resident("Sam")["id"], store.add_resident("Kai")["id"]
     washed, kept = proof(store, media, proofs, sam), proof(store, media, proofs, sam)
     disputed, rejected = proof(store, media, proofs, sam), proof(store, media, proofs, sam)
-    proof(store, media, proofs)  # nobody named: a guess is not a record
+    proof(store, media, proofs)
     store.action(washed, "resolve")
     store.action(disputed, "dispute", note="Not mine")
     proofs.reject(rejected)
@@ -45,7 +45,7 @@ def test_named_pictures_outlive_the_dish_but_not_the_kept_photos(store, media):
     assert ledger.picture(store, oid).startswith(b"\xff\xd8")
     [entry] = ledger.person(store, sam)["items"]
     assert entry["image_url"] and entry["dish"] == "cup"
-    shutil.rmtree(proofs.dir / str(oid))  # a week on, proofs.cleanup removes the photos
+    shutil.rmtree(proofs.dir / str(oid))
     [entry] = ledger.person(store, sam)["items"]
     assert entry["image_url"] is None and entry["put_down_at"]
     with pytest.raises(LookupError):
@@ -109,7 +109,6 @@ def test_the_picture_takes_long_names_and_missing_person_or_late_boxes():
 def test_captions_say_what_happened_in_plain_words():
     assert collage._later(2 * 3600 + 59 * 60) == "2 hours later" and collage._later(3600) == "1 hour later"
     assert collage.place("Dining table (visible portion)") == "Dining table" and collage.place(None) == "Kitchen"
-    # One dish is named only when the second look agrees; "bowl" on a picture of a pan is worse than "dish".
     one = [{"kind": "bowl", "quantity": 1}]
     assert collage.dish_name(one, "bowl") == "bowl" and collage.dish_name(one, "frying pan") == "dish"
     assert collage.dish_name([{"kind": "cup", "quantity": 1}], "drinking glass") == "cup"
@@ -123,5 +122,4 @@ def test_panels_leave_out_the_camera_clock_and_logo_when_the_dish_and_person_sti
     beside_logo, person = [.20, .82, .05, .06], [.25, .45, .1, .45]
     for crop in (collage._crop([beside_logo], None, aspect), collage._crop([beside_logo], person, aspect)):
         assert not marked(crop) and crop[0] <= .20 and crop[2] >= .25 and crop[1] <= .82 and crop[3] >= .88
-    # Under the logo itself, the dish wins.
     assert marked(collage._crop([[.02, .90, .05, .05]], None, aspect))

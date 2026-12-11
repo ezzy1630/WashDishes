@@ -4,7 +4,7 @@ import { button, h, imageURL } from "./ui.js";
 /** @typedef {Awaited<ReturnType<typeof getFootageChunk>>} Chunk */
 /** @typedef {NonNullable<Awaited<ReturnType<typeof import('./api.js').getFootage>>['moments'][number]['track']>} Track */
 /** @typedef {{chunk:Chunk,video:HTMLVideoElement,ready:Promise<void>,buffered:Promise<void>,expires:number,check:Promise<void>|null,controller:AbortController,release:()=>void}} Slot */
-/** Filled transport glyphs on a 24-point grid, drawn like SF Symbols. @typedef {'play'|'pause'|'previous'|'next'|'back'|'forward'} Glyph */
+/** @typedef {'play'|'pause'|'previous'|'next'|'back'|'forward'} Glyph */
 /** @param {Glyph} name */
 function glyph(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -23,7 +23,6 @@ function glyph(name) {
   else if (name === "previous") add("path", { ...filled, d: "M5 6.2c0-.6.5-1.2 1.2-1.2s1.1.6 1.1 1.2v11.6c0 .6-.5 1.2-1.1 1.2S5 18.4 5 17.8zm14 .1v11.4c0 .8-.9 1.3-1.6.9l-8.6-5.7a1.1 1.1 0 0 1 0-1.8l8.6-5.7c.7-.4 1.6.1 1.6.9" });
   else if (name === "next") add("path", { ...filled, d: "M19 6.2c0-.6-.5-1.2-1.2-1.2s-1.1.6-1.1 1.2v11.6c0 .6.5 1.2 1.1 1.2s1.2-.6 1.2-1.2zM5 6.3v11.4c0 .8.9 1.3 1.6.9l8.6-5.7c.6-.4.6-1.4 0-1.8L6.6 5.4C5.9 5 5 5.5 5 6.3" });
   else {
-    // gobackward.10 / goforward.10: an open ring with its arrowhead at the top.
     const back = name === "back";
     add("path", { fill: "none", stroke: "currentColor", "stroke-width": "1.7", "stroke-linecap": "round", "stroke-linejoin": "round",
       d: back ? "M12 4.2a8.6 8.6 0 1 1-8.6 8.6M14.4 1.9 12 4.2l2.4 2.4" : "M12 4.2a8.6 8.6 0 1 0 8.6 8.6M9.6 1.9 12 4.2 9.6 6.6" });
@@ -136,7 +135,6 @@ export function recordedPlayer(callbacks) {
     h("div", { class: "camera-toolbar", role: "toolbar", "aria-label": "Playback" },
       previousClip, back, play, forward, nextClip),
     retry));
-  /** Paints the played part of the scrubber; range inputs have no fill of their own. */
   function progress() {
     const max = Number(seek.max), value = Number(seek.value);
     seek.style.setProperty("--progress", `${max > 0 ? Math.min(100, value / max * 100) : 0}%`);
@@ -157,7 +155,7 @@ export function recordedPlayer(callbacks) {
     elapsed.textContent = short(v.currentTime);
     remaining.textContent = `−${short(Math.max(0, duration - v.currentTime))}`;
   }
-  /** Jump within the clip, stepping into the neighbouring clip when it runs past an edge. @param {number} delta */
+  /** @param {number} delta */
   function skip(delta) {
     if (!active) return;
     const video = active.video;
@@ -195,8 +193,6 @@ export function recordedPlayer(callbacks) {
   }
   /** @param {Slot} slot */
   async function validate(slot) {
-    // HEAD is deliberately no-store: even a fully buffered recording must not
-    // bypass the server's account/retention checks on a new selection.
     const response = await fetch(slot.chunk.url, { method: "HEAD", cache: "no-store",
       credentials: "omit", referrerPolicy: "no-referrer", signal: slot.controller.signal });
     if (!response.ok) throw new Error(response.status === 410
@@ -236,8 +232,6 @@ export function recordedPlayer(callbacks) {
       cancelBuffer = () => { clearTimeout(timeout); reject(new Error("Recording selection changed.")); };
     });
     void buffered.catch(() => {});
-    // A cancelled preload can finish after navigation; it must not create an
-    // unhandled rejection or replace the currently selected recording.
     void ready.catch(() => {});
     const slot = { chunk, video, ready, buffered, expires: chunk.expires, check: null, controller, release: () => {
       if (released) return;
@@ -314,8 +308,6 @@ export function recordedPlayer(callbacks) {
     const nearEnd = slot.video.duration - slot.video.currentTime < 4;
     if (nearEnd && !ahead && slot.chunk.next !== null) prepareNext(slot);
     if (nearEnd && ahead) {
-      // Exact time jumps can land just before a boundary. Buffer before motion
-      // starts rather than playing a fraction of a second and then freezing.
       callbacks.status("Loading the next clip…");
       const next = await ahead.promise;
       if (!next.check) next.check = validate(next);
@@ -385,8 +377,6 @@ export function recordedPlayer(callbacks) {
     const selected = ++generation;
     selecting?.abort(); selecting = new AbortController(); play.disabled = true;
     try {
-      // Revalidate without discarding a useful preload on an ordinary pause.
-      // Expired URLs reload through load(); buffered bytes alone cannot resume.
       const fresh = await getFootageChunk(at, selecting.signal);
       if (!alive || selected !== generation || active !== slot) return;
       if (key(fresh) !== key(slot.chunk) || slot.expires <= now() + 20) {

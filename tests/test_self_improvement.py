@@ -22,7 +22,6 @@ def camera_record(store, minutes_ago=20, box=BOX):
                                    at=utcnow() - timedelta(minutes=minutes_ago), box=box)
 
 
-# 1. Scoreboard
 
 def test_scoreboard_counts_false_alarms_checked_guesses_and_disputes_that_changed_the_outcome(store):
     alex, sam = store.add_resident("Alex")["id"], store.add_resident("Sam")["id"]
@@ -39,7 +38,6 @@ def test_scoreboard_counts_false_alarms_checked_guesses_and_disputes_that_change
     assert (week["disputes"], week["disputes_overturned"]) == (1, 1)
 
 
-# 2. Personal links
 
 def test_a_personal_link_shows_and_disputes_only_that_persons_records(authenticated):
     store = authenticated.app.state.store
@@ -53,7 +51,7 @@ def test_a_personal_link_shows_and_disputes_only_that_persons_records(authentica
     token = authenticated.post(f"/api/residents/{alex}/link").json()["token"]
     assert "link_hash" not in authenticated.get("/api/dashboard").json()["residents"][0]
 
-    visitor = authenticated.__class__(authenticated.app)  # no session cookie
+    visitor = authenticated.__class__(authenticated.app)
     assert visitor.get("/api/me").status_code == 401
     assert visitor.get("/api/me", headers={"X-Personal-Token": old}).status_code == 401
     me = {"X-Personal-Token": token}
@@ -85,7 +83,6 @@ def test_housemates_get_their_own_alerts_and_the_household_gets_late_ones(store,
     assert sent[2][2].startswith("Your 1 bowl was still out")
 
 
-# 3. Review answers become training data
 
 def test_review_answers_queue_corrected_frames_for_training_first(authenticated):
     store, dataset = authenticated.app.state.store, authenticated.app.state.runtime.dataset
@@ -99,13 +96,12 @@ def test_review_answers_queue_corrected_frames_for_training_first(authenticated)
     authenticated.post(f"/api/obligations/{real['id']}/action", json={"action": "confirm", "resident_id": alex})
     authenticated.post(f"/api/obligations/{real['id']}/action", json={"action": "reassign", "resident_id": alex})
     reviewed = {i["review"]["obligation_id"]: i for i in dataset._labels() if i.get("review")}
-    assert set(reviewed) == {false_alarm["id"], real["id"]}  # once per record
+    assert set(reviewed) == {false_alarm["id"], real["id"]}
     assert reviewed[false_alarm["id"]]["boxes"] == [] and reviewed[false_alarm["id"]]["review"]["verdict"] == "not_dish"
     assert reviewed[real["id"]]["boxes"][0]["box"] == BOX and reviewed[real["id"]]["boxes"][0]["kind"] == "bowl"
     assert dataset.next()["review"] and dataset.summary()["from_review"] == 2
 
 
-# 4. Identity weights relearned from confirmed names
 
 def unit(values):
     norm = math.sqrt(sum(v * v for v in values))
@@ -115,10 +111,7 @@ def unit(values):
 def test_identity_weights_are_relearned_only_when_they_beat_the_current_ones_on_held_out_sightings(store):
     rng = random.Random(3)
     people = [store.add_resident(name)["id"] for name in ("Alex", "Sam")]
-    # Hair tells them apart, weakly. Faces from the overhead camera are noise that looks confident.
     heads = {people[0]: [1, 0.6, 0.6, 0], people[1]: [0.6, 0.6, 1, 0]}
-    # Held-out evaluation groups whole local days; align to a local midnight so the
-    # day split (and the measured accuracy) does not depend on when the test runs.
     tz = ZoneInfo(os.getenv("WASHDISHES_TIMEZONE", "America/Los_Angeles"))
     start = (utcnow() - timedelta(days=8)).astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -139,17 +132,13 @@ def test_identity_weights_are_relearned_only_when_they_beat_the_current_ones_on_
         sighting(index)
     report = refit(store)
     assert report["adopted"] is True and report["held_out_accuracy"] > report["current_accuracy"]
-    # Accuracy counts abstentions; what must hold is that learned weights never guess wrong
-    # on held-out days (safeguards may still abstain on a few sightings).
     measured = report["suggestions_day_out"]
     assert measured["guesses"] >= 0.85 * measured["cases"] and measured["correct"] == measured["guesses"]
     assert report["weights"]["head"] > 1 > report["weights"]["face"]
     assert store.identity_weights() == json.loads((store.root / IDENTITY_WEIGHTS_FILE).read_text())["weights"]
-    # Already-adopted weights are the new bar: refitting the same data does not adopt again.
     assert refit(store)["adopted"] is False
 
 
-# 5. Weekly detector retraining with a promotion gate
 
 def scores(recall, precision):
     f1 = 2 * recall * precision / (recall + precision)
@@ -171,15 +160,15 @@ def test_retrained_detector_is_adopted_only_when_better_and_can_be_rolled_back(s
         return improve(store.root, store, labeled, train=lambda: candidate, evaluate=evaluate, truth_id=truth_id)
 
     assert run(b"x", scores(1, 1), 5)["reason"].startswith("Skipped")
-    worse = run(b"model-v2", scores(0.4, 0.9), 30)  # fewer dishes found, even if more precise
+    worse = run(b"model-v2", scores(0.4, 0.9), 30)
     assert worse["promoted"] is False and (models / KITCHEN).read_bytes() == b"model-v1"
     better = run(b"model-v3", scores(0.6, 0.6), 60)
     assert better["promoted"] is True and (models / KITCHEN).read_bytes() == b"model-v3" and (models / PREVIOUS).read_bytes() == b"model-v1"
     calls.clear()
-    run(b"model-v4", scores(0.6, 0.5), 90)  # the adopted model's score is reused, not replayed again
+    run(b"model-v4", scores(0.6, 0.5), 90)
     assert calls == [tmp_path / "candidate.pt"] and (models / KITCHEN).read_bytes() == b"model-v3"
     calls.clear()
-    run(b"model-v5", scores(0.4, 0.9), 120, truth_id="evening+morning")  # new truth: the model in use is scored again
+    run(b"model-v5", scores(0.4, 0.9), 120, truth_id="evening+morning")
     assert calls == [None, tmp_path / "candidate.pt"]
     rollback(store.root, store)
     assert (models / KITCHEN).read_bytes() == b"model-v1"

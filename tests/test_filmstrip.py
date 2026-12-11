@@ -62,7 +62,6 @@ def test_filmstrip_saved_once_with_real_frame_times_boxes_and_seven_day_expiry(s
         frames = json.loads(evidence['capture'])['frames']
         assert len(frames) == 2
         assert not any(f.get('person_boxes') for f in frames)
-        # Identical synthetic gray source frames cannot establish an absent-to-arrival change.
         assert json.loads(evidence['capture'])['window']['arrival_recorded'] is False
         assert len({f['at'] for f in frames}) == 2
         picture = media.safe_path(evidence['filename']).read_bytes()
@@ -132,7 +131,6 @@ def test_three_dishes_from_one_visit_share_one_evidence_and_current_consensus_gu
         assert store.arrival_visit(metadata['visit_id'])['suggested_resident_id'] is None
         store.set_suggestion(items[1]['id'],None,None)
         assert store.arrival_visit(metadata['visit_id'])['suggested_resident_id'] is None
-        # Ordinary responsibility review cannot extend shared context past its seven-day retention.
         store.action(items[0]['id'],'confirm',resident_id=alex)
         evidence=store.evidence(rows[0]['id'])
         assert parse_stamp(evidence['expires_at'])-parse_stamp(evidence['created_at'])==timedelta(days=7)
@@ -160,7 +158,6 @@ def test_journal_gap_after_an_arrival_does_not_reuse_its_before_frame():
 
 
 def test_a_nearby_visit_cannot_replace_an_already_present_dish_arrival(store,media,monkeypatch):
-    """An oversized pan detection still vetoes the claimed empty-before frame."""
     created=utcnow()-timedelta(hours=3)
     item=store.create_obligation(None,[{'kind':'pan','quantity':1}],candidate=True,source='vision',at=created,box=BOX)
     start=created.timestamp()-80

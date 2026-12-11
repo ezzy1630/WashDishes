@@ -1,5 +1,3 @@
-// People: who has left dishes out, counted from the proof pictures someone named, and one tap
-// into a person for each of their pictures, newest first ("click into Sam's 9").
 import { api, avatar, cap, fill, h, icon } from '../core.js';
 import { time } from '../photo-ui.js';
 import { sendButton } from '../share.js';
@@ -21,7 +19,6 @@ function everyone(main) {
   api('/api/people').then(({ people }) => {
     if (!alive) return;
     list.removeAttribute('aria-busy');
-    // Only people with a named picture get a row; the rest would be a column of zeros.
     const named = people.filter(p => p.count), rest = people.filter(p => !p.count);
     fill(list, named.map(p => h('li', {}, h('a', { class: 'tally-row', href: `#/people/${p.id}` },
       avatar(p.id, p.name, 'lg'),
@@ -73,7 +70,6 @@ function card(item, index, name) {
     h('div', { class: 'send-bar' }, h('time', { class: 'send-when', datetime: item.put_down_at }, time(item.put_down_at)), send.el));
 }
 
-// "today", "yesterday", "Tuesday", then "Oct 14": a list of people only needs the day.
 function day(v) {
   const d = new Date(v), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(v).setHours(0, 0, 0, 0)) / 864e5);
   return days === 0 ? 'today' : days === 1 ? 'yesterday' : days < 7 ? `on ${d.toLocaleDateString([], { weekday: 'long' })}`

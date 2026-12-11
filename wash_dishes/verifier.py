@@ -1,14 +1,3 @@
-"""A second look at each new dish: does the detector's box really hold a dish?
-
-The detector's own confidence says almost nothing here: on this kitchen's labeled frames its
-score could not separate real dishes from its mistakes (AUC 0.50), and neither could CLIP asked
-zero-shot (0.55). A linear probe on CLIP image features, trained on this kitchen's labels,
-could (0.79): kept 95% of dishes and dropped 57% of mistakes. So the probe is retrained nightly
-from every label there is (hand-labeled frames, Review answers, kitchen checks) and is only
-adopted when its held-out score is good enough.
-
-Model files are prepared explicitly (`models verifier`); this module never downloads anything.
-"""
 from __future__ import annotations
 
 import json
@@ -26,19 +15,10 @@ from .store import Store, stamp
 
 CLIP_NAME = "clip-vit-b32-laion2b.safetensors"
 PROBE_NAME = "dish-probe.json"
-# A second probe learns only from the camera's own detections that people judged: the bottles, tubs
-# and canisters this kitchen's detector keeps calling cups. The general probe passed all 176 such
-# mistakes in the 2026-10-22 labels; this one, scored a day at a time on days it never saw, ranked
-# a dish above a mistake 85% of the time. It only ever narrows what the general probe accepts.
 KITCHEN_PROBE_NAME = "dish-probe-kitchen.json"
-# Its samples are few and alike, so it needs less regularisation (day-out AUC .854 vs .833 at 3e-3).
 KITCHEN_L2 = 1e-3
-# The threshold keeps this share of real dishes in held-out checks; the rest of the trade is precision.
 KEEP_DISHES = 0.95
-# A proof picture is where a wrong dish costs most, so it must clear a stricter bar: keeping 80% of
-# real dishes dropped 74% of the mistakes, against 44% at 95%.
 KEEP_PROOF = 0.80
-# Below these, a probe's held-out numbers are too noisy to trust over having none.
 MIN_EXAMPLES = 60
 MIN_AUC = 0.7
 FOLDS = 5
@@ -47,13 +27,11 @@ PRODUCE_WORDS = ('lemon', 'lime', 'orange fruit', 'apple', 'onion', 'piece of fr
 NON_DISH_WORDS = ('soda can', 'capped bottle', 'jar', 'plastic food container', 'kitchen scale',
                   'empty stove burner', 'empty sink basin', 'spice container', 'cardboard box', 'towel',
                   'sponge', 'cutting board', *PRODUCE_WORDS)
-# Same conservative margin used by the proof checker; this is a veto, not a dirty-state classifier.
 NEGATIVE_MARGIN = .05
 log = logging.getLogger(__name__)
 
 
 def context_crop(image: Any, box: Sequence[float], scale: float = 2.0, minimum: float = 0.035) -> Any:
-    """The dish with some of what's around it: a cup alone and a cup-shaped bottle look alike up close."""
     height, width = image.shape[:2]
     x, y, w, h = box
     cx, cy = (x + w / 2) * width, (y + h / 2) * height
@@ -64,7 +42,6 @@ def context_crop(image: Any, box: Sequence[float], scale: float = 2.0, minimum: 
 
 
 class Embedder:
-    """CLIP ViT-B/32 image features, loaded lazily from the local models folder."""
 
     def __init__(self, root: Path):
         self.path = Path(root) / "models" / CLIP_NAME
@@ -87,7 +64,6 @@ class Embedder:
         self._preprocess = preprocess
 
     def __call__(self, crops: list[Any]) -> np.ndarray:
-        """Unit-length features, one row per BGR crop."""
         import cv2
         import torch
         from PIL import Image
@@ -100,7 +76,6 @@ class Embedder:
 
 
 def fit_probe(X: np.ndarray, y: np.ndarray, *, l2: float = 3e-3, steps: int = 25) -> tuple[np.ndarray, float]:
-    """L2-regularized logistic regression by Newton's method; small enough to solve exactly."""
     A = np.c_[X, np.ones(len(X))]
     w = np.zeros(A.shape[1])
     penalty = np.full(A.shape[1], l2)
@@ -129,10 +104,6 @@ def auc(scores: np.ndarray, y: np.ndarray) -> float:
 
 
 def train(X: np.ndarray, y: np.ndarray, *, l2: float = 3e-3) -> dict | None:
-    """A probe with its held-out quality, or None when the labels can't support one yet.
-
-    Folds are contiguous in time order, so frames from the same minute don't score each other.
-    """
     positives, negatives = int(y.sum()), int(len(y) - y.sum())
     if min(positives, negatives) < MIN_EXAMPLES:
         return None
@@ -154,7 +125,6 @@ def train(X: np.ndarray, y: np.ndarray, *, l2: float = 3e-3) -> dict | None:
 
 
 class DishVerifier:
-    """Scores a box; None until both CLIP and an adopted probe are present."""
 
     def __init__(self, root: Path, embedder: Callable[[list[Any]], np.ndarray] | None = None):
         self.root = Path(root)
@@ -165,7 +135,6 @@ class DishVerifier:
         self._negative_text = None
 
     def _load(self, path: Path) -> dict | None:
-        """The probe saved at path, reread only when the file changes."""
         try:
             mtime = path.stat().st_mtime
         except OSError:
@@ -210,7 +179,6 @@ class DishVerifier:
         return value, value >= probe["threshold"] and (kitchen is None or _value(kitchen, vector) >= kitchen["threshold"])
 
     def negative(self, image: Any, box: Sequence[float]) -> dict | None:
-        """Reject obvious kitchen negatives using a tight crop and the existing local CLIP."""
         if not isinstance(self.embed, Embedder):
             return None
         import open_clip
@@ -228,11 +196,6 @@ class DishVerifier:
                 'embedding': vector.tolist()}
 
     def empty_spot(self, image: Any, box: list[float], areas: list[dict]) -> bool:
-        """Compare only the proposed spot with an operator-captured empty-area reference.
-
-        References contain high-pass texture, not colour. Use a near-exact match; a
-        non-match or missing reference cannot establish that a dish is present or dirty.
-        """
         import cv2
 
         from .inventory import area_for
@@ -244,7 +207,6 @@ class DishVerifier:
         if not path.is_file():
             return False
         reference = np.load(path, allow_pickle=False)
-        # Share the exact representation used by capture_reference, without loading models.
         engine = LocalVision(self.root)
         engine._cv, engine._np = cv2, np
         current = engine._zone_texture(image, area['box'])
@@ -253,7 +215,6 @@ class DishVerifier:
         ax, ay, aw, ah = area['box']
         rows, cols = current.shape
         x, y, w, h = box
-        # Do not judge a proposal from a sliver clipped at the reference boundary.
         if x < ax or y < ay or x+w > ax+aw or y+h > ay+ah:
             return False
         left, right = int((x-ax)/aw*cols), int((x+w-ax)/aw*cols)
@@ -262,7 +223,6 @@ class DishVerifier:
         return difference.size >= 16 and float(difference.mean()) < 1 and float((difference > 10).mean()) < .005
 
     def proof(self, vector: np.ndarray) -> bool | None:
-        """Sure enough it is a dish to show in a proof picture; None until a kitchen probe is adopted."""
         kitchen = self.kitchen()
         return None if kitchen is None else _value(kitchen, vector) >= kitchen.get("proof_threshold", kitchen["threshold"])
 
@@ -272,10 +232,6 @@ def _value(probe: dict, vector: np.ndarray) -> float:
 
 
 def store_hook(verifier: DishVerifier, store: Store, *, threshold: float | None = None) -> Callable[[Any, list[float]], dict | None]:
-    """Inventory's verify callable: score a new box and keep its features as a future training example.
-
-    threshold overrides the probe's own, e.g. 0.0 to score everything without dropping any (for tuning).
-    """
     def verify(image: Any, box: list[float]) -> dict | None:
         try:
             if not verifier.ready:
@@ -312,14 +268,6 @@ def store_hook(verifier: DishVerifier, store: Store, *, threshold: float | None 
 
 def examples(root: Path, store: Store, detect: Callable[[bytes], tuple[Any, list[dict]]], embed: Callable[[list[Any]], np.ndarray],
              *, holdout: Sequence[tuple[datetime, datetime]] = ()) -> tuple[np.ndarray, np.ndarray]:
-    """Every label there is, as (features, dish or not), in time order.
-
-    Hand-labeled frames: the detector runs on each, and a box a person also drew is a dish, one
-    nowhere near any is a mistake. Keep original false boxes the labeler removed too: a bottle
-    missed on this training pass is still a useful negative for the next lighting change.
-    An explicit Review answer labels just that box, even before the whole frame is annotated.
-    Frames held out for evaluation, and anything inside a holdout window, stay out.
-    """
     from .vision import box_iou
     holdout = _windows(root, holdout)
     rows: list[tuple[str, np.ndarray, int]] = []
@@ -341,7 +289,6 @@ def examples(root: Path, store: Store, detect: Callable[[bytes], tuple[Any, list
         image, found = detect(image_path.read_bytes())
         judged = []
         if item.get('status') != 'labeled':
-            # The rest of an unfinished frame is unknown, not negative training data.
             judged.append((review['box'], int(review['verdict'] == 'dish')))
         else:
             for detection in found:
@@ -370,18 +317,12 @@ def examples(root: Path, store: Store, detect: Callable[[bytes], tuple[Any, list
 
 
 def _windows(root: Path, holdout: Sequence[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
-    """The given holdout windows plus the evaluation windows recorded with the dataset."""
     path = Path(root) / "dataset" / "evaluation-windows.json"
     saved = json.loads(path.read_text()) if path.exists() else []
     return [*holdout, *((datetime.fromisoformat(start), datetime.fromisoformat(end)) for start, end in saved)]
 
 
 def kitchen_examples(root: Path, store: Store, *, holdout: Sequence[tuple[datetime, datetime]] = ()) -> tuple[np.ndarray, np.ndarray]:
-    """The camera's own detections that people judged, as (features, dish or not), in time order.
-
-    Their features were kept when each was first seen, so no model is loaded: this fits in a small
-    process beside live analysis, where a refit over the labeled frames did not.
-    """
     holdout = _windows(root, holdout)
     rows = sorted([(s["created_at"], np.asarray(s["embedding"], dtype=np.float32), s["label"]) for s in store.labeled_dish_samples()
                    if not any(start <= datetime.fromisoformat(s["created_at"]) <= end for start, end in holdout)], key=lambda row: row[0])
@@ -391,7 +332,6 @@ def kitchen_examples(root: Path, store: Store, *, holdout: Sequence[tuple[dateti
 
 
 def _adopt(path: Path, probe: dict | None, y: np.ndarray) -> dict:
-    """Save a probe only if it holds up on data it didn't see."""
     if probe is None:
         return {"adopted": False, "reason": f"Not enough labels yet: {int(y.sum())} dishes and {int(len(y) - y.sum())} mistakes; {MIN_EXAMPLES} of each are needed."}
     if probe["held_out"]["auc"] < MIN_AUC:
@@ -405,12 +345,10 @@ def _adopt(path: Path, probe: dict | None, y: np.ndarray) -> dict:
 
 def refit(root: Path, store: Store, detect: Callable[[bytes], tuple[Any, list[dict]]], embed: Callable[[list[Any]], np.ndarray],
           *, holdout: Sequence[tuple[datetime, datetime]] = ()) -> dict:
-    """Train on everything labeled; adopt only a probe that holds up on data it didn't see."""
     X, y = examples(root, store, detect, embed, holdout=holdout)
     return _adopt(Path(root) / "models" / PROBE_NAME, train(X, y), y)
 
 
 def refit_kitchen(root: Path, store: Store, *, holdout: Sequence[tuple[datetime, datetime]] = ()) -> dict:
-    """Retrain the kitchen probe from people's answers about the camera's detections."""
     X, y = kitchen_examples(root, store, holdout=holdout)
     return _adopt(Path(root) / "models" / KITCHEN_PROBE_NAME, train(X, y, l2=KITCHEN_L2), y)

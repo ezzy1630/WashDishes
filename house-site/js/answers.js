@@ -1,5 +1,3 @@
-// Undo cancels an unsent answer. Saved names still follow the server's dispute rules.
-// Serialize writes so a slow response cannot replace newer weekly totals.
 /** @typedef {import('./types.js').Visit} Visit */
 /** @typedef {{visit:Visit,action:'name'|'split'|'verdict',body:unknown,message:string,saving:boolean,timer:ReturnType<typeof setTimeout>|null}} Answer */
 /** @param {{send:(entry:Answer)=>Promise<void>,changed:()=>void,saved:(entry:Answer)=>Promise<void>,failed:(entry:Answer,error:unknown)=>void,delay?:number}} options */

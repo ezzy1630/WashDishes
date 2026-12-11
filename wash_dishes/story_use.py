@@ -1,4 +1,3 @@
-"""Bounded local motion proposals for use-frame ranking, never a use verdict."""
 from __future__ import annotations
 
 import re
@@ -9,16 +8,9 @@ from .video_frames import passthrough_option, source_frame_filter
 
 
 def motion_samples(segments, start, end, box, *, deadline):
-    """Decode tiny grey crops at 2 fps; encode full photos only for proposals.
-
-    Full-resolution JPEG encoding every half second dominated the earlier dense
-    experiment. A 32px crop preserves lid/hand changes with bounded memory.
-    """
     import numpy as np
     x,y,w,h = box
     samples = []
-    # A budget-limited scan must not only see the beginning of a long visit.
-    # Visit both ends, then recursively fill the largest temporal gaps.
     candidates = [(a,b,path) for a,b,path in segments if b >= start and a <= end]
     order = scan_order(len(candidates))
     for index in order:
@@ -38,8 +30,6 @@ def motion_samples(segments, start, end, box, *, deadline):
         times = [float(t) for t in re.findall(rb'pts_time:\s*([0-9.]+)',run.stderr)]
         for index,pts in enumerate(times[:len(run.stdout)//1024]):
             patch = np.frombuffer(run.stdout,np.uint8,1024,index*1024).astype(np.float32)
-            # Remove exposure changes across the whole crop. Broad body changes
-            # receive less weight than local hand/lid/content changes.
             patch -= patch.mean()
             if previous is not None:
                 delta = np.abs(patch-previous)
@@ -51,7 +41,6 @@ def motion_samples(segments, start, end, box, *, deadline):
 
 
 def scan_order(count):
-    """Deterministic coarse-to-fine temporal coverage for an interruptible scan."""
     if not count:
         return []
     order = [0] if count == 1 else [0,count-1]
@@ -66,10 +55,7 @@ def scan_order(count):
 
 
 def proposal_times(samples, start, end, *, count=12):
-    """Spread motion peaks across the visit and retain quiet-use controls."""
     chosen = []
-    # One peak per temporal quarter prevents a single body crossing from taking
-    # all the slots. The remaining peaks can capture brief lid handling.
     for q in range(4):
         pool = [s for s in samples if start+q*(end-start)/4 <= s['at'] <= start+(q+1)*(end-start)/4]
         if pool:
@@ -89,7 +75,6 @@ def proposal_times(samples, start, end, *, count=12):
 
 
 def rank(frame):
-    """Contact confidence before visibility/motion; no action classification."""
     wrists = frame.get('pose',{}).get('wrists',[])
     return (bool(wrists), max((w[2] for w in wrists),default=0),
             frame.get('dish_visible',False),frame.get('spot_motion',0))

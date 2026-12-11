@@ -1,4 +1,3 @@
-"""Sample actual camera pictures and preserve their presentation timestamps."""
 import math
 import re
 import subprocess
@@ -18,7 +17,6 @@ def passthrough_option() -> str:
 
 
 def source_frame_filter(fps: float) -> str:
-    """Choose the first actual frame per time bucket without filling recording gaps."""
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError("Frame sampling rate must be positive and finite")
     return f"select='isnan(prev_selected_t)+gt(floor(t*{fps}+1e-6),floor(prev_selected_t*{fps}+1e-6))'"

@@ -1,4 +1,3 @@
-// Periodic detection checks are separate from incident responsibility reviews.
 import { fill, h, api, emit, now, state, clock, toast } from '../core.js';
 export function reviewPage(main) {
   const checkEl = h('section', {class: 'card kitchen-check', hidden: true, 'aria-label': 'Kitchen check'});

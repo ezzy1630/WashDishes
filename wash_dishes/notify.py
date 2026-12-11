@@ -17,7 +17,6 @@ from zoneinfo import ZoneInfo
 from .store import Store, parse_stamp, utcnow
 
 ALERT_EVENTS = ("overdue_observed", "auto_attributed", "sequence_later_captured")
-# Sunday evening, household time.
 SUMMARY_WEEKDAY, SUMMARY_HOUR = 6, 18
 
 
@@ -45,12 +44,6 @@ class Notifier:
         atomic_write(self.path, json.dumps(state).encode())
 
     def poll(self, now: datetime | None = None) -> int:
-        """Send what is due. A failed send is retried on the next poll.
-
-        The household topic gets late dishes and the weekly summary. A housemate's own topic gets
-        their late dishes, any time the camera names them (so they can dispute it straight away),
-        and their own line of the summary.
-        """
         household = self.store.settings()["notify_url"]
         people = {r["id"]: r["notify_url"] for r in self.store.residents() if r["active"] and r["notify_url"]}
         if not household and not people:

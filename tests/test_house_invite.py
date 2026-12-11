@@ -1,4 +1,3 @@
-"""A shared invite grants first-time enrollment, never password-reset authority."""
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -65,7 +64,6 @@ def test_shared_invite_refuses_existing_unknown_archived_and_stale_personal_link
     assert client.post('/house/api/join-house', json={'token': token, 'resident_id': person['id'], 'password': 'new-password'}).status_code == 200
     assert client.post('/house/api/join', json={'token': personal, 'password': 'reset-password'}).status_code == 400
     assert len(calls) == 1
-    # The separate operator-generated reset still works after enrollment.
     personal = client.post(f"/api/league/residents/{person['id']}/join-link", json={}).json()['url'].split('#')[1]
     assert client.post('/house/api/join', json={'token': personal, 'password': 'reset-password'}).status_code == 200
     assert calls[-1][0]['auth_user_id'] == 'new-user'
@@ -114,7 +112,7 @@ def test_shared_signup_serializes_claims_without_blocking_camera(house_client, m
         first = pool.submit(join)
         assert entered.wait(2)
         second = pool.submit(join)
-        assert store.residents()  # Network IO must leave the camera store available.
+        assert store.residents()
         release.set()
         assert first.result() == {'login': 'concurrent'}
         assert second.result() == 409

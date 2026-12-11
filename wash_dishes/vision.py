@@ -1,8 +1,3 @@
-"""Local, optional vision. Observations are review proposals, never proof of washing.
-
-The application must serialize calls to a LocalVision instance. Model preparation is
-an explicit CLI operation; this module never downloads models or installs packages.
-"""
 
 from __future__ import annotations
 
@@ -18,23 +13,16 @@ from pathlib import Path
 from typing import Any, Sequence
 
 KINDS = ("person", "plate", "bowl", "cup", "fork", "knife", "spoon", "pot", "pan")
-# Keep the nine training class indices stable for existing checkpoints and datasets.
-# Optional detectors can describe additional cookware in their own vocabulary.
 EXTRA_COOKWARE = frozenset(("griddle", "strainer", "baking tray", "spatula"))
 OBSERVED_KINDS = frozenset(KINDS) | EXTRA_COOKWARE
 COOKWARE_LABELS = {"cooking pot": "pot", "frying pan": "pan", "square griddle": "griddle",
                    "metal colander": "strainer"}
 DETECTOR_NAME = "dishes-world.pt"
-# A detector fine-tuned on this kitchen's counters, used only for the per-area pass when present.
-# People and full frames stay with the stock detector: the kitchen labels have few people in them.
 DISH_DETECTOR_NAMES = ("dishes-kitchen.engine", "dishes-kitchen.pt")
 YUNET_NAME = "face_detection_yunet_2023mar.onnx"
 SFACE_NAME = "face_recognition_sface_2021dec.onnx"
-# InsightFace's ArcFace (buffalo_l w600k_r50), used instead of SFace when present. On this kitchen's camera, looking
-# down at faces 50-130 px wide, SFace scored other people as high as the same person (2026-10-13).
 ARCFACE_NAME = "face_recognition_arcface_r50.onnx"
 ARCFACE_TEMPLATE = ((38.2946, 51.6963), (73.5318, 51.5014), (56.0252, 71.7366), (41.5493, 92.3655), (70.7299, 92.2041))
-# Faces seen from the ceiling camera score 0.6-0.9 with YuNet; enrollment photos keep the stricter 0.9.
 SIGHTING_FACE_SCORE = 0.7
 MAX_ENROLLMENT_SAMPLES = 20
 MAX_JPEG_BYTES = 10 * 1024 * 1024
@@ -75,11 +63,6 @@ def match_identity(
     threshold: float = 0.55,
     margin: float = 0.10,
 ) -> tuple[int | None, float | None]:
-    """Reject weak/ambiguous matches; similarity is not a calibrated probability.
-
-    These conservative starting thresholds still need kitchen validation. Enrollment
-    samples with different dimensions cannot match the currently loaded face model.
-    """
     query = _unit_vector(vector)
     scores: list[tuple[float, int]] = []
     for resident, samples in enrollments.items():
@@ -98,7 +81,6 @@ def match_identity(
 
 
 class IdentityConsensus:
-    """Require consecutive eligible frames; unknown/multiple-person frames reset it."""
 
     def __init__(self, required_frames: int = 3, max_gap_seconds: float = 4.0):
         if required_frames < 2 or max_gap_seconds <= 0:
@@ -128,7 +110,6 @@ class IdentityConsensus:
 
 
 def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
-    """Intersection-over-union for normalized x/y/width/height boxes."""
     left, top = max(a[0], b[0]), max(a[1], b[1])
     right = min(a[0] + a[2], b[0] + b[2])
     bottom = min(a[1] + a[3], b[1] + b[3])
@@ -138,7 +119,6 @@ def box_iou(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 class _PersonBoxes:
-    """The minimal Boxes-like view ByteTrack reads: conf, cls, xywh, and boolean indexing."""
 
     def __init__(self, np: Any, xyxy: Any, conf: Any):
         self.np, self.xyxy, self.conf = np, xyxy.reshape(-1, 4), conf.reshape(-1)
@@ -154,7 +134,6 @@ class _PersonBoxes:
 
 
 def merge_focus(full: list[dict], focused: list[dict], focus: Sequence[float]) -> list[dict]:
-    """Prefer the high-resolution crop inside the focus area; keep full-frame dishes it missed."""
     x, y, w, h = focus
     merged = list(focused)
     for detection in full:
@@ -170,26 +149,18 @@ def same_dish_family(a: str, b: str) -> bool:
 
 
 def partial_box(a: dict, b: dict) -> bool:
-    """A substantially smaller, contained fragment of the same dish family.
-
-    Do not erase a cup sitting inside cookware, or similarly sized adjacent dishes.
-    Box geometry alone cannot distinguish two stacked plates from one plate's rim.
-    """
     if a['kind'] == 'person' or b['kind'] == 'person' or not same_dish_family(a['kind'], b['kind']):
         return False
     x, y, w, h = a['box']
     bx, by, bw, bh = b['box']
     area = w*h
     intersection = max(0, min(x+w, bx+bw)-max(x, bx)) * max(0, min(y+h, by+bh)-max(y, by))
-    # A compact bowl nested in a pan is a separate dish. The audit's rim/sliver
-    # boxes occupy a thin strip relative to the enclosing cookware's shape.
     relative = (w / max(bw, 1e-9), h / max(bh, 1e-9))
     strip = min(relative) <= .55 * max(relative)
     return 0 < area <= .4*bw*bh and intersection / area >= .9 and strip
 
 
 def merge_detections(detections: list[dict]) -> list[dict]:
-    """One box per object across overlapping looks, including renamed dishes."""
     kept: list[dict] = []
     whole = [d for d in detections if not any(partial_box(d, other) for other in detections)]
     for detection in sorted(whole, key=lambda d: -d["score"]):
@@ -200,7 +171,6 @@ def merge_detections(detections: list[dict]) -> list[dict]:
 
 
 class EnrollmentStore:
-    """Private numeric JSON, with bounded reads and atomic replacement."""
 
     def __init__(self, directory: Path):
         self.directory = Path(directory)
@@ -284,7 +254,6 @@ def _import_yolo_offline(config_directory: Path | None = None) -> Any:
 
 
 class LocalVision:
-    """Optional local detector and face adapter; identity remains a review candidate."""
 
     def __init__(self, root: Path, model_path: Path | None = None, dish_model_path: Path | None = None, *, device: str | None = None):
         self.root = Path(root)
@@ -309,7 +278,6 @@ class LocalVision:
         self._sighting_faces: Any = None
         self._arcface: Any = None
         self._clip_faces: Any = None
-        # Clips are read on the media thread while frames are analysed on another; one ArcFace net serves both.
         self._face_lock = threading.Lock()
         self._device = "cpu"
         self._requested_device = device
@@ -341,7 +309,6 @@ class LocalVision:
         return len(self._store.read(resident_id))
 
     def reset_observations(self) -> None:
-        """Require fresh identity and dish observations after any monitoring gap."""
         self._consensus.reset()
         self._people = None
         self.last_detections = []
@@ -419,7 +386,6 @@ class LocalVision:
         return [] if faces is None else faces
 
     def _usable_face(self, face: Any) -> bool:
-        # Small/profile/blurred faces need calibration; a size floor rejects unusable crops now.
         return bool(self._np.isfinite(face).all() and face[2] >= 60 and face[3] >= 60 and face[-1] >= 0.9)
 
     def _embedding(self, image: Any, face: Any) -> list[float]:
@@ -436,16 +402,10 @@ class LocalVision:
         return _unit_vector(embedding)
 
     def clip_face(self, path: Path) -> list[float] | None:
-        """Legacy whole-visit clips lack a person anchor; they cannot supply identity evidence."""
         return None
 
     def putdown_face(self, buffer: Path, at: float, jpeg: bytes, person_box: Sequence[float],
                      outfit: list[float]) -> list[float] | None:
-        """Look six seconds either side, requiring the same body and outfit in every used frame.
-
-        An unrelated lone face elsewhere in a visit is not the handler. At most six nearby frames
-        are examined, with gaps, overlapping people and conflicting faces causing abstention.
-        """
         from .putdown import photos, segments
 
         frames = [frame for segment in segments(buffer) if segment[0] <= at + 6 and segment[1] >= at - 6
@@ -456,7 +416,6 @@ class LocalVision:
             if frame and abs(frame[0] - at - offset) <= 1.2:
                 chosen[frame[0]] = frame[1]
         faces = []
-        # Include the anchor's face so a different person's clearer face cannot replace it.
         anchor = self._person_crop(self._image(jpeg), person_box)
         face = self.sighting_face(anchor)
         if face is not None:
@@ -467,7 +426,6 @@ class LocalVision:
             for person in people:
                 if box_iou(person_box, person["box"]) < 0.35:
                     continue
-                # Overlapping bodies defeat a crop-based association; do not choose the larger face.
                 if any(other is not person and box_iou(other["box"], person["box"]) > 0.15 for other in people):
                     continue
                 crop = self._person_crop(self._image(frame), person["box"])
@@ -499,15 +457,8 @@ class LocalVision:
         return crop
 
     def sighting_face(self, crop: Any) -> list[float] | None:
-        """The face of the person in a sighting crop, if one is clear enough to compare.
-
-        The camera looks down, so the face sits in the upper half of the body box and is often only
-        50 px wide. Multiple faces are ambiguous; never select another person's larger face.
-        """
         self._load_faces()
         cv = self._cv
-        # At the bottom frame edge a person box can contain just head and shoulders. A fixed half
-        # would cut that face in two. Width bounds the plausible head region of a truncated body.
         upper = crop[:max(1, int(max(crop.shape[0] * 0.55, crop.shape[1] * 0.9)))]
         scale = max(1.0, 640 / max(crop.shape[:2]))
         if scale > 1:
@@ -522,7 +473,6 @@ class LocalVision:
         return self._embedding(upper, usable[0])
 
     def _usable_sighting_face(self, head: Any, face: Any, scale: float = 1.0) -> bool:
-        """Reject hand-shaped false detections, profiles and dark patches inside the head crop."""
         if len(face) != 15 or not self._np.isfinite(face).all() or face[-1] < 0.85:
             return False
         x, y, w, h = map(float, face[:4])
@@ -590,7 +540,6 @@ class LocalVision:
         return int(os.getenv("WASH_DISHES_IMGSZ", "1280" if self._device.startswith("cuda") else "640"))
 
     def _detect(self, image: Any, offset: Sequence[float] = (0, 0, 1, 1), *, dishes: bool = False, detail: bool = False) -> list[dict[str, Any]]:
-        """Detections in normalized full-image coordinates; offset is the crop's normalized x/y/width/height."""
         detector, path = (self._dish_detector, self.dish_model_path) if dishes and self._dish_detector is not None else (self._detector, self.model_path)
         if detail:
             if self._detail_detector is None:
@@ -602,8 +551,6 @@ class LocalVision:
         if detail:
             imgsz = min(imgsz, getattr(detector, "overrides", {}).get("imgsz", 640))
         elif dishes:
-            # Small contextual crops lost pans when stretched to the full-frame
-            # size. Respect both the checkpoint's training size and crop detail.
             trained_size = getattr(detector, "overrides", {}).get("imgsz", imgsz)
             imgsz = min(imgsz, trained_size, 32 * math.ceil(max(image.shape[:2]) / 32))
         result = detector.predict(source=image, device=self._device, imgsz=imgsz, conf=0.25, max_det=128, agnostic_nms=True, verbose=False, **precision)[0]
@@ -625,7 +572,6 @@ class LocalVision:
         return detections
 
     def _track_people(self, people: list[dict[str, Any]], width: int, height: int) -> None:
-        """ByteTrack keeps a walking person's identity through brief misses; IDs never imply who it is."""
         if self._people is None:
             from ultralytics.trackers.byte_tracker import BYTETracker
             from ultralytics.utils import IterableSimpleNamespace
@@ -652,7 +598,6 @@ class LocalVision:
                 fx, fy, fw, fh = focus
                 left, top = int(fx * width), int(fy * height)
                 right, bottom = int(math.ceil((fx + fw) * width)), int(math.ceil((fy + fh) * height))
-                # Only worth a second pass when the crop is meaningfully smaller than the frame.
                 if (right - left) * (bottom - top) < 0.7 * width * height:
                     crop = image[top:bottom, left:right]
                     focused = [d for d in self._detect(crop, (left / width, top / height, (right - left) / width, (bottom - top) / height)) if d["kind"] != "person"]
@@ -661,13 +606,11 @@ class LocalVision:
             self._track_people(people, width, height)
             candidate, score, eligible = None, None, False
             if len(people) == 1:
-                # Faces are only usable for a lone person, so search inside that person's box rather than the whole frame.
                 x, y, w, h = people[0]["box"]
                 left, top = int(x * width), int(y * height)
                 region = image[top:int(math.ceil((y + h) * height)), left:int(math.ceil((x + w) * width))]
                 faces = self._faces(region) if region.shape[0] >= 60 and region.shape[1] >= 60 else []
                 eligible = len(faces) == 1 and self._usable_face(faces[0])
-                # Matching needs enrolled faces; without any, an ArcFace pass per frame would only slow analysis.
                 if eligible and self._store.all():
                     candidate, score = match_identity(self._embedding(region, faces[0]), self._store.all())
             resident = self._consensus.observe(candidate, eligible=eligible)
@@ -680,7 +623,6 @@ class LocalVision:
             raise VisionError("Local inference failed. Check model compatibility and the selected vision device.") from error
 
     def detect_region(self, box: Sequence[float], margin: float = 0.5, *, detail: bool = False) -> list[dict[str, Any]]:
-        """Dishes in one part of the last analyzed frame, at full resolution, in full-frame coordinates."""
         image = self.last_image
         if image is None:
             return []
@@ -699,16 +641,11 @@ class LocalVision:
 
     def detect_area(self, area: dict) -> list[dict[str, Any]]:
         found = self.detect_region(area["box"])
-        # Nested sink cookware needed a tighter, stronger view. Keep that slower
-        # pass off the per-frame path; never download a missing optional model.
         if area["role"] == "sink" and self.detail_model_path.is_file():
-            # The caller filters detail results to this area before global NMS,
-            # so a detail false positive elsewhere cannot suppress a primary box.
             found += [d | {"detail_area": area["id"]}
                       for d in self.detect_region(area["box"], margin=0.1, detail=True)]
         return found
 
-    # Appearance: who handled a dish, learned from human-confirmed examples.
 
     def _embedding_model(self) -> Any:
         if self._embedder is None:
@@ -720,7 +657,6 @@ class LocalVision:
         return self._embedder
 
     def _colour(self, image: Any, bands: Sequence[tuple[float, float]]) -> list[float]:
-        """Hue/saturation histogram per horizontal band, plus a grey ramp for white, black and grey."""
         cv, np = self._cv, self._np
         hsv = cv.cvtColor(image, cv.COLOR_BGR2HSV)
         rows, colour = hsv.shape[0], []
@@ -740,22 +676,14 @@ class LocalVision:
         return _unit_vector([0.75 * v for v in deep] + [0.66 * v for v in self._colour(crop, bands)])
 
     def recorded_detections(self, jpeg: bytes) -> list[dict[str, Any]]:
-        """Room detections in a saved picture without touching live tracking state."""
         image = self._image(jpeg)
         self._load_detector()
         return self._detect(image)
 
     def people(self, jpeg: bytes) -> list[dict[str, Any]]:
-        """Person detections in a saved picture."""
         return [d for d in self.recorded_detections(jpeg) if d["kind"] == "person"]
 
     def describe_person(self, jpeg: bytes, box: Sequence[float]) -> tuple[dict[str, list[float]], bytes]:
-        """Identity cues for one sighting, plus a JPEG crop for review.
-
-        outfit: the whole body (clothing), useful within a day. head: hair and head from above, which
-        lasts. face: only when one is large and frontal enough. stature: where the top of the head was,
-        comparable between sightings at the same area.
-        """
         image = self._image(jpeg)
         cv = self._cv
         self._load_detector()
@@ -769,7 +697,6 @@ class LocalVision:
         if face is not None:
             cues["face"] = face
         if y > 0.01:
-            # A head cut off by the frame edge says nothing about height.
             cues["stature"] = [round(float(y), 4)]
         ok, encoded = cv.imencode(".jpg", crop, [cv.IMWRITE_JPEG_QUALITY, 85])
         if not ok:
@@ -779,7 +706,6 @@ class LocalVision:
     def enrolled_faces(self) -> dict[int, list[list[float]]]:
         return self._store.all()
 
-    # Zone fullness: change against a photo of the zone when it was empty.
 
     def _zone_texture(self, image: Any, box: Sequence[float]) -> Any:
         cv, np = self._cv, self._np
@@ -790,7 +716,6 @@ class LocalVision:
         scale = 160 / max(1, grey.shape[1])
         grey = cv.resize(grey, (160, max(8, int(grey.shape[0] * scale))), interpolation=cv.INTER_AREA)
         grey = cv.GaussianBlur(grey, (3, 3), 0)
-        # Subtracting a wide blur removes slow lighting changes and keeps edges that dishes add.
         return grey - cv.GaussianBlur(grey, (0, 0), 9)
 
     def capture_reference(self, jpeg: bytes, area_id: str, box: Sequence[float]) -> None:
@@ -808,7 +733,6 @@ class LocalVision:
         return (self.root / "references" / f"{area_id}.npy").is_file()
 
     def occupancy(self, areas: list[dict], people: list[Sequence[float]]) -> dict[str, float | None]:
-        """Fraction of each referenced zone that no longer looks like its empty photo; None when blocked."""
         if self.last_image is None:
             return {}
         np, result = self._np, {}

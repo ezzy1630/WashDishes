@@ -1,10 +1,3 @@
-"""Check saved proof frames using the live detector and dish verifier, without tracking people.
-
-`make_check(engine, verifier, store, lock=runtime.lock)` reuses both loaded models. The caller
-must retain that same verifier when wiring inventory.store_hook; constructing another CLIP
-embedder here would waste the Jetson's remaining memory. Similar crops are supporting evidence,
-not proof of uninterrupted possession, washing status, or a person's identity.
-"""
 from __future__ import annotations
 
 import json
@@ -22,7 +15,6 @@ from .verifier import PRODUCE_WORDS, DishVerifier, context_crop
 from .vision import box_iou
 
 POSITIVE = ("plate", "bowl", "cup", "mug", "drinking glass", "cooking pot", "frying pan", "fork", "knife", "spoon")
-# Detector kinds and second-look labels. The detector called #917's frying pan a bowl.
 COOKWARE = ("pan", "pot", "cooking pot", "frying pan")
 STOVE_WORDS = ("stove", "hob", "cooktop", "burner")
 MOVED_COOKWARE = "a pan or pot set down off the stove was likely moved there after cooking; who cooked with it isn't shown"
@@ -32,46 +24,20 @@ NEGATIVE = ("soda can", "bottle", "jar", "plastic food container", "spice contai
 
 @dataclass(frozen=True)
 class Thresholds:
-    # Calibration: 54 dishes in five separate hourly label groups had tight-crop negative
-    # margin p99=.0323; allow .01 plus rounding. The larger context sample (3,680 positives)
-    # had p95=.0356. The adopted probe retains its own independently fitted threshold.
     negative_margin: float = 0.05
-    # Twenty labeled matching left/late pairs reached cosine .707 and colour .180: retain
-    # them with .025/.03 margins. Three actual placements reached before cosine .794 and
-    # change .207: allow .05 margins. These small replay samples are calibration, NOT an
-    # independent accuracy test, and do not establish recall on good complete proofs.
     same_cosine: float = 0.68
     same_colour: float = 0.15
     before_cosine: float = 0.85
     before_change: float = 0.15
-    # A pan set down on other dishes in the sink leaves a detected dish and a similar tight
-    # crop in Before (#917 cosine .86, #945 overlap .48), so those alone cannot veto: the spot
-    # must also have changed little. Proofs vetoed only by Before reached change .307; those
-    # sink arrivals changed .575-.68. Cooking/different-dish proofs reached cosine .906.
-    # A pan held over a bowl already there also changes the spot a lot (#901 at 13:55: .96),
-    # so the big change only counts with nobody within reach: that person was .021 away, the
-    # people in #945 and #917's genuine Before frames .37 and .19. With someone that close, a
-    # moderate change is not an arrival either: #906 (a container, change .21) hinged on a cup
-    # detection at score .30 that one machine saw and another did not.
     stacked_change: float = 0.45
     before_same: float = 0.90
-    # Lifting a bag off the table (#951: .43) or rinsing a pan over a bowl (#901: .66) changes the
-    # area around the dish as well; genuine put-downs left it at .04-.21. Below a quarter of the
-    # area visible past people's bodies, the measure is too partial to use.
     around_change: float = 0.30
     around_visible: float = 0.25
-    # Existing labeled-box matching uses .30; live attribution uses .10 reach. Inspected
-    # torso failures covered >=.708 of the target, versus <=.213 full-person coverage in
-    # the two visible drying placements. .60 leaves a .10 margin; it is not a pose model.
     overlap: float = 0.30
     reach: float = 0.10
     body_cover: float = 0.60
-    # Context cosine for two different-object pairs and one ambiguous pair reached .909; a .06
-    # margin avoids teaching a whole location is invalid after one rejected object.
     remembered_cosine: float = 0.97
     remembered_overlap: float = 0.50
-    # Same bounds as putdown._matches: a box that grows to include neighboring
-    # cookware cannot establish the same individual dish from colour/CLIP alone.
     minimum_area_ratio: float = 0.30
     maximum_area_ratio: float = 3.30
 
@@ -96,7 +62,6 @@ def _crop(image: np.ndarray, box: list) -> np.ndarray:
 
 
 def colour_similarity(a: np.ndarray, b: np.ndarray) -> float:
-    """Histogram intersection in chromaticity, so a lamp's brightness is mostly removed."""
     def histogram(image):
         pixels = image.reshape(-1, 3).astype(np.float32) + 1
         chroma = pixels[:, :2] / pixels.sum(axis=1, keepdims=True)
@@ -106,7 +71,6 @@ def colour_similarity(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def crop_change(a: np.ndarray, b: np.ndarray) -> float:
-    """Brightness-normalized pixel change; changing the light alone is not an arrival."""
     import cv2
     def patch(image):
         resized = cv2.resize(image, (32, 32)).astype(np.float32)
@@ -115,8 +79,6 @@ def crop_change(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def around_change(a: np.ndarray, b: np.ndarray, box: list, people: list[list]) -> tuple[float, float]:
-    """Brightness-normalized change in a band one box-size wide around the dish, leaving out the
-    dish itself and anyone's body. Returns the change and how much of the band could be measured."""
     h, w = a.shape[:2]
     x, y, bw, bh = box
     x1, y1 = max(0, int((x - bw) * w)), max(0, int((y - bh) * h))
@@ -144,8 +106,6 @@ def _reach(box: list, person: list) -> float:
 
 
 def _body(person: list) -> list:
-    # Hands may legitimately cover the dish at the edge of a person's detection. The central
-    # head/torso cannot stand in for a visible put-down. This is geometry, not a pose estimate.
     x, y, w, h = person
     return [x + .2*w, y, .6*w, .8*h]
 
@@ -166,7 +126,6 @@ class ProofChecker:
         if self.store is None:
             return None
         with self.store.lock:
-            # Proofs owns this table; the factory can also be used before Proofs is constructed.
             if not self.store.conn.execute("SELECT 1 FROM sqlite_master WHERE name='proof_rejections'").fetchone():
                 return None
             item = self.store.conn.execute("SELECT location FROM obligations WHERE id=?", (obligation_id,)).fetchone()
@@ -211,7 +170,6 @@ class ProofChecker:
         return result["reason"] if result.get("status") == "rejected" else result
 
     def evaluate(self, obligation_id: int, found: dict, late_jpeg: bytes, box: list, late_box: list | None) -> dict:
-        """The full measurements, including failed gates, for private replay evaluation."""
         late_box = late_box if late_box is not None else box
         if not _box(box) or not _box(late_box):
             return {"status": "rejected", "reason": "the dish box is outside the picture", "checks": {}}
@@ -226,8 +184,6 @@ class ProofChecker:
             images = [_image(found[k]["jpeg"]) for k in ("before", "left")] + [_image(late_jpeg)]
         except ValueError as error:
             return {"status": "rejected", "reason": str(error), "checks": {}}
-        # The probe was trained on broad context. Matching needs a tighter view: otherwise
-        # two different pans inherit the similarity of the same stove behind them.
         left = self.verifier.features(images[1], box)
         vectors = self.verifier.embed([context_crop(im, b, scale=1.2, minimum=0) for im, b in zip(images, (box, box, late_box))])
         score = self.verifier.score(left)
@@ -239,8 +195,6 @@ class ProofChecker:
         reasons = []
         if remembered:
             reasons.append(remembered)
-        # Use the configured clean/storage surfaces, including cloth mats. Position in a
-        # sink or face-down appearance alone cannot establish that something was washed.
         areas = self.drying_areas() if self.drying_areas else []
         excluded = next(({"id": a["id"], "stage": stage} for stage, b in (("left", box), ("late", late_box))
                          for a in areas if a["role"] in ("clean", "storage") and rests_in(b, a)), None)
@@ -252,14 +206,11 @@ class ProofChecker:
         elif not score[1]:
             reasons.append("the left picture does not look like a dish")
         elif self.verifier.proof(left) is False:
-            # Passing as a dish on the counter is not enough to put a name on it (verifier.KEEP_PROOF).
             reasons.append("not sure enough that it is a dish to show it")
         if negative["margin"] > self.thresholds.negative_margin:
             reasons.append(f"looks more like a {negative['label']} than a dish")
 
         before_detections = self.detect(found["before"]["jpeg"], box)
-        # Target coverage also catches a larger detected pan obscuring this smaller spot;
-        # its low IoU does not establish that the spot was empty.
         overlap = max((_coverage(box, d["box"]) for d in before_detections if d["kind"] != "person"), default=0)
         change = crop_change(_crop(images[0], box), _crop(images[1], box))
         before_cosine = float(vectors[0] @ vectors[1])
@@ -280,11 +231,6 @@ class ProofChecker:
         checks["before"] |= {"around": around, "around_visible": visible}
         if visible >= self.thresholds.around_visible and around >= self.thresholds.around_change:
             reasons.append("things around the dish changed too: it was uncovered, not put down")
-        # A dish belongs to whoever used it, not whoever later moved it. Every pan or pot the
-        # 2026-10-22 review saw put down off the stove (#917 into the sink, the rack-side stack) was
-        # carried there by someone other than its cook. Putting one on the stove starts cooking.
-        # Judged after the arrival checks: at a moment the dish was already there, a pan look
-        # (#901's bowl read as a frying pan once) must not stop the search for its real arrival.
         cookware = negative.get("looks_like") in COOKWARE or any(k in COOKWARE for k in self._kinds(obligation_id))
         moved = cookware and not any(rests_in(box, a) for a in areas
                                      if any(w in f"{a.get('id', '')} {a.get('name', '')}".lower() for w in STOVE_WORDS))
@@ -310,9 +256,6 @@ class ProofChecker:
             cover = max((_coverage(box, _body(d["box"])) for d in detections if d["kind"] == "person"), default=0)
             visible = max((box_iou(box, d["box"]) for d in detections if d["kind"] != "person"), default=0)
             person_cover = max((_coverage(box, d["box"]) for d in detections if d["kind"] == "person"), default=0)
-            # A bounding box cannot locate the shoulder precisely. At the body's edges,
-            # require an actual dish detection if the person covers most of the spot.
-            # A visible dish beside an outstretched arm can still pass this check.
             if (cover >= self.thresholds.body_cover
                     or (person_cover >= self.thresholds.body_cover and visible < self.thresholds.overlap)):
                 hidden_frames += 1
@@ -332,9 +275,6 @@ class ProofChecker:
             reasons.append("a different dish is in that spot later")
         checks["failures"] = reasons
         if reasons:
-            # A late, wrong episode can fail the dish probe AND already contain
-            # the target in Before. Keep the rejection, but let the bounded worker
-            # trace its actual arrival before making the final dish decision.
             reason = "dish already there in the before picture" if "dish already there in the before picture" in reasons else reasons[0]
             return {"status": "rejected", "reason": reason, "checks": checks}
         result = {"checks": checks, "putting": putting}
@@ -347,13 +287,6 @@ class ProofChecker:
 
 def make_check(engine, verifier: DishVerifier, store: Store, *, lock, thresholds: Thresholds = Thresholds(),
                drying_areas: Callable | None = None, follow_moves: bool = False) -> ProofChecker:
-    """Use runtime.lock for detector serialization; CLIP's existing embedder owns its own lock.
-
-    No analyze(), face models, tracker updates, or second CLIP instance. A focused detector pass
-    catches small before-frame dishes, using the same loaded detector rather than the teacher.
-    Clean/storage areas are read afresh from settings. An optional drying_areas callback supplies
-    additional area dictionaries (same schema), e.g. a cloth mat outside the rack outlines.
-    """
     def detect(jpeg, box):
         with lock:
             image = _image(jpeg)

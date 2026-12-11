@@ -1,17 +1,3 @@
-"""An hourly look through the footage for someone USING each new proof's dish, by a small local
-vision-language model (Qwen3.5-2B).
-
-With WASHDISHES_PROOF_REVIEW=1 the tracer saves a finished proof as 'review' instead of 'ready',
-so it stays off the house page (the dish still shows as a plain still-out card) until this check
-passes it to 'ready' or marks it 'vetoed'. Run as `python -m wash_dishes review-proofs` with live
-analysis stopped: the model needs the Jetson's GPU memory. The recorder keeps running.
-
-The placement photo may show someone who only moved the dish. Review looks for use
-throughout the visit. It requires multiple spaced views from the same observed item
-and person tracks, with an appearance check against the saved left and late photos.
-
-On Apple GPUs this model returns NaN in every precision; it runs on CUDA or, slowly, on a CPU.
-"""
 from __future__ import annotations
 
 import io
@@ -38,7 +24,6 @@ USING = ("The yellow box outlines one dish. The cyan box outlines one person. Wh
 
 
 def crop(jpeg: bytes, dish: Sequence[float] | None, person: Sequence[float] | None, *, min_side: float = 0.45, long: int = 768):
-    """The outlined region the model was tested on: dish yellow, person cyan, with surrounding context."""
     from PIL import Image, ImageDraw
     image = Image.open(io.BytesIO(jpeg)).convert("RGB")
     width, height = image.size
@@ -65,7 +50,6 @@ def crop(jpeg: bytes, dish: Sequence[float] | None, person: Sequence[float] | No
 
 
 class Judge:
-    """Load the model on its first question, after the evidence continuity check."""
 
     def __init__(self, model_dir: Path, head: dict | None = None, *, device: str | None = None, dtype: str | None = None,
                  require_exclusive=None):
@@ -77,8 +61,6 @@ class Judge:
         self.require_exclusive = require_exclusive
 
     def _load(self):
-        # The Jetson shares memory between CPU and CUDA. This model needs the
-        # analysis memory even on CPU. Unlinked candidates never load it.
         if self.require_exclusive is not None:
             self.require_exclusive()
         import torch
@@ -97,8 +79,6 @@ class Judge:
             try:
                 self._load()
             except (ValueError, OSError) as error:
-                # Loading is a job failure. A missing weight file says nothing
-                # about the evidence and must leave the proof held for retry.
                 raise RuntimeError("Could not load the local proof review model") from error
 
     def _inputs(self, images, prompt):
@@ -112,11 +92,10 @@ class Judge:
         torch = self.torch
         inputs = self._inputs(images, prompt)
         with torch.no_grad():
-            # Only the last position's answer is read; the full-vocabulary logits for every token cost ~0.5 GB.
             out = self.model(**inputs, output_hidden_states=bool(layers), logits_to_keep=1)
         logits = out.logits[0, -1].float()
         p = torch.softmax(logits[self.answers], 0)[0].item()
-        if p != p:  # NaN: the numerics broke; never let that pass or veto a proof by accident
+        if p != p:
             raise ValueError("The model returned NaN.")
         hidden = [out.hidden_states[i][0, -1].float().cpu().numpy() for i in layers]
         return p, hidden
@@ -126,8 +105,6 @@ class Judge:
         config = self.model.config
         layer = self.head["layer"]
         if config.model_type == "qwen3_5" and layer == config.text_config.num_hidden_layers:
-            # The adopted head reads the normalized final token. No generation cache,
-            # vocabulary logits or intermediate token states are needed for this score.
             inputs = self._inputs([image], USING)
             with self.torch.inference_mode():
                 out = self.model.model(**inputs, output_hidden_states=False, use_cache=False)
@@ -174,13 +151,11 @@ def _same_actor(actor, previous, people, previous_people, elapsed):
             return False
     elif elapsed > UNTRACKED_ACTOR_GAP or overlap < .5:
         return False
-    # Tracker IDs can follow the wrong person through a crossing.
     return (not any(p is not previous and box_iou(actor['box'], p['box']) >= .2 for p in previous_people)
             and not any(p is not actor and box_iou(previous['box'], p['box']) >= .2 for p in people))
 
 
 def _use_tracks(frames, box):
-    """Associate visible journal observations. Occlusion, a rival dish or a track break starts over."""
     from .proof_checks import _body, _coverage
     from .putdown import FAMILIES, _matches, _reach
     from .vision import box_iou
@@ -199,7 +174,6 @@ def _use_tracks(frames, box):
         dish_box = item['box'] if item else box
         near = [d for d in people if _reach(dish_box, d['box']) <= REACH]
         if near:
-            # A second nearby vessel or a body over the target could hide a swap.
             rivals = [d for d in detections if d is not item and d['score'] >= .3 and d['kind'] != 'person'
                       and _reach(dish_box, d['box']) <= .05 and box_iou(dish_box, d['box']) < .65
                       and (item is None or FAMILIES.get(d['kind']) == FAMILIES.get(item['kind']))]
@@ -236,7 +210,6 @@ def _use_tracks(frames, box):
 
 
 def _spread(frames, count=MAX_FRAMES):
-    """Take endpoints and fill the widest active-time gaps across all visits."""
     from .story_use import scan_order
 
     groups, last = [], None
@@ -272,7 +245,6 @@ def _spread(frames, count=MAX_FRAMES):
 
 
 class RecordedMoments:
-    """Read track proposals separately from the original images they would decode."""
 
     def __init__(self, journal, buffer: Path):
         self.journal = journal
@@ -283,11 +255,9 @@ class RecordedMoments:
         tracks = _use_tracks(self.journal.frames(start, end), box)
         if proof is None:
             return _spread(tracks)
-        frames = list(tracks)  # The run endpoints are final once the whole journal has been visited.
+        frames = list(tracks)
         selected = _spread(frames)
         if len(selected) == MAX_FRAMES:
-            # Retain the regular sample, including potential later users. Reserve
-            # a few additional decodes for an anchored run a busy kitchen can hide.
             extra = _spread((f for f in frames if _anchored(f, proof)), count=12)
             chosen = {id(f) for f in selected}
             selected.extend(f for f in extra if id(f) not in chosen)
@@ -308,7 +278,6 @@ class RecordedMoments:
             original_at = frame['at']
             if original_at in photos:
                 at, jpeg = photos[original_at]
-                # A filesystem-detected recording gap always breaks continuity.
                 interval = sum(g['end'] <= at for g in gaps)
                 lower = gaps[interval - 1]['end'] if interval else t0
                 upper = gaps[interval]['start'] if interval < len(gaps) else t1
@@ -326,7 +295,6 @@ def footage_moments(journal, buffer: Path) -> RecordedMoments:
 
 
 def _same_view(first, second):
-    """Tight crop agreement supplements observed continuity. Similar surroundings do not count."""
     from .proof_checks import colour_similarity, crop_change
 
     return crop_change(first, second) <= .30 and colour_similarity(first, second) >= .38
@@ -338,12 +306,10 @@ def _anchored(frame, data):
     left, span = data.get('left_at'), frame.get('item_span')
     if left is not None and (span is None or not span[0] - 1.25 <= left <= span[1] + 1.25):
         return False
-    # An earlier candidate must also be the item seen after the deadline.
     return data.get('method') not in ('earlier_clear_sighting', 'saved_inventory', 'moved_origin') or (span is not None and data['late_at'] <= span[1] + 1.25)
 
 
 def judge_proof(judge: Judge, data: dict, moments: Callable, *, reference: list | None = None) -> dict:
-    """Select a coherent pair for the latest plausible use, or leave the attribution unknown."""
     from .proof_checks import _crop, _image
 
     if judge.head is None:
@@ -353,10 +319,7 @@ def judge_proof(judge: Judge, data: dict, moments: Callable, *, reference: list 
     skipped = 0
     if isinstance(moments, RecordedMoments):
         proposals = moments.proposals(box, start, end, data)
-        # Decoding can split or shorten a journal track at a recording gap. It
-        # cannot make a track reach an observation it never reached originally.
         if any(_anchored(frame, data) for frame in proposals):
-            # A later different actor can veto attribution. Keep every proposal.
             frames = moments.read(proposals, start, end)
         else:
             frames = []
@@ -385,8 +348,6 @@ def judge_proof(judge: Judge, data: dict, moments: Callable, *, reference: list 
         views = []
         for frame in clear:
             actor_span = frame.get('actor_span')
-            # Wall-clock placement in a TS segment is estimated. Stay inside
-            # the actor's observed run so a sample near a handoff cannot count.
             if frame.get('track') != track or (actor_span and not actor_span[0] + 2 <= frame['at'] <= actor_span[1] - 2):
                 continue
             view = _crop(_image(frame["jpeg"]), frame.get('dish_box', data['box']))
@@ -441,8 +402,6 @@ def judge_moved_proof(judge, data, moments, origins):
     if not verdict["passed"]:
         return verdict
 
-    # The source user cannot own the later dish if the footage leaves another
-    # use possible after the move. A reach is enough to abstain.
     for start, end, box in intervals:
         previous = start
         for frame in moments.journal.frames(start, end):
@@ -472,7 +431,6 @@ def judge_moved_proof(judge, data, moments, origins):
 
 
 def review(root: Path, store: Store, judge: Judge, moments: Callable, *, find_moved_origin=None) -> list[dict]:
-    """Judge every proof waiting for review; pass it to 'ready' with its use pictures, or mark it 'vetoed'."""
     folder = Path(root) / "proofs"
     with store.lock:
         rows = store.conn.execute("SELECT obligation_id, data FROM proofs WHERE status='review' ORDER BY obligation_id").fetchall()
@@ -501,10 +459,8 @@ def review(root: Path, store: Store, judge: Judge, moments: Callable, *, find_mo
             else:
                 verdict = judge_proof(judge, data, moments, reference=reference)
         except OSError as error:
-            # Like the tracer: what cannot be read closes the proof, or it would pause analysis every hour.
             verdict = {"passed": False, "uses": [], "scores": {}, "reason": f"could not read the footage or pictures ({error})"}
         except ValueError as error:
-            # Leave it waiting: a broken run must neither publish nor discard a proof.
             log.warning("Proof %s left for the next review: %s", oid, error)
             results.append({"id": oid, "error": str(error)})
             continue
@@ -514,7 +470,6 @@ def review(root: Path, store: Store, judge: Judge, moments: Callable, *, find_mo
         if uses:
             required = evidence_claims.personal_deadline(store, oid, uses[-1]["at"])
             if data["late_at"] < required:
-                # Capture runs on whole-second camera timestamps. Never reuse an earlier picture.
                 data.update(required_late_at=required, retry_at=stamp(datetime.fromtimestamp(math.ceil(required), timezone.utc)))
                 status, uses = "waiting", []
                 verdict.update(passed=False, reason="the dish was used again and needs a new after-deadline picture")
@@ -538,7 +493,6 @@ def review(root: Path, store: Store, judge: Judge, moments: Callable, *, find_mo
                     atomic_write(pictures / "before.jpg", source_before["jpeg"])
                 for n, frame in enumerate(uses, 1):
                     atomic_write(folder / str(oid) / f"using{n}.jpg", frame["jpeg"])
-                # Drop the mover's automated guess while preserving human labels entered through the API.
                 store.conn.execute('DELETE FROM person_samples WHERE obligation_id=? AND resident_id IS NULL', (oid,))
                 store._set_suggestion(oid, None, None)
         results.append({"id": oid, "status": status, **verdict})

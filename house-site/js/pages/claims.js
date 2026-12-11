@@ -26,8 +26,6 @@ export function casePath(page, id, dish, start) {
 }
 
 /**
- * Holds a control that changes the record while the kitchen can't be reached, so nobody fills a
- * sheet they can't save. Pages and sheets are rebuilt after a reconnect, which enables it again.
  * @template {HTMLElement} T @param {ScreenContext} context @param {T} control @returns {T}
  */
 export function write(context, control) {
@@ -36,7 +34,7 @@ export function write(context, control) {
 }
 
 /** @typedef {'blue'|'green'|'orange'|'red'|'gray'|'indigo'} Tile */
-/** The parts of an inset-list row, for rows built on other elements. @param {string} label @param {{detail?:string|string[],value?:string,leading?:IconName,tile?:Tile,chevron?:boolean}} [options] */
+/** @param {string} label @param {{detail?:string|string[],value?:string,leading?:IconName,tile?:Tile,chevron?:boolean}} [options] */
 export function rowParts(label, { detail, value, leading, tile, chevron = true } = {}) {
   return /** @type {HTMLElement[]} */ ([
     leading ? h("span", { class: `row-icon${tile ? ` tile-${tile}` : ""}` }, icon(leading)) : null,
@@ -69,12 +67,12 @@ export function disclosure(label, content, { open = false, detail, value, leadin
   return details;
 }
 
-/** A row that links to another screen. @param {ScreenContext} context @param {string} path @param {string} label @param {Parameters<typeof rowParts>[1]} [options] */
+/** @param {ScreenContext} context @param {string} path @param {string} label @param {Parameters<typeof rowParts>[1]} [options] */
 export function linkRow(context, path, label, options) {
   return context.link(path, { class: "row" }, ...rowParts(label, options));
 }
 
-/** Every saved moment in the case, oldest first. @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {'name'|'mine'} page */
+/** @param {Visit} visit @param {Week} data @param {ScreenContext} context @param {'name'|'mine'} page */
 export function claimPanels(visit, data, context, page) {
   const verified = new Set(caseDishes(visit, data).filter((dish) => dish.verified_proof).map((dish) => dish.id));
   const claims = claimsFor(visit, data).map((claim) => claim.kind === "use" && !verified.has(claim.dish_id)

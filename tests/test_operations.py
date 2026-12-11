@@ -95,7 +95,7 @@ def test_proof_maintenance_stops_and_resumes_only_previously_active_analysis(sto
         assert args == ['review-proofs']
         assert state == initial
         require_exclusive()
-        require_exclusive()  # More than one GPU model still needs just one pause.
+        require_exclusive()
         assert state == 'inactive'
         with scheduled.analysis_lease(config.root) as acquired:
             assert not acquired

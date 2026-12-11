@@ -1,4 +1,3 @@
-"""Loopback-only GoTrue subset. Never use these credentials outside this harness."""
 from __future__ import annotations
 
 import json

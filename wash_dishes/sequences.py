@@ -1,4 +1,3 @@
-"""Saved four-stage evidence drafts; capture completeness never assigns responsibility."""
 from __future__ import annotations
 
 import hashlib
@@ -32,7 +31,6 @@ def _font(size: int, bold: bool = False):
 
 
 def render_collage(manifest: dict, pictures: dict[str, bytes]) -> bytes:
-    """Available observations only; absence and responsibility are never inferred."""
     from . import evidence_image as visual
     from .collage import place
     available = [s for s in manifest['stages'] if pictures.get(s['key'])]
@@ -75,8 +73,6 @@ def render_collage(manifest: dict, pictures: dict[str, bytes]) -> bytes:
         notes.append('This record is closed; these are earlier photos.')
     elif manifest.get('outcome') in ('dismissed','disputed') or manifest.get('status') == 'rejected':
         notes.append('This record was disputed or set aside.')
-    # Detector nouns are unconfirmed (a bottle can be called a cup). Let the pixels
-    # identify the object rather than asserting a species or an owner in a title.
     return visual.render('Dishes to check',f"{day} · {place(manifest.get('location'))}",panels,notes)
 
 
@@ -114,8 +110,6 @@ class SequenceCollection:
                 choices = [e for e in choices if e['created_at'] >= item['followup_at']]
             if key in ('before', 'using') and (not item['timing_known'] or item['source'] == 'baseline'):
                 choices = [e for e in choices if e['capture'].get('recovered')]
-            # A missing early capture must not hide a retained replacement. Prefer original
-            # capture metadata to legacy record times; the image still needs action review.
             choices.sort(key=lambda e: e['created_at'], reverse=key in ('using', 'leaving'))
             choices.sort(key=lambda e: e['capture'].get('stage') != key)
             photo, data = None, None
@@ -169,8 +163,6 @@ class SequenceCollection:
         if item['lifecycle'] in ('resolved', 'cleared', 'dismissed', 'disputed'):
             warnings.append(f"Record outcome: {item['lifecycle']}. Include this context when reviewing or sharing.")
         identity = next((e for e in item['events'] if e['event'] in ('person_identified', 'person_unidentified')), None)
-        # A name identifies a person in one reviewed photo, not every future
-        # activity photo recovered for the same dish. Preserve legacy bindings.
         row = self._row(item['id'])
         previous = json.loads(row['manifest']) if row else {}
         identity_photo = identity['data'].get('evidence_id') if identity else None
@@ -206,7 +198,6 @@ class SequenceCollection:
             key = stage['key']
             if key not in pictures:
                 continue
-            # Legacy record time is not a camera timestamp. Keep those stills.
             at = parse_stamp(stage['at']).timestamp() if stage['time_basis'] == 'capture' else None
             rendered[key], provenance[key] = source.best(at, pictures[key])
             if key == 'using' and at is not None:
@@ -218,7 +209,6 @@ class SequenceCollection:
             return self.store.conn.execute('SELECT * FROM evidence_sequences WHERE obligation_id=?', (obligation_id,)).fetchone()
 
     def refresh(self, limit: int = 20, *, obligation_id: int | None = None, force: bool = False) -> int:
-        """One bounded background batch. Saved originals and the existing media quota remain authoritative."""
         with self.lock:
             with self.store.lock:
                 ids = [r[0] for r in self.store.conn.execute("SELECT obligation_id FROM evidence WHERE kind='snapshot' AND obligation_id IS NOT NULL GROUP BY obligation_id ORDER BY max(label LIKE 'Matching dish still visible after the deadline%') DESC, obligation_id DESC")]
@@ -353,7 +343,6 @@ class SequenceCollection:
 
     def review(self, obligation_id: int, fingerprint: str, checks: dict[str, bool | None]) -> dict:
         with self.lock:
-            # Recompute now so a late photo, corrected ownership or dispute cannot race a stale review.
             item = self.store.obligation(obligation_id)
             manifest, pictures = self._draft(item)
             saved = self.get(obligation_id)
